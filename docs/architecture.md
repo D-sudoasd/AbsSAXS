@@ -7,9 +7,12 @@
 │  saxsabs_workbench.py   (launcher + logging)    │
 │  SASAbs.py              (tkinter GUI, bilingual)│
 ├─────────────────────────────────────────────────┤
-│  saxsabs.cli            (headless CLI)          │
+│  saxsabs.cli            (headless CLI, 12 cmds) │
 │  saxsabs.workbench_launcher (installed launcher)│
 ├─────────────────────────────────────────────────┤
+│  saxsabs.core.discovery (smart scan & pairing)  │
+│  saxsabs.core.calibration_profile (v1 + cache)  │
+│  saxsabs.core.calibration_engine (1D/2D session)│
 │  saxsabs.core.normalization  (monitor norms)    │
 │  saxsabs.core.calibration    (K-factor est.)    │
 │  saxsabs.core.material_attenuation (NIST 30 keV)│
@@ -26,24 +29,29 @@
 ```
 
 - **`saxsabs_workbench.py`**: application launcher with CLI flags (`--lang`, `--session`, `--version`), structured logging, and graceful error handling. Dynamically loads `SASAbs.py`.
-- **`SASAbs.py`**: production GUI (tkinter) with full bilingual (中文 / English)
-	internationalisation, multi-background capillary subtraction, and integrated
-	calibration workflows.
-- **`src/saxsabs/core`**: pure computation logic (normalization, robust
-	K-factor estimation, fingerprinted NIST 30 keV material attenuation,
-	xraydb/Elam diagnostic attenuation, 1D intensity/correction state, Workbench
-	preflight fingerprints, buffer subtraction, and optional 1D fluorescence
-	subtraction). No GUI side-effects —
-	deterministic and testable.
+- **`SASAbs.py`**: redesigned production GUI (tkinter) with full bilingual (中文 / English)
+	internationalisation, harmonized Light/Dark themes, guided workflow steppers,
+	smart folder auto-detection, reusable `saxsabs.calibration_profile.v1` profile
+	management, multi-background capillary subtraction, and integrated calibration workflows.
+- **`src/saxsabs/core`**: pure computation and reusable calibration-system logic
+	(smart dataset discovery & reference pairing, portable `CalibrationProfile`
+	with SHA-256 fingerprinting and thread-safe `CalibrationAssetCache`, unified
+	`CalibrationSession` for 1D/2D batch runs, normalization, robust K-factor
+	estimation, fingerprinted NIST 30 keV material attenuation, xraydb/Elam
+	diagnostic attenuation, 1D intensity/correction state, Workbench preflight
+	fingerprints, buffer subtraction, and optional 1D fluorescence subtraction).
+	No GUI side-effects — deterministic, lazy on optional deps, and testable.
 - **`src/saxsabs/io`**: robust input parsing plus standard-format writers
 	(canSAS XML and NXcanSAS HDF5).
-- **`src/saxsabs/cli.py`**: eight headless subcommands: six focused utilities
+- **`src/saxsabs/cli.py`**: twelve headless subcommands: six focused utilities
   (`norm-factor`, `parse-header`, `parse-external1d`, `estimate-k`,
-  `subtract-buffer`, `subtract-fluorescence`), the safety-first `bl19b2-abs2d`
+  `subtract-buffer`, `subtract-fluorescence`), four reusable calibration-system
+  commands (`discover`, `profile-inspect`, `calibrate-1d-batch`,
+  `calibrate-2d-batch`), the safety-first `bl19b2-abs2d`
   workflow, and the explicit `bl19b2-abs2d-v1-legacy` migration entry.
-  `estimate-k`, `subtract-buffer`, and `subtract-fluorescence` apply the
-  intensity-state gates; the first three utilities remain thin
-  parsers/calculators. The legacy entry requires explicit monitor and
+  `estimate-k`, `subtract-buffer`, `subtract-fluorescence`, and batch 1D
+  calibration apply the intensity-state gates; the first three utilities remain
+  thin parsers/calculators. The legacy entry requires explicit monitor and
   thickness semantics and never silently restores v1 defaults.
 - **`src/saxsabs/constants.py`**: pluggable reference-standard registry
 	(SRM 3600, water, custom curves).

@@ -1,0 +1,220 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 560" width="1120" height="560" role="img" aria-label="AbsSAXS 1D and 2D Reusable Absolute-Intensity Calibration System Architecture">
+  <defs>
+    <style>
+      .font-sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+      .font-mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace; }
+      .title { font-size: 16px; font-weight: 700; fill: #0F293D; letter-spacing: 0.2px; }
+      .subtitle { font-size: 11.5px; font-weight: 500; fill: #4A6274; }
+      .tier-label { font-size: 11.5px; font-weight: 700; fill: #FFFFFF; letter-spacing: 0.5px; }
+      .card-title { font-size: 12.5px; font-weight: 700; fill: #0F293D; }
+      .card-body { font-size: 10.8px; font-weight: 400; fill: #334E60; }
+      .card-code { font-size: 10.2px; font-weight: 600; fill: #155E75; }
+      .card-code-copper { font-size: 10.2px; font-weight: 600; fill: #9A481D; }
+      .card-code-green { font-size: 10.2px; font-weight: 600; fill: #1D6849; }
+      .pill-title { font-size: 11.8px; font-weight: 700; fill: #0F293D; }
+      .pill-sub { font-size: 10.2px; font-weight: 400; fill: #475E6E; }
+      .badge-text { font-size: 9.8px; font-weight: 700; fill: #FFFFFF; }
+      .footer-text { font-size: 10.5px; font-weight: 400; fill: #526A7A; }
+    </style>
+
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#F8FAFC"/>
+    </linearGradient>
+
+    <linearGradient id="topBarGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#0F293D"/>
+      <stop offset="100%" stop-color="#1A425E"/>
+    </linearGradient>
+
+    <linearGradient id="copperGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#A85525"/>
+      <stop offset="100%" stop-color="#C26A33"/>
+    </linearGradient>
+
+    <linearGradient id="tealGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#137596"/>
+      <stop offset="100%" stop-color="#1B92B8"/>
+    </linearGradient>
+
+    <linearGradient id="greenGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#1F6F50"/>
+      <stop offset="100%" stop-color="#298A64"/>
+    </linearGradient>
+
+    <filter id="cardShadow" x="-4%" y="-6%" width="108%" height="116%">
+      <feDropShadow dx="0" dy="2" stdDeviation="2.5" flood-color="#0F293D" flood-opacity="0.06"/>
+    </filter>
+
+    <marker id="arrowBlue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#168AAD"/>
+    </marker>
+    <marker id="arrowCopper" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#A85525"/>
+    </marker>
+    <marker id="arrowNavy" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#274C6B"/>
+    </marker>
+  </defs>
+
+  <!-- Outer Canvas -->
+  <rect x="2" y="2" width="1116" height="556" rx="14" fill="url(#bgGrad)" stroke="#D6E2EA" stroke-width="1.5"/>
+
+  <!-- Header Strip -->
+  <text x="28" y="32" class="font-sans title">AbsSAXS · 1D &amp; 2D Reusable Absolute-Intensity Calibration Architecture</text>
+  <text x="1092" y="32" text-anchor="end" class="font-sans subtitle">Core engine · Headless CLI · Desktop Workbench · Strict BL19B2</text>
+  <line x1="28" y1="44" x2="1092" y2="44" stroke="#E2EBF0" stroke-width="1.2"/>
+
+  <!-- TIER 1: ENTRY POINTS BAR -->
+  <rect x="28" y="56" width="1064" height="80" rx="10" fill="#F1F5F9" stroke="#C5D5E2" stroke-width="1.2"/>
+  <rect x="28" y="56" width="1064" height="24" rx="10" fill="url(#topBarGrad)"/>
+  <rect x="28" y="70" width="1064" height="10" fill="url(#topBarGrad)"/>
+  <text x="42" y="72" class="font-sans tier-label">ENTRY POINTS &amp; INTERFACES</text>
+  <text x="1078" y="72" text-anchor="end" class="font-sans" font-size="10.2" fill="#CBE0EE">Shared scientific core · Optional GUI / HDF5 / pyFAI dependencies stay lazy</text>
+
+  <!-- Entry Point Pill 1 -->
+  <rect x="40" y="88" width="246" height="40" rx="7" fill="#FFFFFF" stroke="#C8D8E4" stroke-width="1" filter="url(#cardShadow)"/>
+  <rect x="40" y="88" width="5" height="40" rx="2.5" fill="#168AAD"/>
+  <text x="54" y="104" class="font-sans pill-title">Python API</text>
+  <text x="54" y="119" class="font-mono" font-size="9.6" fill="#475E6E">CalibrationSession · core · io</text>
+
+  <!-- Entry Point Pill 2 -->
+  <rect x="302" y="88" width="256" height="40" rx="7" fill="#FFFFFF" stroke="#C8D8E4" stroke-width="1" filter="url(#cardShadow)"/>
+  <rect x="302" y="88" width="5" height="40" rx="2.5" fill="#A85525"/>
+  <text x="316" y="104" class="font-sans pill-title">Headless CLI (saxsabs)</text>
+  <text x="316" y="119" class="font-mono" font-size="9.6" fill="#475E6E">discover · calibrate-1d/2d-batch · …</text>
+
+  <!-- Entry Point Pill 3 -->
+  <rect x="574" y="88" width="248" height="40" rx="7" fill="#FFFFFF" stroke="#C8D8E4" stroke-width="1" filter="url(#cardShadow)"/>
+  <rect x="574" y="88" width="5" height="40" rx="2.5" fill="#237855"/>
+  <text x="588" y="104" class="font-sans pill-title">SAXSAbs Workbench</text>
+  <text x="588" y="119" class="font-sans pill-sub">Bilingual GUI · Light/Dark · Profiles</text>
+
+  <!-- Entry Point Pill 4 -->
+  <rect x="838" y="88" width="242" height="40" rx="7" fill="#FFFFFF" stroke="#C8D8E4" stroke-width="1" filter="url(#cardShadow)"/>
+  <rect x="838" y="88" width="5" height="40" rx="2.5" fill="#0F293D"/>
+  <text x="852" y="104" class="font-sans pill-title">Strict BL19B2 Runner</text>
+  <text x="852" y="119" class="font-sans pill-sub">Schema v4 · Journaled 2D/1D resume</text>
+
+  <!-- Downward connector from Entry Points into Core Engine -->
+  <line x1="560" y1="136" x2="560" y2="156" stroke="#274C6B" stroke-width="1.8" marker-end="url(#arrowNavy)"/>
+
+  <!-- ===================================================================== -->
+  <!-- COLUMN 1: INPUTS & SMART DISCOVERY (x=28..300)                        -->
+  <!-- ===================================================================== -->
+  <rect x="28" y="162" width="274" height="346" rx="10" fill="#F2F9FC" stroke="#B6D8E6" stroke-width="1.2"/>
+  <rect x="28" y="162" width="274" height="28" rx="10" fill="url(#tealGrad)"/>
+  <rect x="28" y="178" width="274" height="12" fill="url(#tealGrad)"/>
+  <text x="42" y="181" class="font-sans tier-label">1. INPUTS &amp; SMART DISCOVERY</text>
+
+  <!-- Input Card 1: 2D Detector Frames -->
+  <rect x="42" y="202" width="246" height="66" rx="8" fill="#FFFFFF" stroke="#C2DFEC" stroke-width="1" filter="url(#cardShadow)"/>
+  <text x="54" y="220" class="font-sans card-title">2D Detector Frames &amp; Geometry</text>
+  <text x="54" y="236" class="font-sans card-body">TIFF / EDF / CBF frames &amp; headers</text>
+  <text x="54" y="252" class="font-mono card-code">PONI · Cali.yaml · Mask · Flat</text>
+
+  <!-- Input Card 2: External 1D Profiles -->
+  <rect x="42" y="278" width="246" height="66" rx="8" fill="#FFFFFF" stroke="#C2DFEC" stroke-width="1" filter="url(#cardShadow)"/>
+  <text x="54" y="296" class="font-sans card-title">External 1D Scattering Profiles</text>
+  <text x="54" y="312" class="font-sans card-body">CSV / TSV / DAT / CHI · canSAS XML</text>
+  <text x="54" y="328" class="font-mono card-code">NXcanSAS HDF5 · state metadata</text>
+
+  <!-- Input Card 3: Calibration Standards -->
+  <rect x="42" y="354" width="246" height="60" rx="8" fill="#FFFFFF" stroke="#C2DFEC" stroke-width="1" filter="url(#cardShadow)"/>
+  <text x="54" y="372" class="font-sans card-title">Reference Standards</text>
+  <text x="54" y="388" class="font-sans card-body">NIST SRM 3600 (GC) · Water dΣ/dΩ(T)</text>
+  <text x="54" y="403" class="font-mono card-code">Custom absolute curve (cm⁻¹)</text>
+
+  <!-- Discovery Highlight Card -->
+  <rect x="42" y="424" width="246" height="72" rx="8" fill="#E3F2F8" stroke="#168AAD" stroke-width="1.1"/>
+  <text x="54" y="442" class="font-sans card-title" fill="#0D4F66">Auto-Discovery &amp; Reference Pairing</text>
+  <text x="54" y="458" class="font-mono" font-size="9.0" font-weight="600" fill="#155E75">discover_dataset · pair_sample_references</text>
+  <text x="54" y="474" class="font-sans card-body">Role inference · Session gap clustering</text>
+  <text x="54" y="488" class="font-sans card-body">Instrument-consistent BG / Dark matching</text>
+
+  <!-- Arrow Col 1 -> Col 2 -->
+  <line x1="302" y1="335" x2="332" y2="335" stroke="#168AAD" stroke-width="2.2" marker-end="url(#arrowBlue)"/>
+
+  <!-- ===================================================================== -->
+  <!-- COLUMN 2: REUSABLE CALIBRATION SYSTEM & SAFETY CORE (x=338..784)      -->
+  <!-- ===================================================================== -->
+  <rect x="338" y="162" width="446" height="346" rx="10" fill="#FDF7F2" stroke="#E4C4AF" stroke-width="1.2"/>
+  <rect x="338" y="162" width="446" height="28" rx="10" fill="url(#copperGrad)"/>
+  <rect x="338" y="178" width="446" height="12" fill="url(#copperGrad)"/>
+  <text x="352" y="181" class="font-sans tier-label">2. REUSABLE CALIBRATION ENGINE &amp; SAFETY GATES</text>
+
+  <!-- Profile + Cache Header Card -->
+  <rect x="352" y="202" width="418" height="62" rx="8" fill="#FFFFFF" stroke="#E2C0A8" stroke-width="1" filter="url(#cardShadow)"/>
+  <text x="364" y="220" class="font-sans card-title">CalibrationSession · CalibrationProfile (v1) · AssetCache</text>
+  <text x="364" y="236" class="font-mono card-code-copper">saxsabs.calibration_profile.v1 · SHA-256 fingerprints</text>
+  <text x="364" y="252" class="font-sans card-body">Stat-keyed cache (integrators, BG, digests) · Deterministic multi-worker batches</text>
+
+  <!-- Left Inner Track: 2D Detector Pipeline -->
+  <rect x="352" y="274" width="203" height="140" rx="8" fill="#FFFFFF" stroke="#E2C0A8" stroke-width="1" filter="url(#cardShadow)"/>
+  <rect x="362" y="283" width="66" height="18" rx="4" fill="#A85525"/>
+  <text x="395" y="295" text-anchor="middle" class="font-sans badge-text">2D BATCH</text>
+  <text x="436" y="296" class="font-sans card-title">Detector Path</text>
+  <text x="362" y="316" class="font-sans card-body">• Exposure-matched Dark</text>
+  <text x="362" y="332" class="font-sans card-body">• NIST-blank subtraction</text>
+  <text x="362" y="348" class="font-sans card-body">• Monitor norm (rate / integ.)</text>
+  <text x="362" y="364" class="font-sans card-body">• Fixed d or NIST / Elam μ</text>
+  <text x="362" y="380" class="font-sans card-body">• Cached pyFAI integration</text>
+  <text x="362" y="400" class="font-mono card-code-copper">I_abs = K · I_net / d</text>
+
+  <!-- Right Inner Track: 1D Profile Pipeline -->
+  <rect x="567" y="274" width="203" height="140" rx="8" fill="#FFFFFF" stroke="#E2C0A8" stroke-width="1" filter="url(#cardShadow)"/>
+  <rect x="577" y="283" width="66" height="18" rx="4" fill="#168AAD"/>
+  <text x="610" y="295" text-anchor="middle" class="font-sans badge-text">1D BATCH</text>
+  <text x="651" y="296" class="font-sans card-title">Profile Path</text>
+  <text x="577" y="316" class="font-sans card-body">• Intensity-state gate</text>
+  <text x="577" y="332" class="font-sans card-body">• Robust K (median / MAD)</text>
+  <text x="577" y="348" class="font-sans card-body">• K/d or verified K-only</text>
+  <text x="577" y="364" class="font-sans card-body">• Absolute buffer subtraction</text>
+  <text x="577" y="380" class="font-sans card-body">• Opt-in 1D fluorescence</text>
+  <text x="577" y="400" class="font-mono card-code">q (Å⁻¹) · I(q) (cm⁻¹)</text>
+
+  <!-- Fail-Closed Gate Footer Card inside Column 2 -->
+  <rect x="352" y="424" width="418" height="72" rx="8" fill="#FCEEE4" stroke="#B35B28" stroke-width="1.1"/>
+  <text x="364" y="442" class="font-sans card-title" fill="#7C3410">Fail-Closed Preflight, State Ledger &amp; Uncertainty Budget</text>
+  <text x="364" y="458" class="font-mono" font-size="9.1" font-weight="600" fill="#9A481D">READY / CAUTION / BLOCKED · raw_counts | relative | absolute_cm⁻¹ | ambiguous</text>
+  <text x="364" y="474" class="font-sans card-body">Refuses ambiguous states &amp; double-scaling · Preserves correction history</text>
+  <text x="364" y="488" class="font-sans card-body">Explicit partial/combined uncertainty (unknown contributions stay NaN)</text>
+
+  <!-- Arrow Col 2 -> Col 3 -->
+  <line x1="784" y1="335" x2="814" y2="335" stroke="#A85525" stroke-width="2.2" marker-end="url(#arrowCopper)"/>
+
+  <!-- ===================================================================== -->
+  <!-- COLUMN 3: VERIFIED OUTPUTS & PROVENANCE (x=820..1092)                 -->
+  <!-- ===================================================================== -->
+  <rect x="820" y="162" width="272" height="346" rx="10" fill="#F2F9F5" stroke="#B7DEC9" stroke-width="1.2"/>
+  <rect x="820" y="162" width="272" height="28" rx="10" fill="url(#greenGrad)"/>
+  <rect x="820" y="178" width="272" height="12" fill="url(#greenGrad)"/>
+  <text x="834" y="181" class="font-sans tier-label">3. TRACEABLE OUTPUTS</text>
+
+  <!-- Output Card 1: 1D Exports -->
+  <rect x="834" y="202" width="244" height="84" rx="8" fill="#FFFFFF" stroke="#BEE0CD" stroke-width="1" filter="url(#cardShadow)"/>
+  <text x="846" y="220" class="font-sans card-title">Absolute 1D Profiles (cm⁻¹)</text>
+  <text x="846" y="236" class="font-sans card-body">CSV / TSV with provenance headers</text>
+  <text x="846" y="252" class="font-sans card-body">canSAS1d 1.1 XML · NXcanSAS HDF5</text>
+  <text x="846" y="270" class="font-mono card-code-green">i_abs · err_stat · err_combined</text>
+
+  <!-- Output Card 2: Calibrated 2D Packages -->
+  <rect x="834" y="298" width="244" height="86" rx="8" fill="#FFFFFF" stroke="#BEE0CD" stroke-width="1" filter="url(#cardShadow)"/>
+  <text x="846" y="316" class="font-sans card-title">Calibrated 2D Packages</text>
+  <text x="846" y="332" class="font-sans card-body">HDF5 / EDF absolute 2D frames</text>
+  <text x="846" y="348" class="font-sans card-body">Bound mask, PONI, &amp; QC previews</text>
+  <text x="846" y="366" class="font-mono card-code-green">Transactional publish &amp; resume</text>
+
+  <!-- Output Card 3: Audit & Reproducibility -->
+  <rect x="834" y="396" width="244" height="100" rx="8" fill="#E6F4EC" stroke="#237855" stroke-width="1.1"/>
+  <text x="846" y="414" class="font-sans card-title" fill="#17523A">Audit, QC &amp; Reusable Profiles</text>
+  <text x="846" y="430" class="font-sans card-body">Portable CalibrationProfile JSON</text>
+  <text x="846" y="446" class="font-sans card-body">BatchRunSummary &amp; per-item QC</text>
+  <text x="846" y="462" class="font-sans card-body">SHA-256 input &amp; output manifests</text>
+  <text x="846" y="480" class="font-mono card-code-green">Reproducible rerun metadata</text>
+
+  <!-- Footer Note -->
+  <line x1="28" y1="522" x2="1092" y2="522" stroke="#E2EBF0" stroke-width="1"/>
+  <text x="28" y="542" class="font-sans footer-text">Conceptual software architecture of the saxsabs 1D &amp; 2D calibration system (contains no measured experimental data).</text>
+  <text x="1092" y="542" text-anchor="end" class="font-sans footer-text">Units: q (Å⁻¹) · I(q) (cm⁻¹) · thickness (cm in CLI/API, mm in Workbench)</text>
+</svg>
