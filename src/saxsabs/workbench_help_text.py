@@ -886,6 +886,47 @@ _EXTRA_PAIRS = {
         "Colour switching is unavailable because the optional theme component is not installed.",
         "未安装可选主题组件，当前无法切换明亮与深色配色。",
     ),
+    "tip_profile_dialog": (
+        "Open reusable calibration profiles and workflow presets to save, reload or apply "
+        "non-measured workbench settings.",
+        "打开可复用标定配置与工作流预设，保存、加载或套用非实测工作台设置。",
+    ),
+    "tip_profile_save": (
+        "Save current workflow preferences and optional reference paths to a JSON profile "
+        "for reuse across beamtime runs.",
+        "将当前工作流设置与可选参考文件路径保存为 JSON 配置文件，便于跨机时复用。",
+    ),
+    "tip_profile_load": (
+        "Load a saved JSON workbench profile; any linked calibration record still undergoes "
+        "full provenance verification.",
+        "加载已保存的 JSON 工作台配置；关联的标定记录仍须通过完整溯源校验。",
+    ),
+    "tip_profile_preset": (
+        "Apply a built-in workflow mode preset (integration modes, error model, output format) "
+        "without fabricating measured thickness, transmission or K.",
+        "套用内置工作流模式预设（积分模式、误差模型、输出格式），不会伪造实测厚度、透过率或 K 值。",
+    ),
+    "tip_t1_autofill": (
+        "Scan a directory for matching .poni, standard, background, dark, mask and flat files "
+        "to fill empty calibration fields and log each match in the report.",
+        "扫描目录自动识别 .poni、标准样、背景、暗场、掩膜和平场文件，填充空白栏并在报告中记录匹配结果。",
+    ),
+    "tip_report_copy": (
+        "Copy the complete Activity Report text to the clipboard for logs or sharing.",
+        "复制完整运行报告内容到剪贴板，便于归档或分享。",
+    ),
+    "tip_help_jump": (
+        "Jump directly to this section in the user guide.",
+        "快速跳转到使用帮助中的对应章节。",
+    ),
+    "tip_calibration_badge": (
+        "Shows whether a verified calibration K factor is currently active for batch processing.",
+        "显示当前是否已有通过验证的标定 K 因子可用于批处理。",
+    ),
+    "tip_workflow_badge": (
+        "Shows the current preflight readiness or processing state for this workflow tab.",
+        "显示当前页面的预检查就绪状态或批处理执行状态。",
+    ),
 }
 
 _OPTION_PAIRS = {
