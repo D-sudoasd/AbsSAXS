@@ -149,6 +149,94 @@ clipped. This is not detector-dark, NIST-blank, or solvent subtraction.
 `propagate_absolute_uncertainty` combines statistical and supplied standard
 uncertainty components; relative inputs must be relative standard uncertainties.
 
+## Reusable calibration system (1D & 2D batch)
+
+AbsSAXS exposes a high-level reusable calibration layer shared by Python
+scripts, the CLI, and the desktop Workbench. Optional detector libraries
+(`pyFAI`, `fabio`, `h5py`, `tifffile`, `matplotlib`) remain lazy and are only
+imported when a 2D or HDF5 operation executes.
+
+### Smart discovery and reference pairing
+
+```python
+discover_dataset(
+    root: str | Path, *, recursive: bool = True, read_headers: bool = True,
+    session_gap_minutes: float = 90.0, max_files: int | None = None,
+    open_image_fn=None,
+) -> DatasetDiscoverySummary
+
+pair_sample_references(
+    samples, backgrounds, darks, *, prefer_same_session: bool = True,
+    enforce_instrument_consistency: bool = True,
+    max_score_threshold: float = 0.5, min_matched_fields: int = 2,
+    blank_transmission_tolerance: float | None = None,
+) -> list[ReferencePairing]
+```
+
+`discover_dataset` scans a directory and classifies files into `AssetRole`
+categories (`SAMPLE`, `STANDARD`, `BACKGROUND`, `DARK`, `DIRECT_BEAM`,
+`GEOMETRY`, `MASK`, `FLAT`, `PROFILE_1D`, `CALIBRATION_PROFILE`, `UNKNOWN`),
+clusters acquisition timestamps into sessions, and recommends candidate
+reference/geometry inputs with explicit warnings. `pair_sample_references`
+matches sample frames to compatible background and dark references while
+enforcing instrument-consistency tolerances.
+
+### Portable calibration profiles and asset cache
+
+```python
+CALIBRATION_PROFILE_SCHEMA = "saxsabs.calibration_profile.v1"
+
+CalibrationProfile(name: str, k_factor: float | None = None, ...)
+# Methods: .is_calibrated, .fingerprint(), .to_dict(), .from_dict(payload),
+#          .save(path, *, overwrite=False), .load(path, *, verify_files=False),
+#          .from_calibration_record(record_path, *, name=None),
+#          .compatibility_issues(other), .with_calibration(...)
+
+CalibrationAssetCache(*, max_entries: int = 64)
+# Thread-safe stat-keyed LRU cache for detector frames, pre-normalized BG,
+# pyFAI AzimuthalIntegrator instances, and file SHA-256 digests.
+```
+
+### Unified calibration session
+
+```python
+CalibrationSession(profile: CalibrationProfile, *, cache: CalibrationAssetCache | None = None)
+# Class methods: .from_profile_file(path, *, verify_files=False, cache=None)
+#                .from_directory(root, *, name=None, monitor_mode="rate", standard_key="SRM3600", ...)
+# Methods:       .discover(root, ...), .calibrate_1d(...), .calibrate_2d(...),
+#                .preflight_1d(...), .preflight_2d(...),
+#                .calibrate_1d_batch(..., output_formats=("csv",), workers=1),
+#                .calibrate_2d_batch(..., output_formats=("csv",), workers=1),
+#                .save_profile(path, *, overwrite=False)
+```
+
+`calibrate_1d_batch` and `calibrate_2d_batch` return a deterministic
+`BatchRunSummary` containing per-item `BatchItemReport` entries, QC summary
+statistics, cache hit/miss counts, and written manifest/summary JSON paths.
+Supported 1D output formats (`SUPPORTED_1D_OUTPUT_FORMATS`) are `"csv"`,
+`"tsv"`, `"cansas_xml"`, and `"nxcansas_h5"`.
+
+```python
+from saxsabs import CalibrationSession
+
+session, summary = CalibrationSession.from_directory(
+    "path/to/beamtime", monitor_mode="rate", standard_key="SRM3600"
+)
+session.calibrate_2d()
+session.save_profile("calibration_profile.json", overwrite=True)
+
+gate, _ = session.preflight_2d(summary.samples, sample_thickness_cm=0.10)
+if not gate.is_blocked:
+    batch = session.calibrate_2d_batch(
+        summary.samples,
+        output_dir="outputs/calibrated_2d",
+        sample_thickness_cm=0.10,
+        output_formats=("csv", "cansas_xml"),
+        workers=4,
+    )
+    print(batch.succeeded, batch.cache_stats)
+```
+
 ## I/O
 
 ```python
@@ -209,6 +297,24 @@ saxsabs bl19b2-abs2d --input-root <path> (--poni <path>|--pydidas-cali-yaml <pat
                          --monitor-mode <rate|integrated> [workflow options]
 saxsabs bl19b2-abs2d-v1-legacy --input-root <path>
                                    (--poni <path>|--pydidas-cali-yaml <path>) [migration options]
+saxsabs discover --root <dir> [--no-recursive] [--no-headers]
+                 [--session-gap-minutes <minutes>] [--json-out <path>]
+saxsabs profile-inspect (--profile <path>|--from-record <path>) [--verify-files]
+saxsabs calibrate-1d-batch (--profile <path>|--k-factor <val>) --inputs <paths...>
+                           --output-dir <dir> [--thickness-cm <cm>|--thickness-already-applied]
+                           [--intensity-state relative] [--buffer <path>] [--buffer-alpha <val>]
+                           [--buffer-alpha-uncertainty <val>] [--fluorescence-method <method>]
+                           [--formats csv,tsv,cansas_xml,nxcansas_h5] [--workers <n>]
+                           [--resume|--overwrite]
+saxsabs calibrate-2d-batch --profile <path> --inputs <paths...> --output-dir <dir>
+                           [--background <paths...>] [--dark <paths...>] [--poni <path>]
+                           [--mask <path>] [--flat <path>]
+                           [--thickness-cm <cm>|--mu <cm^-1>] [--no-prefer-same-session]
+                           [--export-2d] [--no-export-1d]
+                           [--formats csv,tsv,cansas_xml,nxcansas_h5]
+                           [--cal2d-dtype float32|float64] [--cal2d-apply-flat]
+                           [--fluorescence-method <method>] [--workers <n>]
+                           [--resume|--overwrite]
 ```
 
 For `norm-factor`, `rate` means `--mon` is a monitor rate in counts/s and requires
@@ -226,6 +332,10 @@ The main commands are:
 | `estimate-k` | relative measured profile; optional reference (built-in SRM 3600 if omitted); optional `--thickness-cm` | K-factor result JSON |
 | `subtract-buffer` | absolute sample and buffer profiles with cm⁻¹ units | subtraction diagnostic JSON |
 | `subtract-fluorescence` | absolute sample profile; constant, high-q window, or measured F(q) | fluorescence diagnostic JSON |
+| `discover` | dataset directory (`--root`) | JSON inventory of classified samples, references, geometry, sessions, and recommendations |
+| `profile-inspect` | saved `CalibrationProfile` JSON or Workbench calibration record | validated profile metadata, fingerprint, and optional on-disk SHA-256 verification JSON |
+| `calibrate-1d-batch` | calibrated profile (or `--k-factor`) and relative 1D profile files | absolute 1D exports (`csv`/`tsv`/`cansas_xml`/`nxcansas_h5`) and `BatchRunSummary` JSON |
+| `calibrate-2d-batch` | calibrated profile and 2D sample frames (plus optional BG/dark/geometry overrides) | absolute 1D and/or calibrated 2D exports and `BatchRunSummary` JSON |
 | `bl19b2-abs2d` | explicit BL19B2 inputs and semantics | batch result JSON and requested files |
 | `bl19b2-abs2d-v1-legacy` | explicit migration choices | legacy-compatible batch result with documented assumptions |
 
