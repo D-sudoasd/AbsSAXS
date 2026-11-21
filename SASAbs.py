@@ -1209,6 +1209,59 @@ I18N["zh"].update({
 
 apply_help_text(I18N)
 I18N["en"].update({
+    "header_subtitle": "SAXS Absolute-Intensity Calibration · 1D & 2D Workbench",
+    "profile_open": "Profiles…",
+    "calibration_badge_empty": "● No calibration",
+    "calibration_badge_active": "● Active K = {value}",
+    "t1_autofill_btn": "Auto-detect folder…",
+    "t1_autofill_title": "Auto-detect Calibration Folder",
+    "t1_step_files": "1. Files ({n}/4)",
+    "t1_step_params": "2. Parameters",
+    "t1_step_calibrate": "3. Calibrate K",
+    "kpi_k_label": "K FACTOR",
+    "kpi_spread_label": "STD DEV",
+    "kpi_qrange_label": "Q RANGE (Å⁻¹)",
+    "kpi_points_label": "POINTS",
+    "report_copy_btn": "Copy report",
+    "msg_report_copied": "Activity report has been copied to clipboard.",
+    "t2_step1": "1. Calibration & Files",
+    "t2_step2": "2. Thickness & Modes",
+    "t2_step3": "3. Preflight",
+    "t2_step4": "4. Process",
+    "t3_step1": "1. Calibration & 1D",
+    "t3_step2": "2. Formula & Axis",
+    "t3_step3": "3. Preflight",
+    "t3_step4": "4. Export",
+    "badge_unchecked": "PREFLIGHT NEEDED",
+    "badge_READY": "READY",
+    "badge_CAUTION": "CAUTION",
+    "badge_BLOCKED": "BLOCKED",
+    "badge_running": "RUNNING",
+    "badge_completed": "COMPLETED",
+    "badge_failed": "FAILED",
+    "profile_dialog_title": "Calibration Profiles & Workflow Presets",
+    "profile_section_file": "Reusable Calibration Profile (.json)",
+    "profile_section_presets": "Quick Workflow Presets (non-measured modes only)",
+    "profile_save_btn": "Save Profile…",
+    "profile_load_btn": "Load Profile…",
+    "profile_apply_preset_btn": "Apply Preset",
+    "profile_name_label": "Profile name:",
+    "profile_desc_label": "Notes:",
+    "profile_saved_msg": "Workbench profile saved to:\n{path}",
+    "profile_loaded_msg": "Workbench profile loaded: {name}",
+    "profile_preset_applied": "Applied workflow preset: {name}",
+    "preset_iso_2d": "Isotropic 2D → 1D (SRM 3600 · Full-ring · Azimuthal)",
+    "preset_aniso_2d": "Anisotropic 2D (Full-ring + Sector + I-chi Texture)",
+    "preset_cal2d_pkg": "Calibrated 2D Package Export (EDF + PONI + Mask)",
+    "preset_ext_1d": "External 1D Relative Scaling (K/d · Auto Q)",
+    "help_jump_overview": "Overview",
+    "help_jump_tab1": "Tab 1: Calibration",
+    "help_jump_tab2": "Tab 2: 2D Batch",
+    "help_jump_tab3": "Tab 3: External 1D",
+    "help_jump_faq": "Troubleshooting",
+    "help_jump_outputs": "Outputs",
+    "bg_not_selected": "(not selected)",
+    "status_telemetry": "Standard: {std}  ·  I0: {mode}",
     "t2_guide_text": "1. Load calibration and sample files → 2. Set thickness and integration\n"
                      "3. Run Preflight → 4. Process and review the report",
     "t3_guide_text": "1. Load calibration and relative-intensity profiles → 2. Select K/d or K\n"
@@ -1217,6 +1270,59 @@ I18N["en"].update({
                         "then press F1. Press Esc to close the help.",
 })
 I18N["zh"].update({
+    "header_subtitle": "SAXS 绝对强度标定 · 一维与二维批处理工作台",
+    "profile_open": "配置预设…",
+    "calibration_badge_empty": "● 未标定",
+    "calibration_badge_active": "● 当前 K = {value}",
+    "t1_autofill_btn": "自动识别目录…",
+    "t1_autofill_title": "自动识别标定目录",
+    "t1_step_files": "1. 文件 ({n}/4)",
+    "t1_step_params": "2. 参数",
+    "t1_step_calibrate": "3. 标定 K",
+    "kpi_k_label": "K 因子",
+    "kpi_spread_label": "离散度",
+    "kpi_qrange_label": "Q 区间 (Å⁻¹)",
+    "kpi_points_label": "有效点数",
+    "report_copy_btn": "复制报告",
+    "msg_report_copied": "运行报告已复制到剪贴板。",
+    "t2_step1": "1. 标定与文件",
+    "t2_step2": "2. 厚度与模式",
+    "t2_step3": "3. 预检查",
+    "t2_step4": "4. 批处理",
+    "t3_step1": "1. 标定与曲线",
+    "t3_step2": "2. 公式与坐标",
+    "t3_step3": "3. 预检查",
+    "t3_step4": "4. 导出",
+    "badge_unchecked": "待预检",
+    "badge_READY": "就绪",
+    "badge_CAUTION": "注意",
+    "badge_BLOCKED": "已阻断",
+    "badge_running": "运行中",
+    "badge_completed": "已完成",
+    "badge_failed": "失败",
+    "profile_dialog_title": "标定配置与工作流预设",
+    "profile_section_file": "可复用标定配置文件 (.json)",
+    "profile_section_presets": "快捷工作流预设（仅配置非实测模式）",
+    "profile_save_btn": "保存当前配置…",
+    "profile_load_btn": "加载已保存配置…",
+    "profile_apply_preset_btn": "套用预设",
+    "profile_name_label": "配置名称:",
+    "profile_desc_label": "说明:",
+    "profile_saved_msg": "工作台配置已保存至:\n{path}",
+    "profile_loaded_msg": "已加载工作台配置: {name}",
+    "profile_preset_applied": "已套用工作流预设: {name}",
+    "preset_iso_2d": "各向同性 2D → 1D（SRM 3600 · 全环 · 方位角误差）",
+    "preset_aniso_2d": "各向异性 2D（全环 + 扇区 + I-chi 织构）",
+    "preset_cal2d_pkg": "校正 2D 数据包导出（EDF + PONI + Mask）",
+    "preset_ext_1d": "外部 1D 相对强度换算（K/d · 自动 Q 轴）",
+    "help_jump_overview": "概览",
+    "help_jump_tab1": "Tab1 标定",
+    "help_jump_tab2": "Tab2 二维批处理",
+    "help_jump_tab3": "Tab3 外部一维",
+    "help_jump_faq": "常见问题",
+    "help_jump_outputs": "输出文件",
+    "bg_not_selected": "（未选择）",
+    "status_telemetry": "标准样: {std}  ·  I0: {mode}",
     "t2_guide_text": "1. 加载标定记录和样品文件 → 2. 设置厚度与积分方式\n"
                      "3. 完成预检查 → 4. 处理数据并查看报告",
     "t3_guide_text": "1. 加载标定记录和相对强度曲线 → 2. 选择 K/d 或 K\n"
@@ -1954,6 +2060,21 @@ except Exception:
     _core_cluster_by_acquisition_time = None
     _CoreAcquisitionGroup = None
 
+# Optional smart dataset discovery & reusable calibration profile system
+try:
+    from saxsabs.core.discovery import discover_dataset as _core_discover_dataset
+except Exception:
+    _core_discover_dataset = None
+
+try:
+    from saxsabs.core.calibration_profile import (
+        CALIBRATION_PROFILE_SCHEMA as _CORE_CALIBRATION_PROFILE_SCHEMA,
+        CalibrationProfile as _CoreCalibrationProfile,
+    )
+except Exception:
+    _CORE_CALIBRATION_PROFILE_SCHEMA = "saxsabs.calibration_profile.v1"
+    _CoreCalibrationProfile = None
+
 FLOAT_PATTERN = re.compile(r"[-+]?\d*\.?\d+(?:[eE][-+]?\d+)?")
 HC_KEV_A = 12.398419843320025  # E(keV) * lambda(A)
 MONITOR_NORM_MODES = ("rate", "integrated")
@@ -1988,44 +2109,107 @@ class SAXSAbsWorkbenchApp:
         self._output_format_combos = []
         self._workflow_status_vars = {}
         self._workflow_status_labels = {}
+        self._workflow_badges = {}
         self._workflow_display_states = {}
         self._scroll_frames = []
-        
-        # Top bar for theme toggle
-        top_bar = ttk.Frame(self.root, padding=(16, 12))
-        top_bar.pack(fill="x")
-        top_bar.columnconfigure(0, weight=1)
-        self.lbl_header_title = ttk.Label(top_bar, text=self.tr("header_title"), style="Title.TLabel")
-        self.lbl_header_title.grid(row=0, column=0, sticky="w")
-        self.lbl_header_subtitle = ttk.Label(
-            top_bar, text=self.tr("header_subtitle"), style="Hint.TLabel"
+        self._themed_badges = []
+        self._themed_hairlines = []
+        self._themed_brand_bars = []
+        self._card_frames = []
+        self._step_badges = {}
+        self._kpi_vars = {}
+
+        # === Top Brand Header Bar ===
+        self._header_shell = ttk.Frame(self.root, style="Header.TFrame", padding=(14, 10, 14, 10))
+        self._header_shell.pack(fill="x")
+        self._header_shell.columnconfigure(1, weight=1)
+
+        brand_bar = tk.Frame(
+            self._header_shell,
+            width=4,
+            background=self._ui_colors["accent"],
+            highlightthickness=0,
+            borderwidth=0,
         )
-        self.lbl_header_subtitle.grid(row=1, column=0, sticky="w", pady=(2, 0))
+        brand_bar.grid(row=0, column=0, rowspan=2, sticky="ns", padx=(0, 11), pady=(2, 2))
+        self._themed_brand_bars.append(brand_bar)
+
+        title_row = ttk.Frame(self._header_shell, style="Header.TFrame")
+        title_row.grid(row=0, column=1, sticky="w")
+        self.lbl_header_title = ttk.Label(
+            title_row, text=self.tr("header_title"), style="HeaderTitle.TLabel"
+        )
+        self.lbl_header_title.pack(side="left")
+        self._version_badge = self._make_badge(
+            title_row, text=f"v{APP_VERSION}", variant="accent"
+        )
+        self._version_badge.pack(side="left", padx=(8, 0), pady=(2, 0))
+
+        self.lbl_header_subtitle = ttk.Label(
+            self._header_shell, text=self.tr("header_subtitle"), style="HeaderSub.TLabel"
+        )
+        self.lbl_header_subtitle.grid(row=1, column=1, sticky="w", pady=(2, 0))
         self._register_i18n_widget(self.lbl_header_subtitle, "header_subtitle")
 
-        self.btn_theme = ttk.Button(top_bar, text=self.tr("theme_toggle"), command=lambda: toggle_theme(self.root))
-        self.btn_theme.grid(row=0, column=1, sticky="e", padx=(8, 0))
+        header_actions = ttk.Frame(self._header_shell, style="Header.TFrame")
+        header_actions.grid(row=0, column=2, sticky="e")
+
+        self.btn_profile = ttk.Button(
+            header_actions,
+            text=self.tr("profile_open"),
+            command=self.open_profile_manager,
+            style="Secondary.TButton",
+        )
+        self.btn_profile.pack(side="left", padx=(6, 0))
+        self._register_i18n_widget(self.btn_profile, "profile_open")
+        self.add_tooltip(self.btn_profile, "tip_profile_dialog")
+
+        self.btn_calibration_load = ttk.Button(
+            header_actions,
+            text=self.tr("calibration_load"),
+            command=self._browse_calibration_record,
+            style="Secondary.TButton",
+        )
+        self.btn_calibration_load.pack(side="left", padx=(6, 0))
+        self._register_i18n_widget(self.btn_calibration_load, "calibration_load")
+
+        self.btn_lang = ttk.Button(
+            header_actions,
+            text=self._lang_button_text(),
+            width=8,
+            command=self.toggle_language,
+            style="Secondary.TButton",
+        )
+        self.btn_lang.pack(side="left", padx=(6, 0))
+
+        self.btn_theme = ttk.Button(
+            header_actions,
+            text=self.tr("theme_toggle"),
+            command=lambda: toggle_theme(self.root),
+            style="Secondary.TButton",
+        )
+        self.btn_theme.pack(side="left", padx=(6, 0))
         if not theme_backend_available():
             self.btn_theme.configure(
                 state="disabled",
                 text=f"{self.tr('theme_toggle')} ({self.tr('theme_unavailable')})",
             )
 
-        self.btn_lang = ttk.Button(top_bar, text=self._lang_button_text(), width=10, command=self.toggle_language)
-        self.btn_lang.grid(row=0, column=2, sticky="e", padx=(8, 0))
-        self.btn_calibration_load = ttk.Button(
-            top_bar, text=self.tr("calibration_load"), command=self._browse_calibration_record
+        self._calibration_summary_var = tk.StringVar(value=self.tr("calibration_badge_empty"))
+        self._calibration_badge = self._make_badge(
+            self._header_shell,
+            textvariable=self._calibration_summary_var,
+            variant="neutral",
         )
-        self.btn_calibration_load.grid(row=0, column=3, sticky="e", padx=(8, 0))
-        self._register_i18n_widget(self.btn_calibration_load, "calibration_load")
-        self._calibration_summary_var = tk.StringVar(value=self.tr("calibration_empty"))
-        ttk.Label(
-            top_bar, textvariable=self._calibration_summary_var, style="Hint.TLabel"
-        ).grid(row=1, column=1, columnspan=3, sticky="e", pady=(2, 0))
+        self._calibration_badge.grid(row=1, column=2, sticky="e", pady=(4, 0))
+        self.add_tooltip(self._calibration_badge, "tip_calibration_badge")
 
-        # Separator under top bar
-        ttk.Separator(self.root, orient="horizontal").pack(fill="x", padx=12, pady=(0, 4))
-        
+        header_line = tk.Frame(
+            self.root, height=1, background=self._ui_colors["border"], highlightthickness=0
+        )
+        header_line.pack(fill="x")
+        self._themed_hairlines.append(header_line)
+
         # === 全局共享状态 ===
         self.global_vars = {
             "k_factor": tk.StringVar(value=""),
@@ -2044,6 +2228,8 @@ class SAXSAbsWorkbenchApp:
             "polarization_factor": tk.DoubleVar(value=0.0),
         }
         self.global_vars["k_factor"].trace_add("write", self._refresh_calibration_summary)
+        self.global_vars["monitor_mode"].trace_add("write", self._refresh_status_telemetry)
+        self.global_vars["bg_path"].trace_add("write", self._refresh_bg_display_summary)
         self.calibration_context = None
         self.calibration_record_provenance_complete = None
         self.calibration_record_source_files_verified = None
@@ -2071,20 +2257,41 @@ class SAXSAbsWorkbenchApp:
         self.nb.add(self.tab3, text=self.tr("tab3"))
         self.nb.add(self.tab_help, text=self.tr("tab4"))
 
-        # --- Status bar ---
-        status_sep = ttk.Separator(self.root, orient="horizontal")
-        status_sep.pack(fill="x", side="bottom")
+        # --- Elevated Status Bar ---
+        status_line = tk.Frame(
+            self.root, height=1, background=self._ui_colors["border"], highlightthickness=0
+        )
+        status_line.pack(fill="x", side="bottom")
+        self._themed_hairlines.append(status_line)
+
+        self._status_bar_frame = ttk.Frame(self.root, style="StatusBar.TFrame", padding=(12, 4))
+        self._status_bar_frame.pack(fill="x", side="bottom")
+        self._status_bar_frame.columnconfigure(0, weight=1)
         self._status_var = tk.StringVar(value=self.tr("status_ready"))
         self._status_bar = ttk.Label(
-            self.root, textvariable=self._status_var, style="Status.TLabel", anchor="w"
+            self._status_bar_frame,
+            textvariable=self._status_var,
+            style="Status.TLabel",
+            anchor="w",
         )
-        self._status_bar.pack(fill="x", side="bottom")
-        self.nb.pack(expand=1, fill="both", padx=12, pady=(0, 8))
+        self._status_bar.grid(row=0, column=0, sticky="ew")
+        self._telemetry_var = tk.StringVar(value="")
+        self._status_telemetry_lbl = ttk.Label(
+            self._status_bar_frame,
+            textvariable=self._telemetry_var,
+            style="StatusMeta.TLabel",
+            anchor="e",
+        )
+        self._status_telemetry_lbl.grid(row=0, column=1, sticky="e", padx=(12, 0))
+        self.nb.pack(expand=1, fill="both", padx=10, pady=(4, 6))
 
         self.init_tab1_k_calc()
         self.init_tab2_batch()
         self.init_tab3_external_1d()
         self.init_tab_help()
+        self._refresh_status_telemetry()
+        self._refresh_bg_display_summary()
+        self._refresh_step_indicators()
         promote_primary_buttons(self.root)
         install_context_help(self.root)
         self._sync_native_widget_colors()
@@ -2095,17 +2302,145 @@ class SAXSAbsWorkbenchApp:
 
     def _refresh_calibration_summary(self, *_args):
         target = getattr(self, "_calibration_summary_var", None)
+        badge = getattr(self, "_calibration_badge", None)
         if target is None:
             return
         raw = self.global_vars["k_factor"].get()
+        active = False
+        formatted_value = ""
         try:
             value = float(raw)
-            text = self.tr("calibration_active").format(value=f"{value:.6g}")
-            if not math.isfinite(value) or value <= 0:
-                text = self.tr("calibration_empty")
+            if math.isfinite(value) and value > 0:
+                active = True
+                formatted_value = f"{value:.6g}"
+                text = self.tr("calibration_badge_active").format(value=formatted_value)
+            else:
+                text = self.tr("calibration_badge_empty")
         except (TypeError, ValueError):
-            text = self.tr("calibration_empty")
+            text = self.tr("calibration_badge_empty")
         target.set(text)
+        if badge is not None:
+            self._set_badge_variant(badge, "success" if active else "neutral")
+        if hasattr(self, "_kpi_vars") and "k" in self._kpi_vars:
+            self._kpi_vars["k"].set(formatted_value if active else "—")
+        self._refresh_step_indicators()
+
+    def _refresh_status_telemetry(self, *_args):
+        target = getattr(self, "_telemetry_var", None)
+        if target is None:
+            return
+        std_key = (
+            self.t1_std_type.get()
+            if hasattr(self, "t1_std_type") and self.t1_std_type.get()
+            else "SRM3600"
+        )
+        mode = self.global_vars["monitor_mode"].get() if hasattr(self, "global_vars") else "rate"
+        target.set(self.tr("status_telemetry").format(std=std_key, mode=mode))
+
+    def _refresh_bg_display_summary(self, *_args):
+        target = getattr(self, "_t2_bg_display_var", None)
+        if target is None:
+            return
+        raw = str(self.global_vars["bg_path"].get() or "").strip()
+        if not raw:
+            target.set(self.tr("bg_not_selected"))
+            return
+        parts = [p.strip() for p in raw.split(";") if p.strip()]
+        if len(parts) == 1:
+            target.set(Path(parts[0]).name)
+        else:
+            target.set(f"{Path(parts[0]).name} (+{len(parts) - 1})")
+
+    def _refresh_step_indicators(self, *_args):
+        """Update live readiness step chips on Tab 1, Tab 2, and Tab 3 without altering state."""
+        if not hasattr(self, "_step_badges"):
+            return
+        k_active = False
+        try:
+            k_val = float(self.global_vars["k_factor"].get())
+            k_active = math.isfinite(k_val) and k_val > 0
+        except (TypeError, ValueError, KeyError, AttributeError):
+            k_active = False
+
+        # Tab 1 steps
+        if "t1" in self._step_badges and hasattr(self, "t1_files"):
+            filled = sum(
+                1
+                for key in ("std", "bg", "dark", "poni")
+                if str(self.t1_files[key].get() or "").strip()
+            )
+            b_files, b_params, b_cal = self._step_badges["t1"]
+            b_files.configure(text=self.tr("t1_step_files").format(n=filled))
+            b_params.configure(text=self.tr("t1_step_params"))
+            b_cal.configure(text=self.tr("t1_step_calibrate"))
+            self._set_badge_variant(b_files, "success" if filled == 4 else ("accent" if filled > 0 else "neutral"))
+            self._set_badge_variant(b_params, "accent" if filled == 4 and not k_active else ("success" if k_active else "neutral"))
+            self._set_badge_variant(b_cal, "success" if k_active else "neutral")
+
+        # Tab 2 steps
+        if "t2" in self._step_badges:
+            b1, b2, b3, b4 = self._step_badges["t2"]
+            b1.configure(text=self.tr("t2_step1"))
+            b2.configure(text=self.tr("t2_step2"))
+            b3.configure(text=self.tr("t2_step3"))
+            b4.configure(text=self.tr("t2_step4"))
+            has_files = bool(getattr(self, "t2_files", []))
+            try:
+                has_thk = float(self.t2_fixed_thk.get()) > 0
+            except Exception:
+                has_thk = False
+            state = self._workflow_display_states.get("t2", "unchecked")
+            self._set_badge_variant(b1, "success" if (k_active and has_files) else ("accent" if (k_active or has_files) else "neutral"))
+            self._set_badge_variant(b2, "success" if has_thk else ("accent" if has_files else "neutral"))
+            self._set_badge_variant(
+                b3,
+                "success" if state in {"READY", "completed"} else (
+                    "warning" if state == "CAUTION" else (
+                        "error" if state == "BLOCKED" else "neutral"
+                    )
+                ),
+            )
+            self._set_badge_variant(
+                b4,
+                "success" if state == "completed" else (
+                    "accent" if state == "running" else (
+                        "error" if state == "failed" else "neutral"
+                    )
+                ),
+            )
+
+        # Tab 3 steps
+        if "t3" in self._step_badges:
+            b1, b2, b3, b4 = self._step_badges["t3"]
+            b1.configure(text=self.tr("t3_step1"))
+            b2.configure(text=self.tr("t3_step2"))
+            b3.configure(text=self.tr("t3_step3"))
+            b4.configure(text=self.tr("t3_step4"))
+            has_files = bool(getattr(self, "t3_files", []))
+            mode = self.t3_corr_mode.get() if hasattr(self, "t3_corr_mode") else "k_over_d"
+            try:
+                formula_ready = mode == "k_only" or float(self.t3_fixed_thk.get()) > 0
+            except Exception:
+                formula_ready = False
+            state = self._workflow_display_states.get("t3", "unchecked")
+            self._set_badge_variant(b1, "success" if (k_active and has_files) else ("accent" if (k_active or has_files) else "neutral"))
+            self._set_badge_variant(b2, "success" if formula_ready else ("accent" if has_files else "neutral"))
+            self._set_badge_variant(
+                b3,
+                "success" if state in {"READY", "completed"} else (
+                    "warning" if state == "CAUTION" else (
+                        "error" if state == "BLOCKED" else "neutral"
+                    )
+                ),
+            )
+            self._set_badge_variant(
+                b4,
+                "success" if state == "completed" else (
+                    "accent" if state == "running" else (
+                        "error" if state == "failed" else "neutral"
+                    )
+                ),
+            )
 
     def _browse_calibration_record(self):
         path = filedialog.askopenfilename(
@@ -2124,6 +2459,15 @@ class SAXSAbsWorkbenchApp:
     def _show_activity_report(self):
         self.nb.select(self.tab1)
         self.result_nb.select(self.report_panel)
+
+    def _copy_activity_report(self):
+        if not hasattr(self, "txt_report"):
+            return
+        content = self.txt_report.get("1.0", "end-1c")
+        self.root.clipboard_clear()
+        self.root.clipboard_append(content)
+        self.root.update()
+        self.show_info("result_report", self.tr("msg_report_copied"))
 
     def tr(self, key):
         lang_pack = I18N.get(self.language, I18N["en"])
@@ -2215,8 +2559,11 @@ class SAXSAbsWorkbenchApp:
                 pass
         self._refresh_workbench_job_status_text()
         self._refresh_calibration_summary()
+        self._refresh_status_telemetry()
+        self._refresh_bg_display_summary()
         for tab, state in getattr(self, "_workflow_display_states", {}).copy().items():
             self._update_workflow_display(tab, state)
+        self._refresh_step_indicators()
         for button, shown in getattr(self, "_disclosure_widgets", []):
             button.configure(text=self.tr("hide_details" if shown[0] else "show_details"))
         if hasattr(self, "result_nb"):
@@ -2693,6 +3040,15 @@ class SAXSAbsWorkbenchApp:
         self.calibration_k_value = k_value
         self.calibration_uncertainty = uncertainty
         self.calibration_record_path = loaded.record_path
+        if hasattr(self, "_update_calibration_kpis"):
+            k_u = (
+                uncertainty.get("k_statistical_standard_uncertainty")
+                if isinstance(uncertainty, dict)
+                else None
+            )
+            self._update_calibration_kpis(k_val=k_value, k_std=k_u)
+        if hasattr(self, "_refresh_status_telemetry"):
+            self._refresh_status_telemetry()
         return context
 
     def build_composite_bg_net(
@@ -2860,16 +3216,73 @@ class SAXSAbsWorkbenchApp:
         if not themed:
             style.theme_use("clam")
         dark = "dark" in style.theme_use()
+        self._is_dark_theme = dark
         self._ui_colors = (
-            {"background": "#1c1c1c", "surface": "#252b35", "text": "#edf1f7",
-             "muted": "#aeb9ca", "border": "#465164", "accent": "#82b7ff",
-             "selection": "#284e7a", "success": "#83d6aa", "warning": "#f4c477",
-             "error": "#ff9f9f"}
-            if dark else
-            {"background": "#fafafa", "surface": "#ffffff", "text": "#1d2a3c",
-             "muted": "#526176", "border": "#d5dce6", "accent": "#215fa8",
-             "selection": "#215fa8", "success": "#217148", "warning": "#8e5a0b",
-             "error": "#b42332"}
+            {
+                "background": "#1c1c1c",
+                "surface": "#232529",
+                "well": "#1e2024",
+                "header": "#181a1e",
+                "dock": "#181a1e",
+                "text": "#eef2f8",
+                "muted": "#9aa6b8",
+                "border": "#363b45",
+                "card_title": "#74bcff",
+                "accent": "#57b3ff",
+                "accent_hover": "#7ac4ff",
+                "selection": "#244d7e",
+                "success": "#5ee1a8",
+                "warning": "#f5c16c",
+                "error": "#ff8f99",
+                "badge_neutral_bg": "#2a2e36",
+                "badge_neutral_fg": "#c2ccd9",
+                "badge_neutral_bd": "#3e4552",
+                "badge_accent_bg": "#18314d",
+                "badge_accent_fg": "#82c6ff",
+                "badge_accent_bd": "#2b598a",
+                "badge_success_bg": "#133328",
+                "badge_success_fg": "#6ee7b7",
+                "badge_success_bd": "#22634b",
+                "badge_warning_bg": "#382914",
+                "badge_warning_fg": "#fbbf24",
+                "badge_warning_bd": "#6e501f",
+                "badge_error_bg": "#3b1b22",
+                "badge_error_fg": "#fca5a5",
+                "badge_error_bd": "#732e3b",
+            }
+            if dark
+            else {
+                "background": "#f3f5f8",
+                "surface": "#ffffff",
+                "well": "#f7f9fc",
+                "header": "#ffffff",
+                "dock": "#f6f8fb",
+                "text": "#142133",
+                "muted": "#566880",
+                "border": "#d6e0ec",
+                "card_title": "#0f4c81",
+                "accent": "#0f5bb5",
+                "accent_hover": "#156ad1",
+                "selection": "#0f5bb5",
+                "success": "#146c43",
+                "warning": "#8a5300",
+                "error": "#b42332",
+                "badge_neutral_bg": "#e9eef5",
+                "badge_neutral_fg": "#475569",
+                "badge_neutral_bd": "#cbd5e1",
+                "badge_accent_bg": "#e4f0fd",
+                "badge_accent_fg": "#0f4c81",
+                "badge_accent_bd": "#9ec5f0",
+                "badge_success_bg": "#e2f5eb",
+                "badge_success_fg": "#146c43",
+                "badge_success_bd": "#9ad6b7",
+                "badge_warning_bg": "#fef3dc",
+                "badge_warning_fg": "#8a5300",
+                "badge_warning_bd": "#efc36c",
+                "badge_error_bg": "#fde8ea",
+                "badge_error_fg": "#a61b29",
+                "badge_error_bd": "#ef9fa8",
+            }
         )
         colors = self._ui_colors
         family = self._get_ui_font()[0]
@@ -2879,47 +3292,253 @@ class SAXSAbsWorkbenchApp:
         style.configure("TFrame", background=colors["background"])
         style.configure("TLabel", background=colors["background"], foreground=colors["text"])
         style.configure("TNotebook", background=colors["background"], tabmargins=(0, 6, 0, 0))
-        style.configure("TNotebook.Tab", font=(family, 10), padding=(16, 9))
+        style.configure("TNotebook.Tab", font=(family, 10), padding=(16, 8))
         style.configure("TEntry", padding=(6, 4))
         style.configure("TCombobox", padding=(6, 4))
-        style.configure("TButton", font=(family, 9), padding=(10, 6))
-        style.configure("Title.TLabel", font=(family, 15, "bold"))
-        style.configure("Bold.TLabel", font=(family, 9, "bold"))
-        style.configure("Hint.TLabel", font=(family, 9), foreground=colors["muted"])
-        style.configure("Important.TLabel", font=(family, 13, "bold"), foreground=colors["accent"])
-        style.configure("Group.TLabelframe", padding=(12, 10), background=colors["background"],
-                        bordercolor=colors["border"], borderwidth=1, relief="solid")
-        style.configure("Group.TLabelframe.Label", font=(family, 10, "bold"),
-                        background=colors["background"], foreground=colors["text"])
-        style.configure("Status.TLabel", font=(family, 9), foreground=colors["muted"],
-                        padding=(12, 5))
-        style.configure("Workflow.TLabel", font=(family, 9), foreground=colors["muted"])
-        for label_style in ("Title.TLabel", "Bold.TLabel", "Hint.TLabel", "Important.TLabel",
-                            "Status.TLabel", "Workflow.TLabel"):
-            style.configure(label_style, background=colors["background"])
-        style.configure("Secondary.TButton", padding=(10, 6))
-        style.configure("Danger.TButton", foreground=colors["error"])
+        style.configure("TButton", font=(family, 9), padding=(10, 5))
+
+        # Elevated shell & surface styles
+        style.configure("Header.TFrame", background=colors["header"])
+        style.configure(
+            "HeaderTitle.TLabel",
+            font=(family, 15, "bold"),
+            background=colors["header"],
+            foreground=colors["text"],
+        )
+        style.configure(
+            "HeaderSub.TLabel",
+            font=(family, 9),
+            background=colors["header"],
+            foreground=colors["muted"],
+        )
+        style.configure("Dock.TFrame", background=colors["dock"])
+        style.configure("StatusBar.TFrame", background=colors["header"])
+        style.configure(
+            "Status.TLabel",
+            font=(family, 9),
+            background=colors["header"],
+            foreground=colors["muted"],
+            padding=(2, 2),
+        )
+        style.configure(
+            "StatusMeta.TLabel",
+            font=(family, 8),
+            background=colors["header"],
+            foreground=colors["muted"],
+            padding=(4, 2),
+        )
+        style.configure(
+            "Workflow.TLabel",
+            font=(family, 9),
+            background=colors["dock"],
+            foreground=colors["muted"],
+        )
+
+        # Surface styles (borderless inner containers inside elevated cards;
+        # avoid sv_ttk's built-in Card.TFrame which adds nested rounded borders!)
+        style.configure("Surface.TFrame", background=colors["surface"])
+        style.configure(
+            "Surface.TLabel",
+            background=colors["surface"],
+            foreground=colors["text"],
+            font=(family, 9),
+        )
+        style.configure(
+            "SurfaceBold.TLabel",
+            background=colors["surface"],
+            foreground=colors["text"],
+            font=(family, 9, "bold"),
+        )
+        style.configure(
+            "SurfaceHint.TLabel",
+            background=colors["surface"],
+            foreground=colors["muted"],
+            font=(family, 9),
+        )
+        style.configure(
+            "SurfaceAccent.TLabel",
+            background=colors["surface"],
+            foreground=colors["accent"],
+            font=(family, 11, "bold"),
+        )
+        style.configure(
+            "Surface.TCheckbutton",
+            background=colors["surface"],
+            foreground=colors["text"],
+        )
+        style.map("Surface.TCheckbutton", foreground=[("disabled", colors["muted"])])
+        style.configure(
+            "Surface.TRadiobutton",
+            background=colors["surface"],
+            foreground=colors["text"],
+        )
+        style.map("Surface.TRadiobutton", foreground=[("disabled", colors["muted"])])
+
+        # KPI & Stepper tiles
+        style.configure("Well.TFrame", background=colors["well"])
+        style.configure(
+            "Well.TLabel",
+            background=colors["well"],
+            foreground=colors["text"],
+            font=(family, 9),
+        )
+        style.configure(
+            "KpiLabel.TLabel",
+            background=colors["surface"],
+            foreground=colors["muted"],
+            font=(family, 8, "bold"),
+        )
+        style.configure(
+            "KpiValue.TLabel",
+            background=colors["surface"],
+            foreground=colors["text"],
+            font=(family, 11, "bold"),
+        )
+        style.configure(
+            "KpiAccent.TLabel",
+            background=colors["surface"],
+            foreground=colors["accent"],
+            font=(family, 12, "bold"),
+        )
+
+        style.configure("Title.TLabel", font=(family, 15, "bold"), background=colors["background"])
+        style.configure("Bold.TLabel", font=(family, 9, "bold"), background=colors["background"])
+        style.configure(
+            "Hint.TLabel",
+            font=(family, 9),
+            foreground=colors["muted"],
+            background=colors["background"],
+        )
+        style.configure(
+            "Important.TLabel",
+            font=(family, 13, "bold"),
+            foreground=colors["accent"],
+            background=colors["background"],
+        )
+        style.configure(
+            "Group.TLabelframe",
+            padding=(12, 10),
+            background=colors["surface"],
+            bordercolor=colors["border"],
+            borderwidth=1,
+            relief="solid",
+        )
+        style.configure(
+            "Group.TLabelframe.Label",
+            font=(family, 10, "bold"),
+            background=colors["background"],
+            foreground=colors["card_title"],
+            padding=(4, 0),
+        )
+
+        style.configure("Secondary.TButton", font=(family, 9), padding=(10, 5))
+        style.configure("Compact.TButton", font=(family, 8), padding=(7, 3))
+        style.configure("Danger.TButton", foreground=colors["error"], padding=(10, 5))
         if themed:
-            # Use the existing theme's accent layout, including hover/pressed/disabled states.
+            # Copy Accent.TButton layout AND its accessible foreground for both light & dark themes.
+            accent_fg = style.lookup("Accent.TButton", "foreground") or (
+                "#000000" if dark else "#ffffff"
+            )
             style.layout("PrimaryAction.TButton", style.layout("Accent.TButton"))
+            style.configure(
+                "PrimaryAction.TButton",
+                foreground=accent_fg,
+                anchor="center",
+            )
             for option in ("background", "foreground"):
                 mapping = style.map("Accent.TButton", option)
                 if mapping:
                     style.map("PrimaryAction.TButton", **{option: mapping})
         else:
             for button_style in ("Accent.TButton", "PrimaryAction.TButton"):
-                style.configure(button_style, background="#215fa8", foreground="white")
-                style.map(button_style, background=[("disabled", colors["border"]),
-                                                    ("pressed", "#174779"),
-                                                    ("active", "#2b71c2")],
-                          foreground=[("disabled", colors["muted"])])
+                style.configure(button_style, background=colors["accent"], foreground="#ffffff")
+                style.map(
+                    button_style,
+                    background=[
+                        ("disabled", colors["border"]),
+                        ("pressed", "#0b448a"),
+                        ("active", colors["accent_hover"]),
+                    ],
+                    foreground=[("disabled", colors["muted"])],
+                )
         style.configure("Accent.TButton", font=(family, 9, "bold"))
-        style.configure("PrimaryAction.TButton", font=(family, 10, "bold"), padding=(14, 8))
+        style.configure("PrimaryAction.TButton", font=(family, 10, "bold"), padding=(14, 7))
         if not hasattr(self, "_native_widgets"):
             self._native_widgets = []
         if not hasattr(self, "_scroll_canvases"):
             self._scroll_canvases = []
         self.root._app_ref = self
+
+    def _badge_palette(self, variant):
+        colors = self._ui_colors
+        key = variant if f"badge_{variant}_bg" in colors else "neutral"
+        return (
+            colors[f"badge_{key}_bg"],
+            colors[f"badge_{key}_fg"],
+            colors[f"badge_{key}_bd"],
+        )
+
+    def _make_badge(self, parent, *, text="", textvariable=None, variant="neutral", font_size=8):
+        bg, fg, bd = self._badge_palette(variant)
+        kwargs = {
+            "background": bg,
+            "foreground": fg,
+            "font": self._get_ui_font(font_size, "bold"),
+            "padx": 9,
+            "pady": 2,
+            "relief": "flat",
+            "borderwidth": 0,
+            "highlightthickness": 1,
+            "highlightbackground": bd,
+            "highlightcolor": bd,
+        }
+        if textvariable is not None:
+            kwargs["textvariable"] = textvariable
+        else:
+            kwargs["text"] = text
+        badge = tk.Label(parent, **kwargs)
+        badge._saxs_badge_variant = variant
+        if not hasattr(self, "_themed_badges"):
+            self._themed_badges = []
+        self._themed_badges.append(badge)
+        return badge
+
+    def _set_badge_variant(self, badge, variant):
+        if badge is None or not badge.winfo_exists():
+            return
+        badge._saxs_badge_variant = variant
+        bg, fg, bd = self._badge_palette(variant)
+        badge.configure(
+            background=bg,
+            foreground=fg,
+            highlightbackground=bd,
+            highlightcolor=bd,
+        )
+
+    def _style_card_tree(self, widget):
+        """Harmonize child ttk frames/labels/toggles inside an elevated card surface."""
+        for child in widget.winfo_children():
+            cls = child.winfo_class()
+            current_style = ""
+            try:
+                current_style = str(child.cget("style") or "")
+            except Exception:
+                current_style = ""
+            if cls == "TFrame" and current_style in {"", "TFrame"}:
+                child.configure(style="Surface.TFrame")
+            elif cls == "TLabel":
+                if current_style in {"", "TLabel"}:
+                    child.configure(style="Surface.TLabel")
+                elif current_style == "Hint.TLabel":
+                    child.configure(style="SurfaceHint.TLabel")
+                elif current_style == "Bold.TLabel":
+                    child.configure(style="SurfaceBold.TLabel")
+            elif cls == "TCheckbutton" and current_style in {"", "TCheckbutton"}:
+                child.configure(style="Surface.TCheckbutton")
+            elif cls == "TRadiobutton" and current_style in {"", "TRadiobutton"}:
+                child.configure(style="Surface.TRadiobutton")
+            if cls not in {"Text", "Listbox", "Canvas"}:
+                self._style_card_tree(child)
 
     def _report_theme_unavailable(self):
         message = "Theme control unavailable: sv_ttk is not installed."
@@ -2970,12 +3589,39 @@ class SAXSAbsWorkbenchApp:
     def _sync_native_widget_colors(self):
         self.set_style()
         colors = self._ui_colors
+        is_dark = bool(getattr(self, "_is_dark_theme", False))
         for option, color in (("background", colors["background"]),
                               ("foreground", colors["text"]),
                               ("activeBackground", colors["selection"]),
                               ("activeForeground", "#ffffff"),
                               ("selectColor", colors["background"])):
             self.root.option_add(f"*{option}", color)
+        # Re-theme decorative hairlines, brand bars, and pill badges.
+        self._themed_hairlines = [
+            w for w in getattr(self, "_themed_hairlines", []) if w.winfo_exists()
+        ]
+        for line in self._themed_hairlines:
+            line.configure(background=colors["border"])
+        self._themed_brand_bars = [
+            w for w in getattr(self, "_themed_brand_bars", []) if w.winfo_exists()
+        ]
+        for bar in self._themed_brand_bars:
+            bar.configure(background=colors["accent"])
+        self._themed_badges = [
+            w for w in getattr(self, "_themed_badges", []) if w.winfo_exists()
+        ]
+        for badge in self._themed_badges:
+            self._set_badge_variant(badge, getattr(badge, "_saxs_badge_variant", "neutral"))
+
+        # Re-theme K-factor accent entry if present
+        for entry_attr in ("t2_k_entry", "t3_k_entry"):
+            entry = getattr(self, entry_attr, None)
+            if entry is not None and entry.winfo_exists():
+                try:
+                    entry.configure(foreground=colors["accent"])
+                except Exception:
+                    pass
+
         # Matplotlib's Tk toolbar uses native buttons and raster icons rather than ttk.
         pending = [self.root]
         while pending:
@@ -2983,13 +3629,13 @@ class SAXSAbsWorkbenchApp:
             pending.extend(widget.winfo_children())
             if not isinstance(widget, NavigationToolbar2Tk):
                 continue
-            widget.configure(background=colors["background"])
+            widget.configure(background=colors["surface"])
             for child in widget.winfo_children():
                 options = child.keys()
                 config = {key: value for key, value in (
-                    ("background", colors["background"]), ("foreground", colors["text"]),
+                    ("background", colors["surface"]), ("foreground", colors["text"]),
                     ("activebackground", colors["selection"]), ("activeforeground", "#ffffff"),
-                    ("disabledforeground", colors["muted"]), ("selectcolor", colors["background"]),
+                    ("disabledforeground", colors["muted"]), ("selectcolor", colors["surface"]),
                 ) if key in options}
                 child.configure(**config)
                 if getattr(child, "_image_file", None) and hasattr(widget, "_set_image_for_button"):
@@ -3002,7 +3648,10 @@ class SAXSAbsWorkbenchApp:
                                  ("warning", "warning"), ("kfactor", "accent"),
                                  ("preflight_READY", "success"),
                                  ("preflight_CAUTION", "warning"),
-                                 ("preflight_BLOCKED", "error")):
+                                 ("preflight_BLOCKED", "error"),
+                                 ("help_h1", "card_title"),
+                                 ("help_h2", "accent"),
+                                 ("help_muted", "muted")):
                     widget.tag_configure(tag, foreground=colors[key])
         self._scroll_canvases = [c for c in self._scroll_canvases if c.winfo_exists()]
         for canvas in self._scroll_canvases:
@@ -3018,21 +3667,21 @@ class SAXSAbsWorkbenchApp:
             figure = getattr(self, attr, None)
             if figure is None:
                 continue
-            figure.set_facecolor(colors["surface"])
-            for axes in figure.get_axes():
-                axes.set_facecolor(colors["surface"])
-                axes.tick_params(colors=colors["muted"])
-                for spine in axes.spines.values():
-                    spine.set_color(colors["border"])
-                for text in [axes.title, axes.xaxis.label, axes.yaxis.label, *axes.texts]:
-                    text.set_color(colors["text"])
-                legend = axes.get_legend()
-                if legend is not None:
-                    for text in legend.get_texts():
+            if hasattr(saxs_mpl_style, "style_canvas_for_theme"):
+                saxs_mpl_style.style_canvas_for_theme(figure, colors, is_dark=is_dark)
+            else:
+                figure.set_facecolor(colors["surface"])
+                for axes in figure.get_axes():
+                    axes.set_facecolor(colors["surface"])
+                    axes.tick_params(colors=colors["muted"])
+                    for spine in axes.spines.values():
+                        spine.set_color(colors["border"])
+                    for text in [axes.title, axes.xaxis.label, axes.yaxis.label, *axes.texts]:
                         text.set_color(colors["text"])
             figure.canvas.draw_idle()
         for tab, state in getattr(self, "_workflow_display_states", {}).copy().items():
             self._update_workflow_display(tab, state)
+        self._refresh_step_indicators()
 
     def _make_scrollable_frame(self, parent):
         """Wrap *parent* with a vertical-scrollable Canvas; return inner Frame."""
@@ -3127,36 +3776,74 @@ class SAXSAbsWorkbenchApp:
         container.bind("<Configure>", reflow, add="+")
 
     def _create_workflow_dock(self, parent, tab, check_command, run_command):
-        dock = ttk.Frame(parent, padding=(16, 10))
-        dock.pack(side="bottom", fill="x")
+        dock_shell = ttk.Frame(parent, style="Dock.TFrame")
+        dock_shell.pack(side="bottom", fill="x")
+        top_line = tk.Frame(
+            dock_shell, height=1, background=self._ui_colors["border"], highlightthickness=0
+        )
+        top_line.pack(fill="x")
+        self._themed_hairlines.append(top_line)
+
+        dock = ttk.Frame(dock_shell, style="Dock.TFrame", padding=(14, 9))
+        dock.pack(fill="x")
         dock.columnconfigure(0, weight=1)
+
+        status_holder = ttk.Frame(dock, style="Dock.TFrame")
+        status_holder.grid(row=0, column=0, sticky="ew", padx=(0, 10))
+        status_holder.columnconfigure(1, weight=1)
+
+        badge_var = tk.StringVar(value=self.tr("badge_unchecked"))
+        badge = self._make_badge(status_holder, textvariable=badge_var, variant="neutral")
+        badge.grid(row=0, column=0, sticky="w", padx=(0, 8))
+        self.add_tooltip(badge, "tip_workflow_badge")
+        self._workflow_badges[tab] = (badge, badge_var)
+
         status = tk.StringVar(value=self.tr("workflow_unchecked"))
-        label = ttk.Label(dock, textvariable=status, style="Workflow.TLabel", justify="left")
-        label.grid(row=0, column=0, sticky="ew", padx=(0, 12))
+        label = ttk.Label(status_holder, textvariable=status, style="Workflow.TLabel", justify="left")
+        label.grid(row=0, column=1, sticky="ew")
         self._wrap_label(label)
         self._workflow_status_vars[tab] = status
         self._workflow_status_labels[tab] = label
         self._workflow_display_states[tab] = "unchecked"
-        report = ttk.Button(dock, text=self.tr("view_report"), command=self._show_activity_report)
-        report.grid(row=0, column=1, padx=(0, 8))
+
+        report = ttk.Button(
+            dock,
+            text=self.tr("view_report"),
+            command=self._show_activity_report,
+            style="Secondary.TButton",
+        )
+        report.grid(row=0, column=1, padx=(0, 6))
         self._register_i18n_widget(report, "view_report")
-        check = ttk.Button(dock, text=self.tr(f"{tab}_check_btn"), command=check_command)
-        check.grid(row=0, column=2, padx=(0, 8))
+
+        check = ttk.Button(
+            dock,
+            text=self.tr(f"{tab}_check_btn"),
+            command=check_command,
+            style="Secondary.TButton",
+        )
+        check.grid(row=0, column=2, padx=(0, 6))
         self._register_i18n_widget(check, f"{tab}_check_btn")
         self.add_tooltip(check, f"tip_{tab}_check")
-        run = ttk.Button(dock, text=self.tr(f"{tab}_run_btn"), command=run_command,
-                         style="PrimaryAction.TButton", state="disabled")
+
+        run = ttk.Button(
+            dock,
+            text=self.tr(f"{tab}_run_btn"),
+            command=run_command,
+            style="PrimaryAction.TButton",
+            state="disabled",
+        )
         run.grid(row=0, column=3)
         self._register_i18n_widget(run, f"{tab}_run_btn")
         self.add_tooltip(run, f"tip_{tab}_run")
         setattr(self, f"{tab}_run_button", run)
+
         progress = ttk.Progressbar(dock, mode="determinate")
-        progress.grid(row=1, column=0, columnspan=4, sticky="ew", pady=(8, 0))
+        progress.grid(row=1, column=0, columnspan=4, sticky="ew", pady=(7, 0))
         setattr(self, "prog_bar" if tab == "t2" else "t3_prog_bar", progress)
 
     def _make_queue_listbox(self, parent, height):
-        frame = ttk.Frame(parent)
-        frame.pack(fill="both", expand=True, padx=5, pady=5)
+        frame = ttk.Frame(parent, style="Surface.TFrame")
+        frame.pack(fill="both", expand=True, padx=4, pady=(4, 2))
         frame.columnconfigure(0, weight=1)
         frame.rowconfigure(0, weight=1)
         vertical = ttk.Scrollbar(frame, orient="vertical")
@@ -3177,9 +3864,29 @@ class SAXSAbsWorkbenchApp:
             return
         self._workflow_display_states[tab] = state
         variable.set(self.tr(f"workflow_{state}"))
-        color = {"READY": "success", "CAUTION": "warning", "BLOCKED": "error",
-                 "completed": "success", "failed": "error", "running": "accent"}.get(state, "muted")
+        color = {
+            "READY": "success",
+            "CAUTION": "warning",
+            "BLOCKED": "error",
+            "completed": "success",
+            "failed": "error",
+            "running": "accent",
+        }.get(state, "muted")
         self._workflow_status_labels[tab].configure(foreground=self._ui_colors[color])
+        badge_entry = getattr(self, "_workflow_badges", {}).get(tab)
+        if badge_entry is not None:
+            badge, badge_var = badge_entry
+            badge_var.set(self.tr(f"badge_{state}"))
+            variant = {
+                "READY": "success",
+                "CAUTION": "warning",
+                "BLOCKED": "error",
+                "completed": "success",
+                "failed": "error",
+                "running": "accent",
+            }.get(state, "neutral")
+            self._set_badge_variant(badge, variant)
+        self._refresh_step_indicators()
 
     def _collapse_section(self, section, *, closed=True):
         """Keep an optional or unavailable section discoverable without showing every field."""
@@ -3225,7 +3932,7 @@ class SAXSAbsWorkbenchApp:
         is_key = text_or_key in lang_pack
         resolved = self.tr(text_or_key) if is_key else text_or_key
         lbl = ttk.Label(parent, text=f"{self.tr('hint_prefix')}: {resolved}", style="Hint.TLabel", justify="left", wraplength=wraplength)
-        lbl.pack(fill="x", padx=6, pady=(3, 4))  # raised from 3/(1,3) for breathing room
+        lbl.pack(fill="x", padx=4, pady=(2, 5))
         self._wrap_label(lbl)
         if is_key:
             if not hasattr(self, "_i18n_hints"):
@@ -3248,21 +3955,19 @@ class SAXSAbsWorkbenchApp:
     def _new_figure(self, preset="raw_inspection", **kwargs):
         return saxs_mpl_style.create_figure(preset=preset, **kwargs)
 
-    def _style_axis_for_publication(self, ax, preset="publication", xlabel=None, ylabel=None):
-        saxs_mpl_style.style_axes(ax, preset=preset, xlabel=xlabel, ylabel=ylabel)
+    def _style_axis_for_publication(self, ax, preset="publication", xlabel=None, ylabel=None, *, grid=False):
+        saxs_mpl_style.style_axes(ax, preset=preset, xlabel=xlabel, ylabel=ylabel, grid=grid)
         saxs_mpl_style.style_legend(ax, preset=preset)
         return ax
 
     def _add_figure_export_bar(self, parent, fig_getter, default_name):
-        bar = ttk.Frame(parent)
-        bar.pack(fill="x", pady=(0, 4))
-        bar.columnconfigure(0, weight=1)
+        bar = ttk.Frame(parent, style="Surface.TFrame", padding=(0, 2, 0, 6))
+        bar.pack(fill="x")
 
         preset_var = tk.StringVar(value=saxs_mpl_style.PRESET_LABELS["publication"])
         fmt_var = tk.StringVar(value="png")
 
-        lbl_preset = ttk.Label(bar, text=self.tr("plot_preset_label"))
-        lbl_preset.grid(row=0, column=0, sticky="w", pady=(0, 4))
+        lbl_preset = ttk.Label(bar, text=self.tr("plot_preset_label"), style="SurfaceHint.TLabel")
         self._register_i18n_widget(lbl_preset, "plot_preset_label")
 
         preset_combo = ttk.Combobox(
@@ -3270,12 +3975,10 @@ class SAXSAbsWorkbenchApp:
             textvariable=preset_var,
             values=self._plot_preset_labels(),
             state="readonly",
-            width=15,
+            width=18,
         )
-        preset_combo.grid(row=1, column=0, sticky="ew", padx=(0, 8))
 
-        lbl_fmt = ttk.Label(bar, text=self.tr("plot_format_label"))
-        lbl_fmt.grid(row=0, column=1, sticky="w", pady=(0, 4))
+        lbl_fmt = ttk.Label(bar, text=self.tr("plot_format_label"), style="SurfaceHint.TLabel")
         self._register_i18n_widget(lbl_fmt, "plot_format_label")
 
         fmt_combo = ttk.Combobox(
@@ -3285,7 +3988,6 @@ class SAXSAbsWorkbenchApp:
             state="readonly",
             width=6,
         )
-        fmt_combo.grid(row=1, column=1, padx=(0, 8))
 
         def do_export():
             fig = fig_getter()
@@ -3299,8 +4001,37 @@ class SAXSAbsWorkbenchApp:
             command=do_export,
             style="Accent.TButton",
         )
-        btn_export.grid(row=1, column=2)
         self._register_i18n_widget(btn_export, "plot_export_btn")
+
+        layout_mode = [None]
+
+        def _reflow_export_bar(event=None):
+            width = event.width if event is not None else bar.winfo_width()
+            compact = width > 1 and width < 520
+            if compact == layout_mode[0]:
+                return
+            layout_mode[0] = compact
+            for col in range(5):
+                bar.columnconfigure(col, weight=0)
+            if compact:
+                bar.columnconfigure(0, weight=1)
+                lbl_preset.grid(row=0, column=0, sticky="w", pady=(0, 3))
+                lbl_fmt.grid(row=0, column=1, sticky="w", pady=(0, 3))
+                preset_combo.configure(width=15)
+                preset_combo.grid(row=1, column=0, sticky="ew", padx=(0, 6))
+                fmt_combo.grid(row=1, column=1, sticky="w", padx=(0, 6))
+                btn_export.grid(row=1, column=2, sticky="e")
+            else:
+                bar.columnconfigure(1, weight=1)
+                lbl_preset.grid(row=0, column=0, sticky="w", padx=(0, 6), pady=0)
+                preset_combo.configure(width=20)
+                preset_combo.grid(row=0, column=1, sticky="w", padx=(0, 12), pady=0)
+                lbl_fmt.grid(row=0, column=2, sticky="w", padx=(0, 6), pady=0)
+                fmt_combo.grid(row=0, column=3, sticky="w", padx=(0, 10), pady=0)
+                btn_export.grid(row=0, column=4, sticky="e", pady=0)
+
+        _reflow_export_bar()
+        bar.bind("<Configure>", _reflow_export_bar, add="+")
 
         self.add_tooltip(preset_combo, "tip_plot_preset")
         self.add_tooltip(fmt_combo, "tip_plot_format")
@@ -4580,50 +5311,69 @@ class SAXSAbsWorkbenchApp:
     def init_tab1_k_calc(self):
         p = self.tab1
         self._calibration_split = ttk.Panedwindow(p, orient="horizontal")
-        self._calibration_split.pack(fill="both", expand=True, padx=8, pady=8)
-        left_panel_holder = ttk.Frame(self._calibration_split, width=440)
+        self._calibration_split.pack(fill="both", expand=True, padx=8, pady=6)
+        left_panel_holder = ttk.Frame(self._calibration_split, width=448)
         self._calibration_split.add(left_panel_holder, weight=0)
         left_panel = self._make_scrollable_frame(left_panel_holder)
         right_panel = ttk.Frame(self._calibration_split)
         self._calibration_split.add(right_panel, weight=1)
         self.result_nb = ttk.Notebook(right_panel)
         self.result_nb.pack(fill="both", expand=True, padx=(8, 0))
-        self.plot_panel = ttk.Frame(self.result_nb, padding=10)
-        self.report_panel = ttk.Frame(self.result_nb, padding=10)
+        self.plot_panel = ttk.Frame(self.result_nb, style="Surface.TFrame", padding=(12, 10))
+        self.report_panel = ttk.Frame(self.result_nb, style="Surface.TFrame", padding=(12, 10))
         self.result_nb.add(self.plot_panel, text=self.tr("result_plot"))
         self.result_nb.add(self.report_panel, text=self.tr("result_report"))
 
-        # 流程提示
+        # Compact live 3-step readiness strip
         f_guide = ttk.LabelFrame(left_panel, text=self.tr("t1_guide_title"), style="Group.TLabelframe")
         self._register_i18n_widget(f_guide, "t1_guide_title")
-        f_guide.pack(fill="x", pady=5)
+        f_guide.pack(fill="x", padx=(0, 6), pady=(2, 6))
+        step_row = ttk.Frame(f_guide, style="Surface.TFrame")
+        step_row.pack(fill="x", pady=(0, 4))
+        b_step_files = self._make_badge(
+            step_row, text=self.tr("t1_step_files").format(n=0), variant="neutral"
+        )
+        b_step_files.pack(side="left", padx=(0, 5))
+        b_step_params = self._make_badge(
+            step_row, text=self.tr("t1_step_params"), variant="neutral"
+        )
+        b_step_params.pack(side="left", padx=(0, 5))
+        b_step_cal = self._make_badge(
+            step_row, text=self.tr("t1_step_calibrate"), variant="neutral"
+        )
+        b_step_cal.pack(side="left")
+        self._step_badges["t1"] = (b_step_files, b_step_params, b_step_cal)
+
         guide_text = self.tr("t1_guide_text")
-        lbl_guide = ttk.Label(f_guide, text=guide_text, justify="left", style="Hint.TLabel")
+        lbl_guide = ttk.Label(f_guide, text=guide_text, justify="left", style="SurfaceHint.TLabel")
         self._register_i18n_widget(lbl_guide, "t1_guide_text")
-        lbl_guide.pack(fill="x", padx=4, pady=3)
+        lbl_guide.pack(fill="x", padx=2, pady=(1, 0))
         self._wrap_label(lbl_guide)
         self.add_tooltip(lbl_guide, "tip_t1_guide")
+        self._style_card_tree(f_guide)
 
         # 1. 文件区
         f_files = ttk.LabelFrame(left_panel, text=self.tr("t1_files_title"), style="Group.TLabelframe")
         self._register_i18n_widget(f_files, "t1_files_title")
-        f_files.pack(fill="x", pady=5)
-        self.add_hint(f_files, "hint_t1_files", wraplength=390)
-        
+        f_files.pack(fill="x", padx=(0, 6), pady=(0, 6))
+        self.add_hint(f_files, "hint_t1_files", wraplength=380)
+
         self.t1_files = {
             "std": tk.StringVar(), "bg": self.global_vars["bg_path"],
             "dark": self.global_vars["dark_path"], "poni": self.global_vars["poni_path"]
         }
+        for file_var in self.t1_files.values():
+            file_var.trace_add("write", self._refresh_step_indicators)
 
-        # --- Standard type selector row ---
+        # --- Standard type selector & Smart Auto-detect row ---
         self.t1_std_type = tk.StringVar(value="SRM3600")
         self.t1_water_temp = tk.DoubleVar(value=20.0)
         self.t1_std_ref_path = tk.StringVar()
 
         row_std_type = ttk.Frame(f_files)
-        row_std_type.pack(fill="x", pady=1)
-        lbl_std_type = ttk.Label(row_std_type, text=self.tr("lbl_t1_std_type"), anchor="e")
-        lbl_std_type.pack(side="left")
+        row_std_type.pack(fill="x", pady=(2, 3))
+        lbl_std_type = ttk.Label(row_std_type, text=self.tr("lbl_t1_std_type"), anchor="w", width=16)
+        lbl_std_type.pack(side="left", padx=(0, 4))
         self._register_i18n_widget(lbl_std_type, "lbl_t1_std_type")
         std_options = [
             self.tr("opt_std_srm3600"),
@@ -4637,21 +5387,35 @@ class SAXSAbsWorkbenchApp:
             self.tr("opt_std_lupolen"): "Lupolen",
             self.tr("opt_std_custom"): "Custom",
         }
-        self.t1_std_combo = ttk.Combobox(row_std_type, values=std_options, width=25, state="readonly")
+        self.t1_std_combo = ttk.Combobox(row_std_type, values=std_options, width=18, state="readonly")
         self.t1_std_combo.current(0)
-        self.t1_std_combo.pack(side="left", padx=5)
+        self.t1_std_combo.pack(side="left", fill="x", expand=True)
         self.t1_std_combo.bind("<<ComboboxSelected>>", self._on_std_type_changed)
+
+        row_autofill = ttk.Frame(f_files)
+        row_autofill.pack(fill="x", pady=(0, 4))
+        self.btn_t1_autofill = ttk.Button(
+            row_autofill,
+            text=self.tr("t1_autofill_btn"),
+            command=self.autofill_calibration_folder,
+            style="Compact.TButton",
+        )
+        self.btn_t1_autofill.pack(side="right")
+        self._register_i18n_widget(self.btn_t1_autofill, "t1_autofill_btn")
+        self.add_tooltip(self.btn_t1_autofill, "tip_t1_autofill")
 
         # Water temperature row (hidden by default)
         self.t1_water_row = ttk.Frame(f_files)
-        lbl_wt = ttk.Label(self.t1_water_row, text=self.tr("lbl_t1_water_temp"), anchor="e")
-        lbl_wt.pack(side="left")
+        lbl_wt = ttk.Label(self.t1_water_row, text=self.tr("lbl_t1_water_temp"), anchor="w", width=16)
+        lbl_wt.pack(side="left", padx=(0, 4))
         self._register_i18n_widget(lbl_wt, "lbl_t1_water_temp")
-        ttk.Entry(self.t1_water_row, textvariable=self.t1_water_temp, width=8).pack(side="left", padx=5)
+        ttk.Entry(self.t1_water_row, textvariable=self.t1_water_temp, width=10).pack(side="left")
         # Not packed initially — shown when Water is selected
 
         # Reference curve file row (hidden by default)
-        self.t1_ref_row = self.add_file_row(f_files, "lbl_t1_std_ref_file", self.t1_std_ref_path, "*.dat *.txt *.csv *.xml")
+        self.t1_ref_row = self.add_file_row(
+            f_files, "lbl_t1_std_ref_file", self.t1_std_ref_path, "*.dat *.txt *.csv *.xml", compact=True
+        )
         self.t1_ref_row["frame"].pack_forget()  # hidden by default
 
         row_std = self.add_file_row(
@@ -4660,70 +5424,88 @@ class SAXSAbsWorkbenchApp:
             self.t1_files["std"],
             "*.tif *.tiff *.edf *.cbf",
             self.on_load_std_t1,
+            compact=True,
         )
         self.add_tooltip(row_std["entry"], "tip_t1_std_entry")
 
-        row_bg = self.add_file_row(f_files, "lbl_t1_bg_file", self.t1_files["bg"], "*.tif *.tiff *.edf *.cbf", self.on_load_bg_t1)
+        row_bg = self.add_file_row(
+            f_files,
+            "lbl_t1_bg_file",
+            self.t1_files["bg"],
+            "*.tif *.tiff *.edf *.cbf",
+            self.on_load_bg_t1,
+            compact=True,
+        )
         self.add_tooltip(row_bg["entry"], "tip_t1_bg_entry")
         btn_bg_multi = ttk.Button(row_bg["input_row"], text="+", width=3, command=self.select_multi_bg_t1)
-        btn_bg_multi.pack(side="left", padx=(2, 0))
+        btn_bg_multi.pack(side="left", padx=(3, 0))
         self.add_tooltip(btn_bg_multi, "tip_t1_bg_multi")
 
-        row_dark = self.add_file_row(f_files, "lbl_t1_dark_file", self.t1_files["dark"], "*.tif *.tiff *.edf *.cbf")
+        row_dark = self.add_file_row(
+            f_files, "lbl_t1_dark_file", self.t1_files["dark"], "*.tif *.tiff *.edf *.cbf", compact=True
+        )
         self.add_tooltip(row_dark["entry"], "tip_t1_dark_entry")
 
-        row_poni = self.add_file_row(f_files, "lbl_t1_poni_file", self.t1_files["poni"], "*.poni")
+        row_poni = self.add_file_row(
+            f_files, "lbl_t1_poni_file", self.t1_files["poni"], "*.poni", compact=True
+        )
         self.add_tooltip(row_poni["entry"], "tip_t1_poni_entry")
+
         row_mask_t1 = self.add_file_row(
             f_files,
             "lbl_t2_mask",
             self.global_vars["mask_path"],
             "*.tif *.tiff *.edf *.npy",
+            compact=True,
         )
         row_flat_t1 = self.add_file_row(
             f_files,
             "lbl_t2_flat",
             self.global_vars["flat_path"],
             "*.tif *.tiff *.edf *.npy",
+            compact=True,
         )
         self.add_tooltip(row_mask_t1["entry"], "tip_t2_mask")
         self.add_tooltip(row_flat_t1["entry"], "tip_t2_flat")
+        self._style_card_tree(f_files)
 
         # 2. 物理参数
         f_phys = ttk.LabelFrame(left_panel, text=self.tr("t1_phys_title"), style="Group.TLabelframe")
         self._register_i18n_widget(f_phys, "t1_phys_title")
-        f_phys.pack(fill="x", pady=5)
-        self.add_hint(f_phys, "hint_t1_phys", wraplength=390)
+        f_phys.pack(fill="x", padx=(0, 6), pady=(0, 6))
+        self.add_hint(f_phys, "hint_t1_phys", wraplength=380)
         f_phys_grid = ttk.Frame(f_phys)
-        f_phys_grid.pack(fill="x")
-        
+        f_phys_grid.pack(fill="x", pady=(2, 2))
+        for col in range(1, 5):
+            f_phys_grid.columnconfigure(col, weight=1)
+
         self.t1_params = {
             "std_exp": tk.DoubleVar(value=1.0), "std_i0": tk.DoubleVar(value=1.0),
             "std_t": tk.DoubleVar(value=1.0),
             "std_thk": tk.DoubleVar(value=DEFAULT_STANDARD_THICKNESS_MM),
             "bg_exp": self.global_vars["bg_exp"], "bg_i0": self.global_vars["bg_i0"], "bg_t": self.global_vars["bg_t"]
         }
-        
-        headers = ["Time(s)", "I0(Mon)", "Trans(T)", "Thk(mm)"]
+
+        headers = ["Time (s)", "I0 (Mon)", "Trans (T)", "Thk (mm)"]
         for i, h in enumerate(headers):
-            ttk.Label(f_phys_grid, text=h, style="Hint.TLabel").grid(row=0, column=i+1)
-        
-        ttk.Label(f_phys_grid, text="Std:", style="Bold.TLabel").grid(row=1, column=0, pady=2)
+            ttk.Label(f_phys_grid, text=h, style="Hint.TLabel").grid(row=0, column=i + 1, pady=(0, 2))
+
+        ttk.Label(f_phys_grid, text="Std:", style="Bold.TLabel").grid(row=1, column=0, sticky="e", padx=(0, 4), pady=2)
         e_std_exp = self.add_grid_entry(f_phys_grid, self.t1_params["std_exp"], 1, 1)
         e_std_i0 = self.add_grid_entry(f_phys_grid, self.t1_params["std_i0"], 1, 2)
         e_std_t = self.add_grid_entry(f_phys_grid, self.t1_params["std_t"], 1, 3)
         e_std_thk = self.add_grid_entry(f_phys_grid, self.t1_params["std_thk"], 1, 4)
         self.t1_std_thk_entry = e_std_thk
         e_std_thk.configure(state="disabled")
-        
-        ttk.Label(f_phys_grid, text="BG:", style="Bold.TLabel").grid(row=2, column=0, pady=2)
+
+        ttk.Label(f_phys_grid, text="BG:", style="Bold.TLabel").grid(row=2, column=0, sticky="e", padx=(0, 4), pady=2)
         e_bg_exp = self.add_grid_entry(f_phys_grid, self.t1_params["bg_exp"], 2, 1)
         e_bg_i0 = self.add_grid_entry(f_phys_grid, self.t1_params["bg_i0"], 2, 2)
         e_bg_t = self.add_grid_entry(f_phys_grid, self.t1_params["bg_t"], 2, 3)
-        ttk.Label(f_phys_grid, text="-").grid(row=2, column=4)
+        ttk.Label(f_phys_grid, text="—", style="Hint.TLabel").grid(row=2, column=4)
 
         norm_row = ttk.Frame(f_phys)
-        norm_row.pack(fill="x", pady=(3, 0))
+        norm_row.pack(fill="x", pady=(6, 0))
         lbl_i0_t1 = ttk.Label(norm_row, text=self.tr("lbl_i0_semantic"))
         lbl_i0_t1.pack(side="left")
         self._register_i18n_widget(lbl_i0_t1, "lbl_i0_semantic")
@@ -4734,16 +5516,16 @@ class SAXSAbsWorkbenchApp:
             state="readonly",
             values=MONITOR_NORM_MODES,
         )
-        cb_norm_t1.pack(side="left", padx=(4, 6))
+        cb_norm_t1.pack(side="left", padx=(6, 8))
         lbl_norm_hint_t1 = ttk.Label(
             norm_row,
-            text="rate: exp*I0*T | integrated: I0*T",
+            text="rate: exp·I0·T | integrated: I0·T",
             style="Hint.TLabel",
         )
         lbl_norm_hint_t1.pack(side="left")
 
         correction_row = ttk.Frame(f_phys)
-        correction_row.pack(fill="x", pady=(2, 0))
+        correction_row.pack(fill="x", pady=(5, 0))
         cb_solid_t1 = ttk.Checkbutton(
             correction_row,
             text=self.tr("cb_solid_angle"),
@@ -4756,7 +5538,7 @@ class SAXSAbsWorkbenchApp:
             text="Polarization",
             variable=self.global_vars["polarization_enabled"],
         )
-        cb_pol_t1.pack(side="left", padx=(8, 2))
+        cb_pol_t1.pack(side="left", padx=(10, 4))
         e_pol_t1 = ttk.Entry(
             correction_row,
             textvariable=self.global_vars["polarization_factor"],
@@ -4784,69 +5566,147 @@ class SAXSAbsWorkbenchApp:
         self.add_tooltip(cb_solid_t1, "tip_t1_solid_angle")
         self.add_tooltip(cb_pol_t1, "tip_t2_polarization")
         self.add_tooltip(e_pol_t1, "tip_t2_polarization")
+        self._style_card_tree(f_phys)
 
-        # 3. 操作按钮
-        btn_row = ttk.Frame(left_panel_holder, padding=(4, 10))
-        btn_row.pack(side="bottom", fill="x", before=left_panel_holder.winfo_children()[0])
-        btn_cal = ttk.Button(btn_row, text=self.tr("t1_run_btn"), command=self.run_calibration, style="PrimaryAction.TButton")
+        # 3. 底部固定操作条
+        btn_shell = ttk.Frame(left_panel_holder, style="Dock.TFrame")
+        btn_shell.pack(side="bottom", fill="x", before=left_panel_holder.winfo_children()[0])
+        t1_dock_line = tk.Frame(
+            btn_shell, height=1, background=self._ui_colors["border"], highlightthickness=0
+        )
+        t1_dock_line.pack(fill="x")
+        self._themed_hairlines.append(t1_dock_line)
+        btn_row = ttk.Frame(btn_shell, style="Dock.TFrame", padding=(4, 8))
+        btn_row.pack(fill="x")
+        btn_cal = ttk.Button(
+            btn_row,
+            text=self.tr("t1_run_btn"),
+            command=self.run_calibration,
+            style="PrimaryAction.TButton",
+        )
         self._register_i18n_widget(btn_cal, "t1_run_btn")
         btn_cal.pack(side="left", fill="x", expand=True)
-        btn_hist = ttk.Button(btn_row, text=self.tr("t1_hist_btn"), command=self.open_k_history)
+        btn_hist = ttk.Button(
+            btn_row,
+            text=self.tr("t1_hist_btn"),
+            command=self.open_k_history,
+            style="Secondary.TButton",
+        )
         self._register_i18n_widget(btn_hist, "t1_hist_btn")
-        btn_hist.pack(side="left", padx=(6, 0))
+        btn_hist.pack(side="left", padx=(8, 0))
         self.add_tooltip(btn_cal, "tip_t1_calibrate")
         self.add_tooltip(btn_hist, "tip_t1_history")
 
-        # 4. 报告
-        f_rep = ttk.LabelFrame(self.report_panel, text=self.tr("t1_report_title"), style="Group.TLabelframe")
-        self._register_i18n_widget(f_rep, "t1_report_title")
-        f_rep.pack(fill="both", expand=True, pady=5)
+        # 4. 报告面板
+        rep_bar = ttk.Frame(self.report_panel, style="Surface.TFrame")
+        rep_bar.pack(fill="x", pady=(0, 6))
+        lbl_rep_head = ttk.Label(
+            rep_bar, text=self.tr("t1_report_title"), style="SurfaceBold.TLabel"
+        )
+        lbl_rep_head.pack(side="left")
+        self._register_i18n_widget(lbl_rep_head, "t1_report_title")
+        btn_copy_rep = ttk.Button(
+            rep_bar,
+            text=self.tr("report_copy_btn"),
+            command=self._copy_activity_report,
+            style="Compact.TButton",
+        )
+        btn_copy_rep.pack(side="right")
+        self._register_i18n_widget(btn_copy_rep, "report_copy_btn")
+        self.add_tooltip(btn_copy_rep, "tip_report_copy")
+
+        f_rep = ttk.Frame(self.report_panel, style="Surface.TFrame")
+        f_rep.pack(fill="both", expand=True)
         report_font = self._get_ui_font(9)
         report_scroll = ttk.Scrollbar(f_rep, orient="vertical")
         report_scroll.pack(side="right", fill="y")
-        self.txt_report = tk.Text(f_rep, font=report_font, height=15, width=30,
-                                  wrap="word", padx=10, pady=10,
-                                  yscrollcommand=report_scroll.set, state="disabled")
+        self.txt_report = tk.Text(
+            f_rep,
+            font=report_font,
+            height=15,
+            width=30,
+            wrap="word",
+            padx=12,
+            pady=10,
+            spacing1=2,
+            spacing3=2,
+            yscrollcommand=report_scroll.set,
+            state="disabled",
+        )
         self.txt_report.pack(side="left", fill="both", expand=True)
         report_scroll.configure(command=self.txt_report.yview)
         # Configure semantic highlight tags for report text
         self.txt_report.tag_configure("error", foreground="#dc2626")
         self.txt_report.tag_configure("success", foreground="#16a34a", font=("Consolas", 9, "bold"))
         self.txt_report.tag_configure("warning", foreground="#d97706")
-        self.txt_report.tag_configure("kfactor", foreground="#0078d4", font=("Consolas", 10, "bold"))  # make K the star of the report
-
-        # Premium preflight status tags
+        self.txt_report.tag_configure("kfactor", foreground="#0f5bb5", font=("Consolas", 10, "bold"))
         self.txt_report.tag_configure("preflight_READY", foreground="#16a34a", font=("Consolas", 9, "bold"))
         self.txt_report.tag_configure("preflight_CAUTION", foreground="#d97706", font=("Consolas", 9, "bold"))
         self.txt_report.tag_configure("preflight_BLOCKED", foreground="#dc2626", font=("Consolas", 9, "bold"))
         self._register_native_widget(self.txt_report)
         self.add_tooltip(self.txt_report, "tip_t1_report")
 
-        # --- 右侧图形 ---
+        # --- 右侧图形与 KPI 概览 ---
         right_panel = self.plot_panel
+        kpi_bar = ttk.Frame(right_panel, style="Surface.TFrame")
+        kpi_bar.pack(fill="x", pady=(0, 8))
+        for col in range(4):
+            kpi_bar.columnconfigure(col, weight=1, uniform="kpi")
+
+        self._kpi_vars = {
+            "k": tk.StringVar(value="—"),
+            "spread": tk.StringVar(value="—"),
+            "qrange": tk.StringVar(value="—"),
+            "points": tk.StringVar(value="—"),
+        }
+        kpi_specs = (
+            ("k", "kpi_k_label", "KpiAccent.TLabel"),
+            ("spread", "kpi_spread_label", "KpiValue.TLabel"),
+            ("qrange", "kpi_qrange_label", "KpiValue.TLabel"),
+            ("points", "kpi_points_label", "KpiValue.TLabel"),
+        )
+        for idx, (metric_key, label_key, value_style) in enumerate(kpi_specs):
+            tile_outer = tk.Frame(
+                kpi_bar,
+                background=self._ui_colors["border"],
+                highlightthickness=0,
+                borderwidth=0,
+            )
+            tile_outer.grid(
+                row=0,
+                column=idx,
+                sticky="nsew",
+                padx=(0 if idx == 0 else 4, 0 if idx == 3 else 4),
+            )
+            self._themed_hairlines.append(tile_outer)
+            tile = ttk.Frame(tile_outer, style="Surface.TFrame", padding=(7, 5))
+            tile.pack(fill="both", expand=True, padx=1, pady=1)
+            lbl_m = ttk.Label(tile, text=self.tr(label_key), style="KpiLabel.TLabel")
+            lbl_m.pack(anchor="w")
+            self._register_i18n_widget(lbl_m, label_key)
+            ttk.Label(
+                tile, textvariable=self._kpi_vars[metric_key], style=value_style
+            ).pack(anchor="w", pady=(2, 0))
+
         lbl_plot_tip = ttk.Label(
             right_panel,
             text=self.tr("t1_plot_tip"),
-            style="Hint.TLabel",
+            style="SurfaceHint.TLabel",
         )
         self._register_i18n_widget(lbl_plot_tip, "t1_plot_tip")
-        lbl_plot_tip.pack(fill="x", pady=(0, 8))
+        lbl_plot_tip.pack(fill="x", pady=(0, 6))
         self._wrap_label(lbl_plot_tip)
+
         self.fig1 = self._new_figure("raw_inspection")
         self.ax1 = self.fig1.add_subplot(111)
         from matplotlib import font_manager
         plot_families = {font.name for font in font_manager.fontManager.ttflist}
-        plot_font = next((name for name in ("Microsoft YaHei", "Noto Sans CJK SC", "SimHei")
-                          if name in plot_families), "DejaVu Sans")
-        self._empty_plot_title = self.ax1.text(
-            0.5, 0.75, self.tr("plot_empty_title"), transform=self.ax1.transAxes,
-            ha="center", va="center", fontsize=10, fontweight="bold", fontfamily=plot_font,
+        self._plot_font_family = next(
+            (name for name in ("Microsoft YaHei", "Noto Sans CJK SC", "SimHei") if name in plot_families),
+            "DejaVu Sans",
         )
-        self._empty_plot_body = self.ax1.text(
-            0.5, 0.32, self.tr("plot_empty_text"), transform=self.ax1.transAxes,
-            ha="center", va="center", fontsize=9, linespacing=1.6, fontfamily=plot_font,
-        )
-        self.ax1.set_axis_off()
+        self._draw_empty_calibration_plot()
+
         export_controls = self._add_figure_export_bar(
             right_panel, lambda: self.fig1, "saxsabs_calibration"
         )
@@ -4854,16 +5714,62 @@ class SAXSAbsWorkbenchApp:
         self.calibration_export_button.configure(state="disabled")
         self.canvas1 = FigureCanvasTkAgg(self.fig1, master=right_panel)
         self.toolbar1 = NavigationToolbar2Tk(self.canvas1, right_panel, pack_toolbar=False)
-        self.toolbar1.pack(side="bottom", fill="x", pady=(6, 0))
+        self.toolbar1.pack(side="bottom", fill="x", pady=(4, 0))
         self.canvas1.get_tk_widget().pack(fill="both", expand=True)
         self.toolbar1.update()
         self.add_tooltip(lbl_plot_tip, "tip_t1_plot")
+
+    def _draw_empty_calibration_plot(self):
+        font_family = getattr(self, "_plot_font_family", "DejaVu Sans")
+        if hasattr(saxs_mpl_style, "render_empty_calibration_placeholder"):
+            self._empty_plot_title, self._empty_plot_body = (
+                saxs_mpl_style.render_empty_calibration_placeholder(
+                    self.ax1,
+                    self.tr("plot_empty_title"),
+                    self.tr("plot_empty_text"),
+                    self._ui_colors,
+                    font_family=font_family,
+                )
+            )
+        else:
+            self.ax1.clear()
+            self._empty_plot_title = self.ax1.text(
+                0.5, 0.72, self.tr("plot_empty_title"), transform=self.ax1.transAxes,
+                ha="center", va="center", fontsize=11, fontweight="bold", fontfamily=font_family,
+            )
+            self._empty_plot_body = self.ax1.text(
+                0.5, 0.35, self.tr("plot_empty_text"), transform=self.ax1.transAxes,
+                ha="center", va="center", fontsize=9, linespacing=1.6, fontfamily=font_family,
+            )
+            self.ax1.set_axis_off()
 
     def _refresh_empty_plot_text(self):
         if hasattr(self, "_empty_plot_title") and self._empty_plot_title in self.ax1.texts:
             self._empty_plot_title.set_text(self.tr("plot_empty_title"))
             self._empty_plot_body.set_text(self.tr("plot_empty_text"))
             self.canvas1.draw_idle()
+
+    def _update_calibration_kpis(self, *, k_val=None, k_std=None, q_min=None, q_max=None, points_used=None, points_total=None):
+        if not hasattr(self, "_kpi_vars") or not self._kpi_vars:
+            return
+        if k_val is not None and math.isfinite(float(k_val)) and float(k_val) > 0:
+            self._kpi_vars["k"].set(f"{float(k_val):.6g}")
+        else:
+            self._kpi_vars["k"].set("—")
+        if k_std is not None and k_val and math.isfinite(float(k_std)):
+            rel = float(k_std) / float(k_val) * 100.0
+            self._kpi_vars["spread"].set(f"{float(k_std):.4g} ({rel:.1f}%)")
+        else:
+            self._kpi_vars["spread"].set("—")
+        if q_min is not None and q_max is not None and math.isfinite(float(q_min)) and math.isfinite(float(q_max)):
+            self._kpi_vars["qrange"].set(f"{float(q_min):.3g} – {float(q_max):.3g}")
+        else:
+            self._kpi_vars["qrange"].set("—")
+        if points_used is not None:
+            pts_txt = f"{int(points_used)}/{int(points_total)}" if points_total else f"{int(points_used)}"
+            self._kpi_vars["points"].set(pts_txt)
+        else:
+            self._kpi_vars["points"].set("—")
 
     # =========================================================================
     # TAB 2: Batch Processing
@@ -4927,68 +5833,86 @@ class SAXSAbsWorkbenchApp:
         self.t2_rad_qmin = tk.DoubleVar(value=0.5)
         self.t2_rad_qmax = tk.DoubleVar(value=2.5)
 
-        # 流程提示
+        # Guided 4-step live stepper
         f_guide = ttk.LabelFrame(p, text=self.tr("t2_guide_title"), style="Group.TLabelframe")
         self._register_i18n_widget(f_guide, "t2_guide_title")
-        f_guide.pack(fill="x", padx=10, pady=(8, 3))
+        f_guide.pack(fill="x", padx=10, pady=(8, 4))
+        t2_step_row = ttk.Frame(f_guide, style="Surface.TFrame")
+        t2_step_row.pack(fill="x", pady=(0, 4))
+        t2_badges = []
+        for idx, step_key in enumerate(("t2_step1", "t2_step2", "t2_step3", "t2_step4")):
+            if idx > 0:
+                ttk.Label(t2_step_row, text="→", style="SurfaceHint.TLabel").pack(side="left", padx=4)
+            badge = self._make_badge(t2_step_row, text=self.tr(step_key), variant="neutral")
+            badge.pack(side="left")
+            t2_badges.append(badge)
+        self._step_badges["t2"] = tuple(t2_badges)
         guide = self.tr("t2_guide_text")
-        lbl_guide = ttk.Label(f_guide, text=guide, justify="left", style="Hint.TLabel")
+        lbl_guide = ttk.Label(f_guide, text=guide, justify="left", style="SurfaceHint.TLabel")
         self._register_i18n_widget(lbl_guide, "t2_guide_text")
-        lbl_guide.pack(fill="x", padx=4, pady=3)
+        lbl_guide.pack(fill="x", padx=2, pady=(1, 0))
+        self._wrap_label(lbl_guide)
         self.add_tooltip(lbl_guide, "tip_t2_guide")
+        self._style_card_tree(f_guide)
 
         # --- Settings ---
         top_frame = ttk.Frame(p)
-        top_frame.pack(fill="x", padx=10, pady=6)   # more breathing room
+        top_frame.pack(fill="x", padx=10, pady=4)
         top_frame.columnconfigure(0, weight=1, uniform="t2_top")
         top_frame.columnconfigure(1, weight=1, uniform="t2_top")
-        
+
         # 1. Global
         c1 = ttk.LabelFrame(top_frame, text=self.tr("lf_t2_global"), style="Group.TLabelframe")
-        c1.grid(row=0, column=0, sticky="nsew", padx=5, pady=4)
+        c1.grid(row=0, column=0, sticky="nsew", padx=4, pady=4)
         self._register_i18n_widget(c1, "lf_t2_global")
         self.add_hint(c1, "hint_t2_global", wraplength=300)
         c1_grid = ttk.Frame(c1)
-        c1_grid.pack(fill="x")
+        c1_grid.pack(fill="x", pady=(2, 0))
+        c1_grid.columnconfigure(2, weight=1)
 
-        # === Premium K-Factor Treatment (Phase 2) ===
+        # === Premium K-Factor Treatment ===
         lbl_k = ttk.Label(c1_grid, text=self.tr("lbl_t2_k_factor"), style="Bold.TLabel")
-        lbl_k.grid(row=0, column=0, sticky="e", pady=2)
+        lbl_k.grid(row=0, column=0, sticky="e", pady=3, padx=(0, 6))
         self._register_i18n_widget(lbl_k, "lbl_t2_k_factor")
 
         e_k = ttk.Entry(
             c1_grid,
             textvariable=self.global_vars["k_factor"],
             width=12,
-            font=("Segoe UI", 13, "bold"),
+            font=(self._get_ui_font()[0], 12, "bold"),
             state="readonly",
         )
-        e_k.grid(row=0, column=1, padx=6, pady=2)
-        # Make K the visually most important scalar
+        e_k.grid(row=0, column=1, padx=(0, 6), pady=3, sticky="w")
+        self.t2_k_entry = e_k
         try:
-            e_k.configure(foreground="#1d4ed8")
+            e_k.configure(foreground=self._ui_colors["accent"])
         except Exception:
             pass
 
         lbl_k_source = ttk.Label(
-            c1_grid, text=self.tr("lbl_k_record_readonly"), style="Hint.TLabel"
+            c1_grid,
+            text=self.tr("lbl_k_record_readonly"),
+            style="Hint.TLabel",
+            wraplength=220,
+            justify="left",
         )
-        lbl_k_source.grid(row=0, column=2, padx=(4, 0))
+        lbl_k_source.grid(row=0, column=2, sticky="ew")
         self._register_i18n_widget(lbl_k_source, "lbl_k_record_readonly")
 
         lbl_bgf = ttk.Label(c1_grid, text=self.tr("lbl_t2_bg_file"))
-        lbl_bgf.grid(row=1, column=0, sticky="e")
+        lbl_bgf.grid(row=1, column=0, sticky="e", pady=3, padx=(0, 6))
         self._register_i18n_widget(lbl_bgf, "lbl_t2_bg_file")
+        self._t2_bg_display_var = tk.StringVar(value=self.tr("bg_not_selected"))
         lbl_bg = ttk.Label(
             c1_grid,
-            textvariable=self.global_vars["bg_path"],
+            textvariable=self._t2_bg_display_var,
             style="Hint.TLabel",
             wraplength=260,
             justify="left",
         )
-        lbl_bg.grid(row=1, column=1, columnspan=2, padx=5, sticky="w")
+        lbl_bg.grid(row=1, column=1, columnspan=2, pady=3, sticky="w")
         lbl_i0 = ttk.Label(c1_grid, text=self.tr("lbl_t2_i0_semantic"))
-        lbl_i0.grid(row=2, column=0, sticky="e")
+        lbl_i0.grid(row=2, column=0, sticky="e", pady=3, padx=(0, 6))
         self._register_i18n_widget(lbl_i0, "lbl_t2_i0_semantic")
         cb_norm_t2 = ttk.Combobox(
             c1_grid,
@@ -4997,20 +5921,34 @@ class SAXSAbsWorkbenchApp:
             state="readonly",
             values=MONITOR_NORM_MODES,
         )
-        cb_norm_t2.grid(row=2, column=1, padx=5, pady=(2, 0), sticky="w")
-        lbl_norm_hint_t2 = ttk.Label(c1_grid, text="rate: exp*I0*T / integrated: I0*T", style="Hint.TLabel")
-        lbl_norm_hint_t2.grid(row=3, column=0, columnspan=2, sticky="w", padx=2)
+        cb_norm_t2.grid(row=2, column=1, pady=3, sticky="w")
+        lbl_norm_hint_t2 = ttk.Label(c1_grid, text="rate: exp·I0·T | integrated: I0·T", style="Hint.TLabel")
+        lbl_norm_hint_t2.grid(row=2, column=2, sticky="w", padx=(6, 0))
         self.add_tooltip(e_k, "tip_t2_k_factor")
         self.add_tooltip(lbl_bg, "tip_t2_bg_label")
         self.add_tooltip(cb_norm_t2, "tip_t2_norm_mode")
         self.add_tooltip(lbl_norm_hint_t2, "tip_t2_norm_hint")
+        self._style_card_tree(c1)
 
         # 2. Thickness
         c2 = ttk.LabelFrame(top_frame, text=self.tr("lf_t2_thickness"), style="Group.TLabelframe")
-        c2.grid(row=0, column=1, sticky="nsew", padx=5, pady=4)
+        c2.grid(row=0, column=1, sticky="nsew", padx=4, pady=4)
         self._register_i18n_widget(c2, "lf_t2_thickness")
         self.add_hint(c2, "hint_t2_thickness", wraplength=320)
-        
+
+        # Formal fixed thickness placed cleanly at top for primary clarity
+        r2 = ttk.Frame(c2)
+        r2.pack(fill="x", pady=(4, 6))
+        rb_fix = ttk.Radiobutton(r2, text=self.tr("rb_t2_fix_thk"), variable=self.t2_calc_mode, value="fixed")
+        rb_fix.pack(side="left")
+        self._register_i18n_widget(rb_fix, "rb_t2_fix_thk")
+        e_fix = ttk.Entry(r2, textvariable=self.t2_fixed_thk, width=8)
+        e_fix.pack(side="left", padx=(6, 0))
+
+        thk_sep = tk.Frame(c2, height=1, background=self._ui_colors["border"], highlightthickness=0)
+        thk_sep.pack(fill="x", pady=(4, 6))
+        self._themed_hairlines.append(thk_sep)
+
         r1 = ttk.Frame(c2)
         r1.pack(fill="x")
         rb_auto = ttk.Radiobutton(r1, text=self.tr("rb_t2_auto_thk"), variable=self.t2_calc_mode, value="auto")
@@ -5018,23 +5956,21 @@ class SAXSAbsWorkbenchApp:
         rb_auto.configure(state="disabled")
         self._register_i18n_widget(rb_auto, "rb_t2_auto_thk")
         mu_row = ttk.Frame(r1)
-        mu_row.pack(fill="x", pady=(4, 8))
+        mu_row.pack(fill="x", pady=(4, 2))
         lbl_mu = ttk.Label(mu_row, text=self.tr("lbl_t2_mu"))
         lbl_mu.pack(side="left")
         self._register_i18n_widget(lbl_mu, "lbl_t2_mu")
         e_mu = ttk.Entry(mu_row, textvariable=self.t2_mu, width=14, state="readonly")
-        e_mu.pack(side="left")
-        btn_est = ttk.Button(mu_row, text=self.tr("btn_t2_mu_est"), command=self.open_mu_tool, width=8)
-        btn_est.pack(side="left", padx=2)
+        e_mu.pack(side="left", padx=(4, 6))
+        btn_est = ttk.Button(
+            mu_row,
+            text=self.tr("btn_t2_mu_est"),
+            command=self.open_mu_tool,
+            width=9,
+            style="Secondary.TButton",
+        )
+        btn_est.pack(side="left")
         self._register_i18n_widget(btn_est, "btn_t2_mu_est")
-        
-        r2 = ttk.Frame(c2)
-        r2.pack(anchor="w")
-        rb_fix = ttk.Radiobutton(r2, text=self.tr("rb_t2_fix_thk"), variable=self.t2_calc_mode, value="fixed")
-        rb_fix.pack(side="left")
-        self._register_i18n_widget(rb_fix, "rb_t2_fix_thk")
-        e_fix = ttk.Entry(r2, textvariable=self.t2_fixed_thk, width=6)
-        e_fix.pack(side="left")
 
         self.add_tooltip(rb_auto, "tip_t2_auto_thk")
         self.add_tooltip(e_mu, "tip_t2_mu")
@@ -5042,6 +5978,7 @@ class SAXSAbsWorkbenchApp:
         self.add_tooltip(rb_fix, "tip_t2_fix_thk")
         self.add_tooltip(e_fix, "tip_t2_fix_thk_val")
         self.add_tooltip(lbl_mu, "tip_t2_mu_label")
+        self._style_card_tree(c2)
         
         # 3. Integration
         c3 = ttk.LabelFrame(top_frame, text=self.tr("lf_t2_integration"), style="Group.TLabelframe")
@@ -5115,6 +6052,7 @@ class SAXSAbsWorkbenchApp:
         self.add_tooltip(e_qmin, "tip_t2_qmin")
         self.add_tooltip(e_qmax, "tip_t2_qmax")
         self.add_tooltip(btn_chi_preview, "tip_t2_chi_preview")
+        self._style_card_tree(c3)
 
         # 4. 修正与执行策略
         adv_frame = ttk.Frame(p)
@@ -5158,6 +6096,7 @@ class SAXSAbsWorkbenchApp:
         self.add_tooltip(e_pol, "tip_t2_polarization")
         self.add_tooltip(row_mask["entry"], "tip_t2_mask")
         self.add_tooltip(row_flat["entry"], "tip_t2_flat")
+        self._style_card_tree(c4)
 
         c5 = ttk.LabelFrame(adv_frame, text=self.tr("lf_t2_execution"), style="Group.TLabelframe")
         c5.grid(row=1, column=0, sticky="ew", padx=5, pady=4)
@@ -5383,21 +6322,26 @@ class SAXSAbsWorkbenchApp:
         self.add_tooltip(lbl_cal2d_dtype, "tip_t2_cal2d_dtype")
         self.add_tooltip(cb_cal2d_dtype, "tip_t2_cal2d_dtype")
         self.add_tooltip(cb_cal2d_flat, "tip_t2_cal2d_flat")
+        self._style_card_tree(c5)
 
         # --- List ---
         mid_frame = ttk.LabelFrame(p, text=self.tr("t2_mid_title"), style="Group.TLabelframe")
         self._register_i18n_widget(mid_frame, "t2_mid_title")
-        mid_frame.pack(fill="both", expand=True, padx=10, pady=5)
+        mid_frame.pack(fill="both", expand=True, padx=10, pady=4)
         self.add_hint(mid_frame, "hint_t2_queue")
-        
+
         tb = ttk.Frame(mid_frame)
-        tb.pack(fill="x")
-        btn_add = ttk.Button(tb, text=self.tr("t2_add_btn"), command=self.add_batch_files)
+        tb.pack(fill="x", pady=(2, 4))
+        btn_add = ttk.Button(tb, text=self.tr("t2_add_btn"), command=self.add_batch_files, style="Secondary.TButton")
         self._register_i18n_widget(btn_add, "t2_add_btn")
         btn_add.pack(side="left")
-        btn_add_folder = ttk.Button(tb, text=self.tr("t2_add_folder_btn"), command=self.add_batch_folder_recursive)
+        btn_add_folder = ttk.Button(tb, text=self.tr("t2_add_folder_btn"), command=self.add_batch_folder_recursive, style="Secondary.TButton")
         self._register_i18n_widget(btn_add_folder, "t2_add_folder_btn")
-        btn_add_folder.pack(side="left", padx=(5, 0))
+        btn_add_folder.pack(side="left", padx=(6, 0))
+        btn_group = ttk.Button(tb, text=self.tr("t2_group_btn"), command=self.detect_batch_groups, style="Secondary.TButton")
+        self._register_i18n_widget(btn_group, "t2_group_btn")
+        btn_group.pack(side="left", padx=(6, 0))
+        self.add_tooltip(btn_group, "tip_t2_group")
         btn_clear = ttk.Button(
             tb,
             text=self.tr("t2_clear_btn"),
@@ -5405,42 +6349,42 @@ class SAXSAbsWorkbenchApp:
             style="Danger.TButton",
         )
         self._register_i18n_widget(btn_clear, "t2_clear_btn")
-        btn_clear.pack(side="left")
-
-        btn_group = ttk.Button(tb, text=self.tr("t2_group_btn"), command=self.detect_batch_groups)
-        self._register_i18n_widget(btn_group, "t2_group_btn")
-        btn_group.pack(side="left", padx=(8, 0))
-        self.add_tooltip(btn_group, "tip_t2_group")
+        btn_clear.pack(side="left", padx=(6, 0))
 
         btn_check = ttk.Button(tb, text=self.tr("t2_check_btn"), command=self.dry_run, style="Accent.TButton")
         self._register_i18n_widget(btn_check, "t2_check_btn")
-        btn_check.pack(side="right", padx=10)
+        btn_check.pack(side="right", padx=(6, 0))
         self.add_tooltip(btn_add, "tip_t2_add")
         self.add_tooltip(btn_add_folder, "tip_t2_add_folder")
         self.add_tooltip(btn_clear, "tip_t2_clear")
         self.add_tooltip(btn_check, "tip_t2_check")
 
         self.t2_queue_info = tk.StringVar(value=self._fmt_queue_info(0, 0))
-        lbl_queue = ttk.Label(mid_frame, textvariable=self.t2_queue_info, style="Hint.TLabel")
-        lbl_queue.pack(anchor="w", padx=5, pady=(2, 0))
+        lbl_queue = ttk.Label(mid_frame, textvariable=self.t2_queue_info, style="SurfaceHint.TLabel")
+        lbl_queue.pack(anchor="w", padx=4, pady=(2, 0))
 
         self.lb_batch = self._make_queue_listbox(mid_frame, height=4)
         self.add_tooltip(self.lb_batch, "tip_t2_listbox")
+        self._style_card_tree(mid_frame)
         mid_frame.pack_configure(before=top_frame)
 
         # --- Action ---
-        bot_frame = ttk.Frame(p)
-        bot_frame.pack(fill="x", padx=10, pady=10)
+        bot_frame = ttk.LabelFrame(p, text=self.tr("lbl_t2_outdir"), style="Group.TLabelframe")
+        self._register_i18n_widget(bot_frame, "lbl_t2_outdir")
+        bot_frame.pack(fill="x", padx=10, pady=(4, 10))
         btn_run = self.t2_run_button
-        row_out_dir = self.add_dir_row(bot_frame, "lbl_t2_outdir", self.t2_output_root)
+        row_out_dir = self.add_dir_row(bot_frame, "lbl_t2_outdir", self.t2_output_root, compact=True)
         self.add_tooltip(btn_run, "tip_t2_run")
         self.add_tooltip(self.prog_bar, "tip_t2_progress")
         self.add_tooltip(row_out_dir["entry"], "tip_t2_outdir")
 
         self.t2_out_hint_var = tk.StringVar(value=f"{self.tr('out_auto_prefix')}: processed_robust_1d_full")
-        lbl_out = ttk.Label(bot_frame, textvariable=self.t2_out_hint_var, style="Hint.TLabel")
-        lbl_out.pack(anchor="w")
+        lbl_out = ttk.Label(bot_frame, textvariable=self.t2_out_hint_var, style="SurfaceHint.TLabel")
+        lbl_out.pack(anchor="w", padx=2, pady=(2, 0))
         self.add_tooltip(lbl_out, "tip_t2_out_label")
+        self._style_card_tree(bot_frame)
+
+        self.t2_fixed_thk.trace_add("write", self._refresh_step_indicators)
 
         self.t2_mode_full.trace_add("write", lambda *_: self.refresh_queue_status())
         self.t2_mode_sector.trace_add("write", lambda *_: self.refresh_queue_status())
@@ -5529,37 +6473,55 @@ class SAXSAbsWorkbenchApp:
 
         f_guide = ttk.LabelFrame(p, text=self.tr("t3_guide_title"), style="Group.TLabelframe")
         self._register_i18n_widget(f_guide, "t3_guide_title")
-        f_guide.pack(fill="x", padx=10, pady=(8, 3))
+        f_guide.pack(fill="x", padx=10, pady=(8, 4))
+        t3_step_row = ttk.Frame(f_guide, style="Surface.TFrame")
+        t3_step_row.pack(fill="x", pady=(0, 4))
+        t3_badges = []
+        for idx, step_key in enumerate(("t3_step1", "t3_step2", "t3_step3", "t3_step4")):
+            if idx > 0:
+                ttk.Label(t3_step_row, text="→", style="SurfaceHint.TLabel").pack(side="left", padx=4)
+            badge = self._make_badge(t3_step_row, text=self.tr(step_key), variant="neutral")
+            badge.pack(side="left")
+            t3_badges.append(badge)
+        self._step_badges["t3"] = tuple(t3_badges)
         guide = self.tr("t3_guide_text")
-        lbl_guide = ttk.Label(f_guide, text=guide, justify="left", style="Hint.TLabel")
+        lbl_guide = ttk.Label(f_guide, text=guide, justify="left", style="SurfaceHint.TLabel")
         self._register_i18n_widget(lbl_guide, "t3_guide_text")
-        lbl_guide.pack(fill="x", padx=4, pady=3)
+        lbl_guide.pack(fill="x", padx=2, pady=(1, 0))
+        self._wrap_label(lbl_guide)
         self.add_tooltip(lbl_guide, "tip_t3_guide")
+        self._style_card_tree(f_guide)
 
         top = ttk.Frame(p)
-        top.pack(fill="x", padx=10, pady=5)
+        top.pack(fill="x", padx=10, pady=4)
         top.columnconfigure(0, weight=1, uniform="t3_top")
         top.columnconfigure(1, weight=1, uniform="t3_top")
 
         c1 = ttk.LabelFrame(top, text=self.tr("lf_t3_global"), style="Group.TLabelframe")
-        c1.grid(row=0, column=0, sticky="nsew", padx=5, pady=4)
+        c1.grid(row=0, column=0, sticky="nsew", padx=4, pady=4)
         self._register_i18n_widget(c1, "lf_t3_global")
         self.add_hint(c1, "hint_t3_global", wraplength=380)
 
         c1_grid = ttk.Frame(c1)
-        c1_grid.pack(fill="x")
-        lbl_k3 = ttk.Label(c1_grid, text=self.tr("lbl_t3_k_factor"))
-        lbl_k3.grid(row=0, column=0, sticky="e")
+        c1_grid.pack(fill="x", pady=(2, 0))
+        lbl_k3 = ttk.Label(c1_grid, text=self.tr("lbl_t3_k_factor"), style="Bold.TLabel")
+        lbl_k3.grid(row=0, column=0, sticky="e", padx=(0, 6), pady=3)
         self._register_i18n_widget(lbl_k3, "lbl_t3_k_factor")
         e_k = ttk.Entry(
             c1_grid,
             textvariable=self.global_vars["k_factor"],
-            width=10,
+            width=12,
+            font=(self._get_ui_font()[0], 11, "bold"),
             state="readonly",
         )
-        e_k.grid(row=0, column=1, padx=5, pady=1, sticky="w")
+        e_k.grid(row=0, column=1, padx=0, pady=3, sticky="w")
+        self.t3_k_entry = e_k
+        try:
+            e_k.configure(foreground=self._ui_colors["accent"])
+        except Exception:
+            pass
         lbl_pl = ttk.Label(c1_grid, text=self.tr("lbl_t3_pipeline"))
-        lbl_pl.grid(row=1, column=0, sticky="e")
+        lbl_pl.grid(row=1, column=0, sticky="e", padx=(0, 6), pady=2)
         self._register_i18n_widget(lbl_pl, "lbl_t3_pipeline")
         rb_scaled = ttk.Radiobutton(
             c1_grid, text=self.tr("rb_t3_scaled"), variable=self.t3_pipeline_mode, value="scaled"
@@ -5579,13 +6541,13 @@ class SAXSAbsWorkbenchApp:
             variable=self.t3_corr_mode,
             value="k_over_d",
         )
-        rb_kd.grid(row=3, column=0, columnspan=2, sticky="w", pady=(4, 1))
+        rb_kd.grid(row=3, column=0, columnspan=2, sticky="w", pady=(5, 2))
         self._register_i18n_widget(rb_kd, "rb_t3_kd_formula")
         lbl_thk = ttk.Label(c1_grid, text=self.tr("lbl_t3_thk"))
-        lbl_thk.grid(row=4, column=0, sticky="e")
+        lbl_thk.grid(row=4, column=0, sticky="e", padx=(0, 6), pady=2)
         self._register_i18n_widget(lbl_thk, "lbl_t3_thk")
-        e_thk = ttk.Entry(c1_grid, textvariable=self.t3_fixed_thk, width=8)
-        e_thk.grid(row=4, column=1, padx=5, pady=1, sticky="w")
+        e_thk = ttk.Entry(c1_grid, textvariable=self.t3_fixed_thk, width=9)
+        e_thk.grid(row=4, column=1, pady=2, sticky="w")
 
         rb_k = ttk.Radiobutton(
             c1_grid,
@@ -5593,21 +6555,21 @@ class SAXSAbsWorkbenchApp:
             variable=self.t3_corr_mode,
             value="k_only",
         )
-        rb_k.grid(row=5, column=0, columnspan=2, sticky="w", pady=(4, 1))
+        rb_k.grid(row=5, column=0, columnspan=2, sticky="w", pady=(5, 2))
         self._register_i18n_widget(rb_k, "rb_t3_k_formula")
 
         lbl_xt = ttk.Label(c1_grid, text=self.tr("lbl_t3_x_type"))
-        lbl_xt.grid(row=6, column=0, sticky="e")
+        lbl_xt.grid(row=6, column=0, sticky="e", padx=(0, 6), pady=2)
         self._register_i18n_widget(lbl_xt, "lbl_t3_x_type")
-        cb_x = ttk.Combobox(c1_grid, textvariable=self.t3_x_mode, width=12, state="readonly")
+        cb_x = ttk.Combobox(c1_grid, textvariable=self.t3_x_mode, width=13, state="readonly")
         cb_x["values"] = ("auto", "q_A^-1", "two_theta_deg", "chi_deg")
-        cb_x.grid(row=6, column=1, padx=5, pady=1, sticky="w")
-        ttk.Label(c1_grid, text="2θ wavelength (Å):").grid(row=7, column=0, sticky="e")
-        ttk.Entry(c1_grid, textvariable=self.t3_wavelength_a, width=12).grid(
-            row=7, column=1, padx=5, pady=1, sticky="w"
+        cb_x.grid(row=6, column=1, pady=2, sticky="w")
+        ttk.Label(c1_grid, text="2θ wavelength (Å):").grid(row=7, column=0, sticky="e", padx=(0, 6), pady=2)
+        ttk.Entry(c1_grid, textvariable=self.t3_wavelength_a, width=13).grid(
+            row=7, column=1, pady=2, sticky="w"
         )
         lbl_i0_3 = ttk.Label(c1_grid, text=self.tr("lbl_t3_i0_semantic"), style="Hint.TLabel")
-        lbl_i0_3.grid(row=8, column=0, sticky="e")
+        lbl_i0_3.grid(row=8, column=0, sticky="e", padx=(0, 6), pady=2)
         self._register_i18n_widget(lbl_i0_3, "lbl_t3_i0_semantic")
         ttk.Label(c1_grid, textvariable=self.global_vars["monitor_mode"], style="Hint.TLabel").grid(row=8, column=1, sticky="w")
 
@@ -5618,40 +6580,43 @@ class SAXSAbsWorkbenchApp:
         self.add_tooltip(e_thk, "tip_t3_thk")
         self.add_tooltip(rb_k, "tip_t3_k_only")
         self.add_tooltip(cb_x, "tip_t3_x_mode")
+        self._style_card_tree(c1)
 
         c2 = ttk.LabelFrame(top, text=self.tr("lf_t3_execution"), style="Group.TLabelframe")
-        c2.grid(row=0, column=1, sticky="nsew", padx=5, pady=4)
+        c2.grid(row=0, column=1, sticky="nsew", padx=4, pady=4)
         self._register_i18n_widget(c2, "lf_t3_execution")
         self.add_hint(c2, "hint_t3_execution", wraplength=320)
         row_exec = ttk.Frame(c2)
         row_exec.pack(fill="x")
         cb_resume = ttk.Checkbutton(c2, text=self.tr("cb_t3_resume"), variable=self.t3_resume_enabled)
-        cb_resume.pack(anchor="w")
+        cb_resume.pack(anchor="w", pady=(2, 1))
         cb_resume.configure(state="disabled")
         self._register_i18n_widget(cb_resume, "cb_t3_resume")
         cb_overwrite = ttk.Checkbutton(c2, text=self.tr("cb_t3_overwrite"), variable=self.t3_overwrite)
-        cb_overwrite.pack(anchor="w")
+        cb_overwrite.pack(anchor="w", pady=(1, 4))
         self._register_i18n_widget(cb_overwrite, "cb_t3_overwrite")
         lbl_fmt = ttk.Label(
             row_exec,
             text=self.tr("lbl_t3_formats"),
             style="Hint.TLabel",
-            wraplength=320,
+            wraplength=440,
             justify="left",
         )
-        lbl_fmt.pack(anchor="w")
+        lbl_fmt.pack(fill="x", anchor="w", pady=(0, 2))
+        self._wrap_label(lbl_fmt)
         self._register_i18n_widget(lbl_fmt, "lbl_t3_formats")
         fmt_row = ttk.Frame(c2)
-        fmt_row.pack(fill="x", pady=(4, 2))
+        fmt_row.pack(fill="x", pady=(6, 2))
         lbl_ofmt = ttk.Label(fmt_row, text=self.tr("lbl_output_format"), anchor="e")
         lbl_ofmt.pack(side="left")
         self._register_i18n_widget(lbl_ofmt, "lbl_output_format")
         self.t3_fmt_combo = ttk.Combobox(fmt_row, width=18, state="readonly")
-        self.t3_fmt_combo.pack(side="left", padx=5)
+        self.t3_fmt_combo.pack(side="left", padx=6)
         self._configure_output_format_combo(self.t3_fmt_combo, self.t3_output_format)
         self.add_tooltip(self.t3_fmt_combo, "tip_output_format")
         self.add_tooltip(cb_resume, "tip_t3_resume")
         self.add_tooltip(cb_overwrite, "tip_t3_overwrite")
+        self._style_card_tree(c2)
 
         c3 = ttk.LabelFrame(top, text=self.tr("lf_t3_raw_params"), style="Group.TLabelframe")
         c3.grid(row=1, column=0, sticky="nsew", padx=5, pady=4)
@@ -5845,14 +6810,18 @@ class SAXSAbsWorkbenchApp:
             anchor="w", padx=3
         )
 
+        self._style_card_tree(c3)
+        self._style_card_tree(buf_frame)
+        self._style_card_tree(fluo_frame)
+
         mid = ttk.LabelFrame(p, text=self.tr("t3_mid_title"), style="Group.TLabelframe")
         self._register_i18n_widget(mid, "t3_mid_title")
-        mid.pack(fill="both", expand=True, padx=10, pady=5)
+        mid.pack(fill="both", expand=True, padx=10, pady=4)
         self.add_hint(mid, "hint_t3_queue")
 
         tb = ttk.Frame(mid)
-        tb.pack(fill="x")
-        btn_add = ttk.Button(tb, text=self.tr("t3_add_btn"), command=self.add_external_1d_files)
+        tb.pack(fill="x", pady=(2, 4))
+        btn_add = ttk.Button(tb, text=self.tr("t3_add_btn"), command=self.add_external_1d_files, style="Secondary.TButton")
         self._register_i18n_widget(btn_add, "t3_add_btn")
         btn_add.pack(side="left")
         btn_clear = ttk.Button(
@@ -5862,7 +6831,7 @@ class SAXSAbsWorkbenchApp:
             style="Danger.TButton",
         )
         self._register_i18n_widget(btn_clear, "t3_clear_btn")
-        btn_clear.pack(side="left", padx=(4, 0))
+        btn_clear.pack(side="left", padx=(6, 0))
         btn_check = ttk.Button(
             tb,
             text=self.tr("t3_check_btn"),
@@ -5875,19 +6844,25 @@ class SAXSAbsWorkbenchApp:
         self.add_tooltip(btn_clear, "tip_t3_clear")
         self.add_tooltip(btn_check, "tip_t3_check")
 
-        ttk.Label(mid, textvariable=self.t3_queue_info, style="Hint.TLabel").pack(anchor="w", padx=5, pady=(2, 0))
+        ttk.Label(mid, textvariable=self.t3_queue_info, style="SurfaceHint.TLabel").pack(anchor="w", padx=4, pady=(2, 0))
         self.lb_ext1d = self._make_queue_listbox(mid, height=4)
         self.add_tooltip(self.lb_ext1d, "tip_t3_listbox")
+        self._style_card_tree(mid)
         mid.pack_configure(before=top)
 
-        bot = ttk.Frame(p)
-        bot.pack(fill="x", padx=10, pady=10)
+        bot = ttk.LabelFrame(p, text=self.tr("lbl_t3_outdir"), style="Group.TLabelframe")
+        self._register_i18n_widget(bot, "lbl_t3_outdir")
+        bot.pack(fill="x", padx=10, pady=(4, 10))
         btn_run = self.t3_run_button
-        row_out_dir = self.add_dir_row(bot, "lbl_t3_outdir", self.t3_output_root)
-        ttk.Label(bot, textvariable=self.t3_out_hint, style="Hint.TLabel").pack(anchor="w")
+        row_out_dir = self.add_dir_row(bot, "lbl_t3_outdir", self.t3_output_root, compact=True)
+        ttk.Label(bot, textvariable=self.t3_out_hint, style="SurfaceHint.TLabel").pack(anchor="w", padx=2, pady=(2, 0))
         self.add_tooltip(btn_run, "tip_t3_run")
         self.add_tooltip(self.t3_prog_bar, "tip_t3_progress")
         self.add_tooltip(row_out_dir["entry"], "tip_t3_outdir")
+        self._style_card_tree(bot)
+
+        self.t3_fixed_thk.trace_add("write", self._refresh_step_indicators)
+        self.t3_corr_mode.trace_add("write", self._refresh_step_indicators)
 
         self.global_vars["bg_exp"].trace_add("write", self.on_global_bg_changed_for_t3)
         self.global_vars["bg_i0"].trace_add("write", self.on_global_bg_changed_for_t3)
@@ -5988,6 +6963,8 @@ class SAXSAbsWorkbenchApp:
                 )
             else:
                 self.t3_out_hint.set(f"{self.tr('out_auto_prefix')}: processed_external_1d_abs")
+        if hasattr(self, "_refresh_step_indicators"):
+            self._refresh_step_indicators()
 
     def sync_t3_bg_params_from_global(self):
         if not hasattr(self, "global_vars"):
@@ -8438,15 +9415,38 @@ class SAXSAbsWorkbenchApp:
 
         head = ttk.LabelFrame(p, text=self.tr("help_panel_title"), style="Group.TLabelframe")
         self._register_i18n_widget(head, "help_panel_title")
-        head.pack(fill="x", padx=10, pady=(8, 4))
+        head.pack(fill="x", padx=10, pady=(8, 6))
         lbl_intro = ttk.Label(
             head,
             text=self.tr("help_panel_intro"),
             justify="left",
-            style="Hint.TLabel",
+            style="SurfaceHint.TLabel",
         )
         self._register_i18n_widget(lbl_intro, "help_panel_intro")
-        lbl_intro.pack(fill="x", padx=5, pady=4)
+        lbl_intro.pack(fill="x", padx=2, pady=(2, 6))
+        self._wrap_label(lbl_intro)
+
+        jump_bar = ttk.Frame(head, style="Surface.TFrame")
+        jump_bar.pack(fill="x", pady=(0, 2))
+        jump_specs = (
+            ("help_jump_overview", ("[1]", "[一]")),
+            ("help_jump_tab1", ("Step 1.", "1) Run Tab1")),
+            ("help_jump_tab2", ("Step 2.", "4) Go to Tab2")),
+            ("help_jump_tab3", ("Step 3.", "5) Use Tab3")),
+            ("help_jump_faq", ("[五]", "[3] Critical")),
+            ("help_jump_outputs", ("[六]", "[4] Outputs")),
+        )
+        for idx, (btn_key, markers) in enumerate(jump_specs):
+            btn_jump = ttk.Button(
+                jump_bar,
+                text=self.tr(btn_key),
+                command=lambda ms=markers: self._jump_help_section(ms),
+                style="Compact.TButton",
+            )
+            btn_jump.pack(side="left", padx=(0 if idx == 0 else 4, 0))
+            self._register_i18n_widget(btn_jump, btn_key)
+            self.add_tooltip(btn_jump, "tip_help_jump")
+        self._style_card_tree(head)
 
         bar = ttk.Frame(p)
         bar.pack(fill="x", padx=10, pady=(0, 4))
@@ -8458,16 +9458,22 @@ class SAXSAbsWorkbenchApp:
         text_wrap.pack(fill="both", expand=True, padx=10, pady=(0, 10))
         y_scroll = ttk.Scrollbar(text_wrap, orient="vertical")
         y_scroll.pack(side="right", fill="y")
-        # Use a font that supports both English and Chinese well (fixes 乱码)
+        # Use a font that supports both English and Chinese well
         help_font = self._get_ui_font(9, prefer_chinese=True)
         txt = tk.Text(
             text_wrap,
             font=help_font,
             wrap="word",
             yscrollcommand=y_scroll.set,
-            padx=8,
-            pady=8,
+            padx=14,
+            pady=12,
+            spacing1=2,
+            spacing2=2,
+            spacing3=3,
         )
+        txt.tag_configure("help_h1", font=self._get_ui_font(12, "bold", prefer_chinese=True), foreground=self._ui_colors["card_title"], spacing1=6, spacing3=4)
+        txt.tag_configure("help_h2", font=self._get_ui_font(10, "bold", prefer_chinese=True), foreground=self._ui_colors["accent"], spacing1=8, spacing3=3)
+        txt.tag_configure("help_muted", foreground=self._ui_colors["muted"])
         self._register_native_widget(txt)
         txt.pack(side="left", fill="both", expand=True)
         y_scroll.config(command=txt.yview)
@@ -8700,8 +9706,7 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
         self.help_text_widget = txt
         self.help_text_content_zh = help_text_zh
         self.help_text_content = help_text.strip() + "\n"
-        txt.insert(tk.END, self.help_text_content)
-        txt.config(state="disabled")
+        self._populate_styled_help_text(txt, self.help_text_content)
 
         def copy_help():
             self.root.clipboard_clear()
@@ -8709,10 +9714,36 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
             self.root.update()
             self.show_info("msg_help_title", self.tr("msg_help_copied"))
 
-        btn_copy = ttk.Button(bar, text=self.tr("help_copy_btn"), command=copy_help)
+        btn_copy = ttk.Button(bar, text=self.tr("help_copy_btn"), command=copy_help, style="Secondary.TButton")
         self._register_i18n_widget(btn_copy, "help_copy_btn")
         btn_copy.pack(side="right")
         self.add_tooltip(btn_copy, "help_copy_tooltip")
+
+    def _populate_styled_help_text(self, txt, content):
+        txt.config(state="normal")
+        txt.delete("1.0", tk.END)
+        for line in content.splitlines(keepends=True):
+            stripped = line.strip()
+            if stripped.startswith("=====") or stripped.startswith("-----"):
+                txt.insert(tk.END, line, "help_muted")
+            elif stripped.startswith(("[", "Step ", "BL19B2", "SAXSAbs Workbench")):
+                tag = "help_h1" if stripped.startswith(("BL19B2", "SAXSAbs Workbench")) else "help_h2"
+                txt.insert(tk.END, line, tag)
+            else:
+                txt.insert(tk.END, line)
+        txt.config(state="disabled")
+
+    def _jump_help_section(self, markers):
+        txt = getattr(self, "help_text_widget", None)
+        if txt is None:
+            return
+        for marker in markers:
+            pos = txt.search(marker, "1.0", stopindex=tk.END)
+            if pos:
+                txt.see(pos)
+                line_num = int(pos.split(".")[0])
+                txt.yview(max(0, line_num - 2))
+                return
 
     def refresh_help_text(self):
         txt = getattr(self, "help_text_widget", None)
@@ -8753,10 +9784,7 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
 """.strip() + "\n"
         else:
             content = getattr(self, "help_text_content_zh", "")
-        txt.config(state="normal")
-        txt.delete("1.0", tk.END)
-        txt.insert(tk.END, content)
-        txt.config(state="disabled")
+        self._populate_styled_help_text(txt, content)
         self.help_text_content = content
 
     # =========================================================================
@@ -9085,15 +10113,33 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
             # Plot
             self.ax1.clear()
             colors = saxs_mpl_style.SCIENCE_COLORS
+            if math.isfinite(q_min) and math.isfinite(q_max) and q_min < q_max:
+                self.ax1.axvspan(
+                    q_min,
+                    q_max,
+                    color=colors.get("band", "#dbeafe"),
+                    alpha=0.22 if not getattr(self, "_is_dark_theme", False) else 0.14,
+                    zorder=0,
+                    label=f"Fit window [{q_min:.3g}, {q_max:.3g}] Å⁻¹",
+                )
             self.ax1.loglog(
                 q,
                 i_net_vol,
                 linestyle="--",
                 color=colors["gray"],
-                alpha=0.75,
+                linewidth=1.15,
+                alpha=0.72,
                 label="Measured net",
+                zorder=2,
             )
-            self.ax1.loglog(q, i_net_vol * k_val, color=colors["blue"], label="K-corrected")
+            self.ax1.loglog(
+                q,
+                i_net_vol * k_val,
+                color=colors["blue"],
+                linewidth=1.8,
+                label="K-corrected",
+                zorder=3,
+            )
             std_label = STANDARD_REGISTRY[std_key].name if (STANDARD_REGISTRY and std_key in STANDARD_REGISTRY) else std_key
             if not is_water:
                 self.ax1.loglog(
@@ -9101,27 +10147,47 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
                     i_ref,
                     linestyle="none",
                     marker="o",
+                    markersize=5.0,
+                    markeredgewidth=1.35,
                     mfc="none",
                     mec=colors["orange"],
                     color=colors["orange"],
                     label=std_label,
+                    zorder=4,
                 )
             else:
                 self.ax1.axhline(
                     float(i_ref[0]),
                     color=colors["orange"],
                     ls="--",
-                    alpha=0.8,
+                    linewidth=1.4,
+                    alpha=0.85,
                     label=std_label,
+                    zorder=4,
                 )
             self._style_axis_for_publication(
                 self.ax1,
                 preset="raw_inspection",
-                xlabel="q (A$^{-1}$)",
-                ylabel="Absolute intensity (cm$^{-1}$)",
+                xlabel=r"$q$ ($\mathrm{\AA}^{-1}$)",
+                ylabel=r"Absolute intensity ($\mathrm{cm}^{-1}$)",
+                grid=True,
             )
-            self.ax1.set_title(f"K={k_val:.2f}")
+            self.ax1.set_title(f"{std_label}  ·  K = {k_val:.4g} ± {k_std:.3g} ({rel_std:.1f}%)")
+            if hasattr(saxs_mpl_style, "style_canvas_for_theme"):
+                saxs_mpl_style.style_canvas_for_theme(
+                    self.fig1,
+                    self._ui_colors,
+                    is_dark=bool(getattr(self, "_is_dark_theme", False)),
+                )
             self.canvas1.draw()
+            self._update_calibration_kpis(
+                k_val=k_val,
+                k_std=k_std,
+                q_min=q_min,
+                q_max=q_max,
+                points_used=len(ratios_used),
+                points_total=points_total,
+            )
             export_button = getattr(self, "calibration_export_button", None)
             if export_button is not None:
                 export_button.configure(state="normal")
@@ -9439,10 +10505,11 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
         top = tk.Toplevel(self.root)
         top.title(self.tr("title_k_history"))
         top.geometry("980x640")
+        top.configure(background=self._ui_colors["background"])
 
-        upper = ttk.Frame(top)
+        upper = ttk.Frame(top, padding=(12, 10, 12, 6))
         upper.pack(fill="both", expand=True)
-        lower = ttk.Frame(top)
+        lower = ttk.Frame(top, padding=(12, 0, 12, 12))
         lower.pack(fill="both", expand=True)
 
         fig = self._new_figure("raw_inspection", figsize=(7.2, 3.4))
@@ -9461,7 +10528,7 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
                 capsize=3,
                 color=colors["blue"],
                 ecolor=colors["gray"],
-                label="K +/- Std",
+                label="K ± Std",
             )
         else:
             ax.plot(x, y, "o-", color=colors["blue"], label="K")
@@ -9470,20 +10537,25 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
             preset="raw_inspection",
             xlabel="Run index",
             ylabel="K factor",
+            grid=True,
         )
-        ax.set_title("K Drift Monitor")
-        ax.grid(alpha=0.18, linewidth=0.5)
+        ax.set_title("K-Factor Drift Monitor")
+        if hasattr(saxs_mpl_style, "style_canvas_for_theme"):
+            saxs_mpl_style.style_canvas_for_theme(
+                fig, self._ui_colors, is_dark=bool(getattr(self, "_is_dark_theme", False))
+            )
         self._add_figure_export_bar(upper, lambda: fig, "saxsabs_k_history")
 
         canvas = FigureCanvasTkAgg(fig, master=upper)
         canvas.get_tk_widget().pack(fill="both", expand=True)
         canvas.draw()
 
-        txt = tk.Text(lower, font=self._get_ui_font(9))
+        txt = tk.Text(lower, font=self._get_ui_font(9), padx=10, pady=8)
         txt.pack(fill="both", expand=True)
         self._register_native_widget(txt)
         show_cols = [c for c in ["Timestamp", "Norm_Mode", "SolidAngle_On", "K_Factor", "K_Std", "RelStd_pct", "PointsUsed", "Q_Min", "Q_Max"] if c in df.columns]
         txt.insert(tk.END, df[show_cols].to_string(index=False))
+        txt.configure(state="disabled")
 
     def report(self, msg):
         line = self._localize_runtime_text(msg)
@@ -11215,6 +12287,8 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
                     )
                 else:
                     self.t2_out_hint_var.set(f"{self.tr('out_auto_prefix')}: {', '.join(dirs)}{sec_note}")
+        if hasattr(self, "_refresh_step_indicators"):
+            self._refresh_step_indicators()
 
     @staticmethod
     def _preflight_var_value(value, default=None):
@@ -12168,6 +13242,7 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
 
             top = tk.Toplevel(self.root)
             top.title(self.tr("title_iq_preview").format(name=Path(ctx['sample_path']).name))
+            top.configure(background=self._ui_colors["background"])
             info = ttk.Label(
                 top,
                 text=(
@@ -12177,7 +13252,7 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
                 justify="left",
                 style="Hint.TLabel",
             )
-            info.pack(fill="x", padx=8, pady=(8, 4))
+            info.pack(fill="x", padx=12, pady=(10, 6))
 
             fig = self._new_figure("raw_inspection", figsize=(7.2, 6.0))
             ax = fig.add_subplot(111)
@@ -12250,6 +13325,7 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
 
             top = tk.Toplevel(self.root)
             top.title(self.tr("title_ichi_preview").format(name=Path(ctx['sample_path']).name))
+            top.configure(background=self._ui_colors["background"])
             info = ttk.Label(
                 top,
                 text=(
@@ -12259,7 +13335,7 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
                 justify="left",
                 style="Hint.TLabel",
             )
-            info.pack(fill="x", padx=8, pady=(8, 4))
+            info.pack(fill="x", padx=12, pady=(10, 6))
 
             fig = self._new_figure("raw_inspection", figsize=(7.2, 6.0))
             ax = fig.add_subplot(111)
@@ -12309,6 +13385,7 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
     def open_mu_tool(self):
         top = tk.Toplevel(self.root)
         top.title(self.tr("title_mu_tool"))
+        top.configure(background=self._ui_colors["background"])
         if choose_initial_window_geometry is not None:
             geometry = choose_initial_window_geometry(
                 top.winfo_screenwidth(),
@@ -12333,8 +13410,10 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
             self.tr("opt_mu_source_elam"): "elam",
         }
         source_var = tk.StringVar(value=next(iter(source_choices)))
-        frm_source = ttk.LabelFrame(content, text=self.tr("lbl_mu_data_source"))
-        frm_source.pack(fill="x", padx=8, pady=4)
+        frm_source = ttk.LabelFrame(
+            content, text=self.tr("lbl_mu_data_source"), style="Group.TLabelframe"
+        )
+        frm_source.pack(fill="x", padx=10, pady=(8, 4))
         cb_source = ttk.Combobox(
             frm_source,
             values=tuple(source_choices),
@@ -12342,11 +13421,14 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
             state="readonly",
             width=44,
         )
-        cb_source.pack(fill="x", padx=4, pady=4)
+        cb_source.pack(fill="x", padx=2, pady=3)
+        self._style_card_tree(frm_source)
 
         # --- Energy / wavelength ---
-        frm_energy = ttk.LabelFrame(content, text=self.tr("lbl_mu_energy"))
-        frm_energy.pack(fill="x", padx=8, pady=4)
+        frm_energy = ttk.LabelFrame(
+            content, text=self.tr("lbl_mu_energy"), style="Group.TLabelframe"
+        )
+        frm_energy.pack(fill="x", padx=10, pady=4)
 
         energy_var = tk.DoubleVar(value=30.0)
         wl_var = tk.DoubleVar(value=round(HC_KEV_A / 30.0, 4))
@@ -12760,19 +13842,24 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
             )
 
         row_actions = ttk.Frame(content)
-        row_actions.pack(fill="x", padx=8, pady=8)
+        row_actions.pack(fill="x", padx=10, pady=10)
         ttk.Button(
             row_actions,
             text=self.tr("btn_mu_apply"),
             command=do_calc,
-        ).pack(side="left", expand=True, padx=(0, 4))
+            style="PrimaryAction.TButton",
+        ).pack(side="left", expand=True, fill="x", padx=(0, 6))
         export_button["widget"] = ttk.Button(
             row_actions,
             text=self.tr("btn_mu_export_json"),
             command=export_provenance,
             state="disabled",
+            style="Secondary.TButton",
         )
-        export_button["widget"].pack(side="left", expand=True, padx=(4, 0))
+        export_button["widget"].pack(side="left", expand=True, fill="x", padx=(6, 0))
+        for card in (frm_energy, frm_mat, frm_comp, frm_res):
+            card.configure(style="Group.TLabelframe")
+            self._style_card_tree(card)
 
         for variable in (
             source_var,
@@ -12800,49 +13887,65 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
 
         top.bind("<Destroy>", _remove_poni_trace, add="+")
 
-    def add_file_row(self, p, label_text, v, pat, cmd=None, label_key=None):
+    def add_file_row(self, p, label_text, v, pat, cmd=None, label_key=None, *, compact=False):
         key = label_key or (label_text if label_text in I18N.get("en", {}) else None)
         display_text = self.tr(key) if key else label_text
         f = ttk.Frame(p)
-        f.pack(fill="x", pady=3)
-        lbl = ttk.Label(f, text=display_text, anchor="w", justify="left")
-        lbl.pack(fill="x", pady=(0, 3))
-        self._wrap_label(lbl)
-        input_row = ttk.Frame(f)
-        input_row.pack(fill="x")
+        f.pack(fill="x", pady=2 if compact else 3)
+        if compact:
+            input_row = ttk.Frame(f)
+            input_row.pack(fill="x")
+            lbl = ttk.Label(input_row, text=display_text, anchor="w", width=16)
+            lbl.pack(side="left", padx=(0, 4))
+        else:
+            lbl = ttk.Label(f, text=display_text, anchor="w", justify="left")
+            lbl.pack(fill="x", pady=(0, 2))
+            self._wrap_label(lbl)
+            input_row = ttk.Frame(f)
+            input_row.pack(fill="x")
         if key:
             self._register_i18n_widget(lbl, key)
-        ent = ttk.Entry(input_row, textvariable=v)
+        ent = ttk.Entry(input_row, textvariable=v, width=8 if compact else 20)
         ent.pack(side="left", fill="x", expand=True, padx=(0, 4))
+
         def b():
             fp = filedialog.askopenfilename(filetypes=[("File", pat)])
             if fp:
                 v.set(fp)
                 if cmd:
                     cmd(fp)
+
         btn = ttk.Button(input_row, text="…", width=3, command=b)
         btn.pack(side="left")
         self.add_tooltip(btn, "tip_browse_file")
         return {"frame": f, "input_row": input_row, "label": lbl, "entry": ent, "button": btn}
 
-    def add_dir_row(self, p, label_text, v, label_key=None):
+    def add_dir_row(self, p, label_text, v, label_key=None, *, compact=False):
         key = label_key or (label_text if label_text in I18N.get("en", {}) else None)
         display_text = self.tr(key) if key else label_text
         f = ttk.Frame(p)
-        f.pack(fill="x", pady=3)
-        lbl = ttk.Label(f, text=display_text, anchor="w", justify="left")
-        lbl.pack(fill="x", pady=(0, 3))
-        self._wrap_label(lbl)
-        input_row = ttk.Frame(f)
-        input_row.pack(fill="x")
+        f.pack(fill="x", pady=2 if compact else 3)
+        if compact:
+            input_row = ttk.Frame(f)
+            input_row.pack(fill="x")
+            lbl = ttk.Label(input_row, text=display_text, anchor="w", width=12)
+            lbl.pack(side="left", padx=(0, 4))
+        else:
+            lbl = ttk.Label(f, text=display_text, anchor="w", justify="left")
+            lbl.pack(fill="x", pady=(0, 2))
+            self._wrap_label(lbl)
+            input_row = ttk.Frame(f)
+            input_row.pack(fill="x")
         if key:
             self._register_i18n_widget(lbl, key)
         ent = ttk.Entry(input_row, textvariable=v)
         ent.pack(side="left", fill="x", expand=True, padx=(0, 4))
+
         def b():
             dp = filedialog.askdirectory()
             if dp:
                 v.set(dp)
+
         btn = ttk.Button(input_row, text="…", width=3, command=b)
         btn.pack(side="left")
         self.add_tooltip(btn, "tip_browse_dir")
@@ -12850,7 +13953,7 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
 
     def add_grid_entry(self, p, v, r, c):
         e = ttk.Entry(p, textvariable=v, width=8, justify="center")
-        e.grid(row=r, column=c, padx=3, pady=3)
+        e.grid(row=r, column=c, padx=3, pady=3, sticky="ew")
         return e
 
     def _on_std_type_changed(self, event=None):
@@ -12858,6 +13961,8 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
         sel_text = self.t1_std_combo.get()
         key = self._t1_std_option_map.get(sel_text, "SRM3600")
         self.t1_std_type.set(key)
+        if hasattr(self, "_refresh_status_telemetry"):
+            self._refresh_status_telemetry()
         if hasattr(self, "t1_params") and "std_thk" in self.t1_params:
             # SRM 3600 has a certificate-mandated coupon thickness. Other
             # standards require an explicit path length from the operator.
@@ -13057,6 +14162,592 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
                 k_var.set("")
             except Exception:
                 pass
+        if hasattr(self, "_update_calibration_kpis"):
+            self._update_calibration_kpis()
+
+    # =========================================================================
+    # Smart Folder Discovery & Reusable Calibration Profiles / Presets
+    # =========================================================================
+    @staticmethod
+    def _discover_calibration_folder_fallback(folder):
+        """Deterministic fallback discovery for calibration assets when core.discovery is unavailable."""
+        root = Path(folder).expanduser().resolve()
+        if not root.is_dir():
+            raise ValueError(f"Directory does not exist: {root}")
+        image_exts = {".tif", ".tiff", ".edf", ".cbf"}
+        mask_exts = {".tif", ".tiff", ".edf", ".npy"}
+        found = {
+            "poni": None,
+            "std": None,
+            "bg": None,
+            "dark": None,
+            "mask": None,
+            "flat": None,
+            "samples": [],
+            "warnings": [],
+            "source": "workbench_fallback",
+        }
+        all_files = sorted(
+            (p for p in root.rglob("*") if p.is_file()),
+            key=lambda p: (len(p.parts), p.name.casefold()),
+        )
+        for path in all_files:
+            suffix = path.suffix.lower()
+            stem = path.stem.casefold()
+            if suffix == ".poni" and found["poni"] is None:
+                found["poni"] = str(path)
+                continue
+            if suffix in mask_exts and any(tok in stem for tok in ("mask", "badpixel")):
+                if found["mask"] is None:
+                    found["mask"] = str(path)
+                continue
+            if suffix in mask_exts and any(tok in stem for tok in ("flat", "flatfield")):
+                if found["flat"] is None:
+                    found["flat"] = str(path)
+                continue
+            if suffix not in image_exts:
+                continue
+            if any(tok in stem for tok in ("dark", "drk")):
+                if found["dark"] is None:
+                    found["dark"] = str(path)
+            elif any(tok in stem for tok in ("blank", "empty", "bkg", "background", "_bg", "bg_", "air")):
+                if found["bg"] is None:
+                    found["bg"] = str(path)
+            elif any(tok in stem for tok in ("srm3600", "srm_3600", "3600", "glassy", "gc", "std", "standard", "lupolen", "water")):
+                if found["std"] is None:
+                    found["std"] = str(path)
+            else:
+                found["samples"].append(str(path))
+        return found
+
+    def discover_calibration_folder(self, folder):
+        """Discover calibration assets using saxsabs.core.discovery when installed, else fallback."""
+        root = Path(folder).expanduser().resolve()
+        if _core_discover_dataset is not None:
+            try:
+                summary = _core_discover_dataset(root, recursive=True, read_headers=True)
+
+                def _asset_path(asset):
+                    if asset is None:
+                        return None
+                    return str(getattr(asset, "path", asset))
+
+                return {
+                    "poni": _asset_path(getattr(summary, "recommended_geometry", None)),
+                    "std": _asset_path(getattr(summary, "recommended_standard", None)),
+                    "bg": _asset_path(getattr(summary, "recommended_background", None)),
+                    "dark": _asset_path(getattr(summary, "recommended_dark", None)),
+                    "mask": _asset_path(getattr(summary, "recommended_mask", None)),
+                    "flat": _asset_path(getattr(summary, "recommended_flat", None)),
+                    "samples": [
+                        _asset_path(item)
+                        for item in (getattr(summary, "samples", ()) or ())
+                        if _asset_path(item)
+                    ],
+                    "warnings": list(getattr(summary, "warnings", ()) or ()),
+                    "source": "saxsabs.core.discovery",
+                }
+            except Exception as exc:
+                logger.warning("Core discovery fallback triggered: %s", exc)
+        return self._discover_calibration_folder_fallback(root)
+
+    def autofill_calibration_folder(self, folder=None, *, overwrite_existing=False):
+        """Scan a folder and populate empty calibration fields with explicit report logging."""
+        if folder is None:
+            folder = filedialog.askdirectory(
+                parent=self.root, title=self.tr("t1_autofill_title")
+            )
+            if not folder:
+                return {}
+        try:
+            discovered = self.discover_calibration_folder(folder)
+        except Exception as exc:
+            self.show_error("t1_autofill_title", str(exc))
+            return {}
+
+        slot_map = (
+            ("std", self.t1_files.get("std") if hasattr(self, "t1_files") else None, self.on_load_std_t1, "Standard"),
+            ("bg", self.global_vars.get("bg_path"), self.on_load_bg_t1, "Background"),
+            ("dark", self.global_vars.get("dark_path"), None, "Dark"),
+            ("poni", self.global_vars.get("poni_path"), None, "PONI"),
+            ("mask", self.global_vars.get("mask_path"), None, "Mask"),
+            ("flat", self.global_vars.get("flat_path"), None, "Flat"),
+        )
+        applied = {}
+        for key, variable, callback, label in slot_map:
+            candidate = discovered.get(key)
+            if not candidate or variable is None:
+                continue
+            current = str(variable.get() or "").strip()
+            if current and not overwrite_existing:
+                continue
+            variable.set(candidate)
+            applied[key] = candidate
+            if callback is not None:
+                try:
+                    callback(candidate)
+                except Exception as exc:
+                    self.report(f"[WARNING] Header read failed for {label} ({Path(candidate).name}): {exc}")
+
+        if applied:
+            summary_items = ", ".join(f"{k}={Path(v).name}" for k, v in applied.items())
+            self.report(
+                f"[Auto-detect | {discovered.get('source', 'fallback')}] Populated: {summary_items}"
+            )
+        else:
+            self.report(
+                f"[Auto-detect] No empty calibration slots filled from: {folder}"
+            )
+        for warning in discovered.get("warnings", ()):
+            self.report(f"[WARNING] Discovery: {warning}")
+        if hasattr(self, "_refresh_step_indicators"):
+            self._refresh_step_indicators()
+        return applied
+
+    def build_workbench_profile_payload(self, *, name="Workbench Profile", description=""):
+        """Build a reusable profile payload compatible with saxsabs.calibration_profile.v1."""
+        std_key = (
+            str(self.t1_std_type.get() or "SRM3600")
+            if hasattr(self, "t1_std_type")
+            else "SRM3600"
+        )
+        std_thk_cm = DEFAULT_STANDARD_THICKNESS_MM / 10.0
+        if hasattr(self, "t1_params") and "std_thk" in self.t1_params:
+            try:
+                thk_mm = float(self.t1_params["std_thk"].get())
+                if math.isfinite(thk_mm) and thk_mm > 0:
+                    std_thk_cm = thk_mm / 10.0
+            except Exception:
+                pass
+        water_temp = 20.0
+        if hasattr(self, "t1_water_temp"):
+            try:
+                water_temp = float(self.t1_water_temp.get())
+            except Exception:
+                water_temp = 20.0
+        pol_enabled = bool(self.global_vars["polarization_enabled"].get())
+        pol_factor = None
+        if pol_enabled:
+            try:
+                pol_factor = float(self.global_vars["polarization_factor"].get())
+            except Exception:
+                pol_factor = None
+
+        ui_prefs = {
+            "t2_mode_full": bool(self.t2_mode_full.get()) if hasattr(self, "t2_mode_full") else True,
+            "t2_mode_sector": bool(self.t2_mode_sector.get()) if hasattr(self, "t2_mode_sector") else False,
+            "t2_mode_chi": bool(self.t2_mode_chi.get()) if hasattr(self, "t2_mode_chi") else False,
+            "t2_sec_min": float(self.t2_sec_min.get()) if hasattr(self, "t2_sec_min") else -20.0,
+            "t2_sec_max": float(self.t2_sec_max.get()) if hasattr(self, "t2_sec_max") else 20.0,
+            "t2_sector_ranges_text": str(self.t2_sector_ranges_text.get()) if hasattr(self, "t2_sector_ranges_text") else "",
+            "t2_sector_save_each": bool(self.t2_sector_save_each.get()) if hasattr(self, "t2_sector_save_each") else True,
+            "t2_sector_save_combined": bool(self.t2_sector_save_combined.get()) if hasattr(self, "t2_sector_save_combined") else False,
+            "t2_rad_qmin": float(self.t2_rad_qmin.get()) if hasattr(self, "t2_rad_qmin") else 0.5,
+            "t2_rad_qmax": float(self.t2_rad_qmax.get()) if hasattr(self, "t2_rad_qmax") else 2.5,
+            "t2_error_model": str(self.t2_error_model.get()) if hasattr(self, "t2_error_model") else "azimuthal",
+            "t2_output_format": str(self.t2_output_format.get()) if hasattr(self, "t2_output_format") else "tsv",
+            "t2_export_cal2d": bool(self.t2_export_cal2d.get()) if hasattr(self, "t2_export_cal2d") else False,
+            "t2_cal2d_dtype": str(self.t2_cal2d_dtype.get()) if hasattr(self, "t2_cal2d_dtype") else "float32",
+            "t2_cal2d_apply_flat": bool(self.t2_cal2d_apply_flat.get()) if hasattr(self, "t2_cal2d_apply_flat") else True,
+            "t2_ref_mode": str(self.t2_ref_mode.get()) if hasattr(self, "t2_ref_mode") else "fixed",
+            "t2_strict_instrument": bool(self.t2_strict_instrument.get()) if hasattr(self, "t2_strict_instrument") else True,
+            "t3_corr_mode": str(self.t3_corr_mode.get()) if hasattr(self, "t3_corr_mode") else "k_over_d",
+            "t3_x_mode": str(self.t3_x_mode.get()) if hasattr(self, "t3_x_mode") else "auto",
+            "t3_output_format": str(self.t3_output_format.get()) if hasattr(self, "t3_output_format") else "tsv",
+            "calibration_record_path": (
+                str(self.calibration_record_path) if self.calibration_record_path else None
+            ),
+        }
+
+        def _nonempty(val):
+            text = str(val or "").strip()
+            return text or None
+
+        return {
+            "schema": _CORE_CALIBRATION_PROFILE_SCHEMA,
+            "name": str(name or "Workbench Profile").strip() or "Workbench Profile",
+            "description": str(description or "").strip(),
+            "standard_key": std_key,
+            "standard_thickness_cm": std_thk_cm,
+            "water_temperature_C": water_temp,
+            "monitor_mode": str(self.global_vars["monitor_mode"].get() or "rate"),
+            "formula_version": WORKBENCH_FORMULA_VERSION,
+            "correct_solid_angle": bool(self.global_vars["apply_solid_angle"].get()),
+            "polarization_factor": pol_factor,
+            "thickness_mode": "fixed",
+            "poni_path": _nonempty(self.global_vars["poni_path"].get()),
+            "mask_path": _nonempty(self.global_vars["mask_path"].get()),
+            "flat_path": _nonempty(self.global_vars["flat_path"].get()),
+            "standard_path": _nonempty(
+                self.t1_files["std"].get() if hasattr(self, "t1_files") else ""
+            ),
+            "background_path": _nonempty(self.global_vars["bg_path"].get()),
+            "dark_path": _nonempty(self.global_vars["dark_path"].get()),
+            "created_at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+            "metadata": {"workbench_ui": ui_prefs},
+        }
+
+    def save_workbench_profile(self, path, *, name="Workbench Profile", description=""):
+        """Persist a reusable calibration/workflow profile using core API when available."""
+        target = Path(path).expanduser().resolve()
+        payload = self.build_workbench_profile_payload(name=name, description=description)
+        if _CoreCalibrationProfile is not None:
+            try:
+                profile = _CoreCalibrationProfile(
+                    name=payload["name"],
+                    description=payload["description"],
+                    standard_key=payload["standard_key"],
+                    standard_thickness_cm=payload["standard_thickness_cm"],
+                    water_temperature_C=payload["water_temperature_C"],
+                    monitor_mode=payload["monitor_mode"],
+                    formula_version=payload["formula_version"],
+                    correct_solid_angle=payload["correct_solid_angle"],
+                    polarization_factor=payload["polarization_factor"],
+                    thickness_mode=payload["thickness_mode"],
+                    poni_path=payload["poni_path"],
+                    mask_path=payload["mask_path"],
+                    flat_path=payload["flat_path"],
+                    standard_path=payload["standard_path"],
+                    background_path=payload["background_path"],
+                    dark_path=payload["dark_path"],
+                    calibration_context=self.calibration_context,
+                    metadata=payload["metadata"],
+                )
+                profile.save(target, overwrite=True)
+                return target
+            except Exception as exc:
+                logger.warning("Core CalibrationProfile.save fallback triggered: %s", exc)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(
+            json.dumps(payload, indent=2, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+        return target
+
+    def load_workbench_profile(self, path):
+        """Load a reusable profile JSON safely without bypassing calibration record verification."""
+        profile_file = Path(path).expanduser().resolve()
+        if not profile_file.is_file():
+            raise FileNotFoundError(f"Profile file not found: {profile_file}")
+        if _CoreCalibrationProfile is not None:
+            try:
+                loaded = _CoreCalibrationProfile.load(profile_file, verify_files=False)
+                payload = loaded.to_dict()
+            except Exception:
+                payload = json.loads(profile_file.read_text(encoding="utf-8"))
+        else:
+            payload = json.loads(profile_file.read_text(encoding="utf-8"))
+
+        if not isinstance(payload, dict):
+            raise ValueError("Profile payload must be a JSON object")
+        schema = payload.get("schema")
+        if schema is not None and str(schema) not in {
+            _CORE_CALIBRATION_PROFILE_SCHEMA,
+            "saxsabs.calibration_profile.v1",
+            "saxsabs.workbench.profile.v1",
+            "saxsabs.session.v1",
+            "saxsabs.workbench.session.v1",
+        }:
+            raise ValueError(f"Unsupported profile schema: {schema!r}")
+
+        # Apply non-measured calibration settings cleanly
+        monitor_mode = str(payload.get("monitor_mode") or "").strip().lower()
+        if monitor_mode in MONITOR_NORM_MODES:
+            self.global_vars["monitor_mode"].set(monitor_mode)
+        if "correct_solid_angle" in payload and payload["correct_solid_angle"] is not None:
+            self.global_vars["apply_solid_angle"].set(bool(payload["correct_solid_angle"]))
+        pol = payload.get("polarization_factor")
+        if pol is not None:
+            pol_val = float(pol)
+            if not math.isfinite(pol_val) or not (-1.0 <= pol_val <= 1.0):
+                raise ValueError("Profile polarization_factor must be finite and in [-1, 1]")
+            self.global_vars["polarization_enabled"].set(True)
+            self.global_vars["polarization_factor"].set(pol_val)
+        elif "polarization_factor" in payload:
+            self.global_vars["polarization_enabled"].set(False)
+            self.global_vars["polarization_factor"].set(0.0)
+
+        std_key = str(payload.get("standard_key") or "").strip()
+        if std_key and hasattr(self, "t1_std_combo") and hasattr(self, "_t1_std_option_map"):
+            label = next(
+                (opt for opt, key in self._t1_std_option_map.items() if key == std_key),
+                None,
+            )
+            if label is not None:
+                self.t1_std_combo.set(label)
+                self._on_std_type_changed()
+        if payload.get("water_temperature_C") is not None and hasattr(self, "t1_water_temp"):
+            temp_val = float(payload["water_temperature_C"])
+            if math.isfinite(temp_val):
+                self.t1_water_temp.set(temp_val)
+
+        profile_dir = profile_file.parent
+        for field, var_key in (
+            ("poni_path", "poni_path"),
+            ("mask_path", "mask_path"),
+            ("flat_path", "flat_path"),
+            ("background_path", "bg_path"),
+            ("dark_path", "dark_path"),
+        ):
+            raw = payload.get(field)
+            if raw:
+                resolved = self._resolve_session_path(profile_dir, raw)
+                if Path(resolved).is_file():
+                    self.global_vars[var_key].set(resolved)
+        if payload.get("standard_path") and hasattr(self, "t1_files"):
+            resolved_std = self._resolve_session_path(profile_dir, payload["standard_path"])
+            if Path(resolved_std).is_file():
+                self.t1_files["std"].set(resolved_std)
+
+        # Apply optional UI preferences (never fabricating measured thickness/T/I0/K)
+        metadata = payload.get("metadata") if isinstance(payload.get("metadata"), dict) else {}
+        ui_prefs = metadata.get("workbench_ui") if isinstance(metadata.get("workbench_ui"), dict) else {}
+        bool_attrs = (
+            "t2_mode_full",
+            "t2_mode_sector",
+            "t2_mode_chi",
+            "t2_sector_save_each",
+            "t2_sector_save_combined",
+            "t2_export_cal2d",
+            "t2_cal2d_apply_flat",
+            "t2_strict_instrument",
+        )
+        for attr in bool_attrs:
+            if attr in ui_prefs and hasattr(self, attr):
+                getattr(self, attr).set(bool(ui_prefs[attr]))
+        float_attrs = ("t2_sec_min", "t2_sec_max", "t2_rad_qmin", "t2_rad_qmax")
+        for attr in float_attrs:
+            if attr in ui_prefs and hasattr(self, attr):
+                val = float(ui_prefs[attr])
+                if math.isfinite(val):
+                    getattr(self, attr).set(val)
+        str_choices = {
+            "t2_error_model": {"azimuthal", "poisson", "none"},
+            "t2_output_format": set(OUTPUT_FORMAT_TOKENS),
+            "t2_cal2d_dtype": {"float32", "float64"},
+            "t2_ref_mode": {"fixed", "auto"},
+            "t3_corr_mode": {"k_over_d", "k_only"},
+            "t3_x_mode": {"auto", "q_A^-1", "two_theta_deg", "chi_deg"},
+            "t3_output_format": set(OUTPUT_FORMAT_TOKENS),
+        }
+        for attr, allowed in str_choices.items():
+            if attr in ui_prefs and hasattr(self, attr) and str(ui_prefs[attr]) in allowed:
+                getattr(self, attr).set(str(ui_prefs[attr]))
+        if "t2_sector_ranges_text" in ui_prefs and hasattr(self, "t2_sector_ranges_text"):
+            self.t2_sector_ranges_text.set(str(ui_prefs["t2_sector_ranges_text"] or ""))
+
+        # Load linked calibration record ONLY through the verified loader
+        record_raw = ui_prefs.get("calibration_record_path") or payload.get("calibration_record_path")
+        if record_raw:
+            record_resolved = Path(self._resolve_session_path(profile_dir, record_raw))
+            if record_resolved.is_file():
+                try:
+                    self.load_calibration_record(record_resolved)
+                except Exception as exc:
+                    self._clear_calibration_state()
+                    self.report(f"[WARNING] Linked calibration record rejected: {exc}")
+
+        if hasattr(self, "_refresh_output_format_combos"):
+            self._refresh_output_format_combos()
+        if hasattr(self, "_refresh_step_indicators"):
+            self._refresh_step_indicators()
+        return str(payload.get("name") or profile_file.stem)
+
+    def apply_workflow_preset(self, preset_key):
+        """Apply a built-in non-measured workflow preset (never fabricates K, T, I0, or d)."""
+        presets = {
+            "iso_2d": {
+                "name_key": "preset_iso_2d",
+                "t2_mode_full": True,
+                "t2_mode_sector": False,
+                "t2_mode_chi": False,
+                "t2_error_model": "azimuthal",
+                "t2_output_format": "tsv",
+                "t2_export_cal2d": False,
+                "solid_angle": True,
+                "tab": "tab2",
+            },
+            "aniso_2d": {
+                "name_key": "preset_aniso_2d",
+                "t2_mode_full": True,
+                "t2_mode_sector": True,
+                "t2_mode_chi": True,
+                "t2_error_model": "azimuthal",
+                "t2_output_format": "tsv",
+                "t2_export_cal2d": False,
+                "solid_angle": True,
+                "tab": "tab2",
+            },
+            "cal2d_pkg": {
+                "name_key": "preset_cal2d_pkg",
+                "t2_mode_full": True,
+                "t2_mode_sector": False,
+                "t2_mode_chi": False,
+                "t2_error_model": "azimuthal",
+                "t2_output_format": "tsv",
+                "t2_export_cal2d": True,
+                "t2_cal2d_dtype": "float32",
+                "t2_cal2d_apply_flat": True,
+                "solid_angle": True,
+                "tab": "tab2",
+            },
+            "ext_1d": {
+                "name_key": "preset_ext_1d",
+                "t3_corr_mode": "k_over_d",
+                "t3_x_mode": "auto",
+                "t3_output_format": "tsv",
+                "tab": "tab3",
+            },
+        }
+        spec = presets.get(preset_key)
+        if spec is None:
+            raise ValueError(f"Unknown workflow preset: {preset_key!r}")
+        if "solid_angle" in spec:
+            self.global_vars["apply_solid_angle"].set(bool(spec["solid_angle"]))
+        for attr in (
+            "t2_mode_full",
+            "t2_mode_sector",
+            "t2_mode_chi",
+            "t2_error_model",
+            "t2_output_format",
+            "t2_export_cal2d",
+            "t2_cal2d_dtype",
+            "t2_cal2d_apply_flat",
+            "t3_corr_mode",
+            "t3_x_mode",
+            "t3_output_format",
+        ):
+            if attr in spec and hasattr(self, attr):
+                getattr(self, attr).set(spec[attr])
+        if hasattr(self, "_refresh_output_format_combos"):
+            self._refresh_output_format_combos()
+        if hasattr(self, "nb") and hasattr(self, spec["tab"]):
+            self.nb.select(getattr(self, spec["tab"]))
+        if hasattr(self, "_refresh_step_indicators"):
+            self._refresh_step_indicators()
+        label = self.tr(spec["name_key"])
+        self.report(self.tr("profile_preset_applied").format(name=label))
+        return label
+
+    def open_profile_manager(self):
+        """Open the reusable Calibration Profiles & Workflow Presets dialog."""
+        top = tk.Toplevel(self.root)
+        top.title(self.tr("profile_dialog_title"))
+        top.configure(background=self._ui_colors["background"])
+        top.geometry("560x420")
+        top.minsize(480, 360)
+
+        body = ttk.Frame(top, padding=(14, 12))
+        body.pack(fill="both", expand=True)
+
+        # Card 1: Reusable JSON Profile
+        f_prof = ttk.LabelFrame(
+            body, text=self.tr("profile_section_file"), style="Group.TLabelframe"
+        )
+        f_prof.pack(fill="x", pady=(0, 10))
+        name_var = tk.StringVar(value="Beamtime Profile")
+        desc_var = tk.StringVar(value="")
+
+        grid = ttk.Frame(f_prof)
+        grid.pack(fill="x", pady=(2, 6))
+        grid.columnconfigure(1, weight=1)
+        ttk.Label(grid, text=self.tr("profile_name_label")).grid(
+            row=0, column=0, sticky="w", padx=(0, 8), pady=3
+        )
+        e_name = ttk.Entry(grid, textvariable=name_var)
+        e_name.grid(row=0, column=1, sticky="ew", pady=3)
+        self.add_tooltip(e_name, "tip_profile_save")
+        ttk.Label(grid, text=self.tr("profile_desc_label")).grid(
+            row=1, column=0, sticky="w", padx=(0, 8), pady=3
+        )
+        e_desc = ttk.Entry(grid, textvariable=desc_var)
+        e_desc.grid(row=1, column=1, sticky="ew", pady=3)
+        self.add_tooltip(e_desc, "tip_profile_save")
+
+        prof_btns = ttk.Frame(f_prof)
+        prof_btns.pack(fill="x", pady=(4, 0))
+
+        def _do_save():
+            fp = filedialog.asksaveasfilename(
+                parent=top,
+                title=self.tr("profile_save_btn"),
+                defaultextension=".json",
+                initialfile="saxsabs_profile.json",
+                filetypes=[("Calibration profile", "*.json")],
+            )
+            if not fp:
+                return
+            try:
+                out = self.save_workbench_profile(
+                    fp, name=name_var.get(), description=desc_var.get()
+                )
+                self.report(f"Saved workbench profile: {out}")
+                self.show_info(
+                    "profile_dialog_title",
+                    self.tr("profile_saved_msg").format(path=out),
+                )
+            except Exception as exc:
+                self.show_error("profile_dialog_title", str(exc))
+
+        def _do_load():
+            fp = filedialog.askopenfilename(
+                parent=top,
+                title=self.tr("profile_load_btn"),
+                filetypes=[("Calibration profile", "*.json")],
+            )
+            if not fp:
+                return
+            try:
+                loaded_name = self.load_workbench_profile(fp)
+                self.report(self.tr("profile_loaded_msg").format(name=loaded_name))
+                self.show_info(
+                    "profile_dialog_title",
+                    self.tr("profile_loaded_msg").format(name=loaded_name),
+                )
+                top.destroy()
+            except Exception as exc:
+                self.show_error("profile_dialog_title", str(exc))
+
+        btn_save = ttk.Button(
+            prof_btns,
+            text=self.tr("profile_save_btn"),
+            command=_do_save,
+            style="PrimaryAction.TButton",
+        )
+        btn_save.pack(side="left", fill="x", expand=True, padx=(0, 6))
+        self.add_tooltip(btn_save, "tip_profile_save")
+
+        btn_load = ttk.Button(
+            prof_btns,
+            text=self.tr("profile_load_btn"),
+            command=_do_load,
+            style="Secondary.TButton",
+        )
+        btn_load.pack(side="left", fill="x", expand=True, padx=(6, 0))
+        self.add_tooltip(btn_load, "tip_profile_load")
+        self._style_card_tree(f_prof)
+
+        # Card 2: Quick Workflow Presets
+        f_pre = ttk.LabelFrame(
+            body, text=self.tr("profile_section_presets"), style="Group.TLabelframe"
+        )
+        f_pre.pack(fill="both", expand=True)
+        preset_keys = ("iso_2d", "aniso_2d", "cal2d_pkg", "ext_1d")
+        for key in preset_keys:
+            row = ttk.Frame(f_pre)
+            row.pack(fill="x", pady=3)
+            ttk.Label(row, text=self.tr(f"preset_{key}"), anchor="w").pack(
+                side="left", fill="x", expand=True, padx=(0, 8)
+            )
+            btn_apply = ttk.Button(
+                row,
+                text=self.tr("profile_apply_preset_btn"),
+                command=lambda pk=key: (self.apply_workflow_preset(pk), top.destroy()),
+                style="Secondary.TButton",
+            )
+            btn_apply.pack(side="right")
+            self.add_tooltip(btn_apply, "tip_profile_preset")
+        self._style_card_tree(f_pre)
 
     @staticmethod
     def _resolve_session_path(session_dir, value):

@@ -39,6 +39,12 @@ VARIABLE_HELP = {
 
 CONTROL_HELP = {
     "calibration_load": "tip_calibration_load",
+    "profile_open": "tip_profile_dialog",
+    "profile_save_btn": "tip_profile_save",
+    "profile_load_btn": "tip_profile_load",
+    "profile_apply_preset_btn": "tip_profile_preset",
+    "t1_autofill_btn": "tip_t1_autofill",
+    "report_copy_btn": "tip_report_copy",
     "view_report": "tip_activity_report",
     "show_details": "tip_details",
     "hide_details": "tip_details",
@@ -71,6 +77,7 @@ ATTRIBUTE_HELP = {
     "btn_theme": "tip_theme",
     "btn_lang": "tip_language",
     "btn_calibration_load": "tip_calibration_load",
+    "btn_profile": "tip_profile_dialog",
     "t1_std_combo": "tip_t1_std_type",
     "help_text_widget": "tip_help_text",
 }
@@ -208,17 +215,29 @@ class ContextToolTip:
         screen_width, screen_height = root.winfo_screenwidth(), root.winfo_screenheight()
         wrap = min(380, max(160, window.winfo_width() - 36), screen_width - 36)
         style = ttk.Style(self.widget)
-        background = style.lookup("TFrame", "background") or "#ffffff"
-        foreground = style.lookup("TLabel", "foreground") or "#1a1a1a"
+        app = getattr(root, "_app_ref", None)
+        ui_colors = getattr(app, "_ui_colors", {}) if app is not None else {}
+        background = ui_colors.get("surface") or style.lookup("TFrame", "background") or "#ffffff"
+        foreground = ui_colors.get("text") or style.lookup("TLabel", "foreground") or "#142133"
+        border_color = ui_colors.get("accent") or "#0f5bb5"
         self._tw = tk.Toplevel(self.widget)
         self._tw._saxs_help_popup = True
         self._tw.withdraw()
         self._tw.overrideredirect(True)
+        self._tw.configure(background=border_color)
         tk.Label(
-            self._tw, text=text, justify="left", background=background,
-            foreground=foreground, relief="solid", borderwidth=1,
-            font="TkDefaultFont", wraplength=wrap, padx=9, pady=7,
-        ).pack()
+            self._tw,
+            text=text,
+            justify="left",
+            background=background,
+            foreground=foreground,
+            relief="flat",
+            borderwidth=0,
+            font="TkDefaultFont",
+            wraplength=wrap,
+            padx=11,
+            pady=8,
+        ).pack(padx=(3, 1), pady=1)
         self._tw.update_idletasks()
         anchor = self._anchor or (
             self.widget.winfo_rootx(), self.widget.winfo_rooty(),
