@@ -191,7 +191,7 @@ session.save_profile("calibration_profile.json", overwrite=True)
 
 # Fail-closed preflight check followed by deterministic cached batch processing
 gate, reports = session.preflight_2d(summary.samples, sample_thickness_cm=0.10)
-if gate.status != "BLOCKED":
+if not gate.is_blocked:
     batch = session.calibrate_2d_batch(
         summary.samples,
         output_dir="outputs/calibrated_2d",

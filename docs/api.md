@@ -192,7 +192,7 @@ CalibrationProfile(name: str, k_factor: float | None = None, ...)
 #          .from_calibration_record(record_path, *, name=None),
 #          .compatibility_issues(other), .with_calibration(...)
 
-CalibrationAssetCache(max_entries: int = 64)
+CalibrationAssetCache(*, max_entries: int = 64)
 # Thread-safe stat-keyed LRU cache for detector frames, pre-normalized BG,
 # pyFAI AzimuthalIntegrator instances, and file SHA-256 digests.
 ```
@@ -226,7 +226,7 @@ session.calibrate_2d()
 session.save_profile("calibration_profile.json", overwrite=True)
 
 gate, _ = session.preflight_2d(summary.samples, sample_thickness_cm=0.10)
-if gate.status != "BLOCKED":
+if not gate.is_blocked:
     batch = session.calibrate_2d_batch(
         summary.samples,
         output_dir="outputs/calibrated_2d",
