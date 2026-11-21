@@ -280,6 +280,121 @@ def test_workflow_presets_configure_modes_without_fabricating_measured_values():
         app.apply_workflow_preset("nonexistent")
 
 
+def test_workbench_profile_nested_paths_and_legacy_flat_paths_both_reload(tmp_path):
+    module = _load_workbench_module()
+    files = {}
+    for name in ("geom.poni", "mask.edf", "flat.tif", "std.tif", "bg.tif", "dark.tif"):
+        p = tmp_path / name
+        p.write_text(name, encoding="utf-8")
+        files[name] = p
+
+    nested_profile = tmp_path / "nested_v1.json"
+    nested_profile.write_text(
+        json.dumps(
+            {
+                "schema": "saxsabs.calibration_profile.v1",
+                "name": "Nested Paths V1",
+                "standard_key": "SRM3600",
+                "monitor_mode": "rate",
+                "paths": {
+                    "poni": "geom.poni",
+                    "mask": "mask.edf",
+                    "flat": "flat.tif",
+                    "standard": "std.tif",
+                    "background": "bg.tif",
+                    "dark": "dark.tif",
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    app = _make_stub_app(module)
+    assert app.load_workbench_profile(nested_profile) == "Nested Paths V1"
+    assert Path(app.global_vars["poni_path"].get()) == files["geom.poni"].resolve()
+    assert Path(app.global_vars["mask_path"].get()) == files["mask.edf"].resolve()
+    assert Path(app.global_vars["flat_path"].get()) == files["flat.tif"].resolve()
+    assert Path(app.global_vars["bg_path"].get()) == files["bg.tif"].resolve()
+    assert Path(app.global_vars["dark_path"].get()) == files["dark.tif"].resolve()
+    assert Path(app.t1_files["std"].get()) == files["std.tif"].resolve()
+
+    legacy_flat = tmp_path / "legacy_flat.json"
+    legacy_flat.write_text(
+        json.dumps(
+            {
+                "schema": "saxsabs.workbench.profile.v1",
+                "name": "Legacy Flat",
+                "poni_path": "geom.poni",
+                "background_path": "bg.tif",
+            }
+        ),
+        encoding="utf-8",
+    )
+    app_legacy = _make_stub_app(module)
+    assert app_legacy.load_workbench_profile(legacy_flat) == "Legacy Flat"
+    assert Path(app_legacy.global_vars["poni_path"].get()) == files["geom.poni"].resolve()
+    assert Path(app_legacy.global_vars["bg_path"].get()) == files["bg.tif"].resolve()
+
+
+def test_workbench_profile_does_not_bypass_core_integrity_failure(tmp_path, monkeypatch):
+    module = _load_workbench_module()
+    app = _make_stub_app(module)
+    tampered = tmp_path / "tampered.json"
+    tampered.write_text(
+        json.dumps(
+            {
+                "schema": "saxsabs.calibration_profile.v1",
+                "name": "Tampered Profile",
+                "profile_fingerprint": "0" * 64,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    class _FakeCoreProfile:
+        @staticmethod
+        def load(_path, *, verify_files=False):
+            raise ValueError("calibration profile fingerprint integrity check failed")
+
+    monkeypatch.setattr(module, "_CoreCalibrationProfile", _FakeCoreProfile)
+    with pytest.raises(ValueError, match="fingerprint integrity check failed"):
+        app.load_workbench_profile(tampered)
+
+    # Legacy workbench schema still loads cleanly without invoking core v1 loader.
+    legacy = tmp_path / "legacy.json"
+    legacy.write_text(
+        json.dumps({"schema": "saxsabs.workbench.profile.v1", "name": "Legacy OK"}),
+        encoding="utf-8",
+    )
+    assert app.load_workbench_profile(legacy) == "Legacy OK"
+
+
+def test_build_profile_payload_never_leaks_srm3600_thickness_to_other_standards():
+    module = _load_workbench_module()
+    app = _make_stub_app(module)
+    app.t1_std_type.set("SRM3600")
+    app.t1_params["std_thk"].set(0.0)
+    srm_payload = app.build_workbench_profile_payload(name="SRM")
+    assert srm_payload["standard_thickness_cm"] == pytest.approx(0.1055)
+    assert srm_payload["water_temperature_C"] is None
+
+    app.t1_std_type.set("Custom")
+    app.t1_params["std_thk"].set(0.0)
+    custom_zero = app.build_workbench_profile_payload(name="Custom Unset")
+    assert custom_zero["standard_thickness_cm"] is None
+    assert custom_zero["water_temperature_C"] is None
+
+    app.t1_params["std_thk"].set(2.0)
+    custom_explicit = app.build_workbench_profile_payload(name="Custom Explicit")
+    assert custom_explicit["standard_thickness_cm"] == pytest.approx(0.2)
+
+    app.t1_std_type.set("Water_20C")
+    app.t1_params["std_thk"].set(1.5)
+    app.t1_water_temp.set(25.0)
+    water_payload = app.build_workbench_profile_payload(name="Water")
+    assert water_payload["standard_thickness_cm"] == pytest.approx(0.15)
+    assert water_payload["water_temperature_C"] == pytest.approx(25.0)
+
+
 def test_redesign_help_keys_have_full_bilingual_coverage():
     expected_new_keys = {
         "tip_profile_dialog",

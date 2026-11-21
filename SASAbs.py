@@ -14311,20 +14311,22 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
             if hasattr(self, "t1_std_type")
             else "SRM3600"
         )
-        std_thk_cm = DEFAULT_STANDARD_THICKNESS_MM / 10.0
-        if hasattr(self, "t1_params") and "std_thk" in self.t1_params:
+        std_thk_cm = (DEFAULT_STANDARD_THICKNESS_MM / 10.0) if std_key == "SRM3600" else None
+        if std_key != "SRM3600" and hasattr(self, "t1_params") and "std_thk" in self.t1_params:
             try:
                 thk_mm = float(self.t1_params["std_thk"].get())
                 if math.isfinite(thk_mm) and thk_mm > 0:
                     std_thk_cm = thk_mm / 10.0
             except Exception:
                 pass
-        water_temp = 20.0
-        if hasattr(self, "t1_water_temp"):
+        water_temp = None
+        if std_key == "Water_20C" and hasattr(self, "t1_water_temp"):
             try:
-                water_temp = float(self.t1_water_temp.get())
+                temp_val = float(self.t1_water_temp.get())
+                if math.isfinite(temp_val):
+                    water_temp = temp_val
             except Exception:
-                water_temp = 20.0
+                water_temp = None
         pol_enabled = bool(self.global_vars["polarization_enabled"].get())
         pol_factor = None
         if pol_enabled:
@@ -14363,6 +14365,17 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
             text = str(val or "").strip()
             return text or None
 
+        paths_obj = {
+            "poni": _nonempty(self.global_vars["poni_path"].get()),
+            "mask": _nonempty(self.global_vars["mask_path"].get()),
+            "flat": _nonempty(self.global_vars["flat_path"].get()),
+            "standard": _nonempty(
+                self.t1_files["std"].get() if hasattr(self, "t1_files") else ""
+            ),
+            "background": _nonempty(self.global_vars["bg_path"].get()),
+            "dark": _nonempty(self.global_vars["dark_path"].get()),
+        }
+
         return {
             "schema": _CORE_CALIBRATION_PROFILE_SCHEMA,
             "name": str(name or "Workbench Profile").strip() or "Workbench Profile",
@@ -14375,14 +14388,7 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
             "correct_solid_angle": bool(self.global_vars["apply_solid_angle"].get()),
             "polarization_factor": pol_factor,
             "thickness_mode": "fixed",
-            "poni_path": _nonempty(self.global_vars["poni_path"].get()),
-            "mask_path": _nonempty(self.global_vars["mask_path"].get()),
-            "flat_path": _nonempty(self.global_vars["flat_path"].get()),
-            "standard_path": _nonempty(
-                self.t1_files["std"].get() if hasattr(self, "t1_files") else ""
-            ),
-            "background_path": _nonempty(self.global_vars["bg_path"].get()),
-            "dark_path": _nonempty(self.global_vars["dark_path"].get()),
+            "paths": paths_obj,
             "created_at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
             "metadata": {"workbench_ui": ui_prefs},
         }
@@ -14391,32 +14397,30 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
         """Persist a reusable calibration/workflow profile using core API when available."""
         target = Path(path).expanduser().resolve()
         payload = self.build_workbench_profile_payload(name=name, description=description)
+        paths_obj = payload.get("paths") or {}
         if _CoreCalibrationProfile is not None:
-            try:
-                profile = _CoreCalibrationProfile(
-                    name=payload["name"],
-                    description=payload["description"],
-                    standard_key=payload["standard_key"],
-                    standard_thickness_cm=payload["standard_thickness_cm"],
-                    water_temperature_C=payload["water_temperature_C"],
-                    monitor_mode=payload["monitor_mode"],
-                    formula_version=payload["formula_version"],
-                    correct_solid_angle=payload["correct_solid_angle"],
-                    polarization_factor=payload["polarization_factor"],
-                    thickness_mode=payload["thickness_mode"],
-                    poni_path=payload["poni_path"],
-                    mask_path=payload["mask_path"],
-                    flat_path=payload["flat_path"],
-                    standard_path=payload["standard_path"],
-                    background_path=payload["background_path"],
-                    dark_path=payload["dark_path"],
-                    calibration_context=self.calibration_context,
-                    metadata=payload["metadata"],
-                )
-                profile.save(target, overwrite=True)
-                return target
-            except Exception as exc:
-                logger.warning("Core CalibrationProfile.save fallback triggered: %s", exc)
+            profile = _CoreCalibrationProfile(
+                name=payload["name"],
+                description=payload["description"],
+                standard_key=payload["standard_key"],
+                standard_thickness_cm=payload["standard_thickness_cm"],
+                water_temperature_C=payload["water_temperature_C"],
+                monitor_mode=payload["monitor_mode"],
+                formula_version=payload["formula_version"],
+                correct_solid_angle=payload["correct_solid_angle"],
+                polarization_factor=payload["polarization_factor"],
+                thickness_mode=payload["thickness_mode"],
+                poni_path=paths_obj.get("poni"),
+                mask_path=paths_obj.get("mask"),
+                flat_path=paths_obj.get("flat"),
+                standard_path=paths_obj.get("standard"),
+                background_path=paths_obj.get("background"),
+                dark_path=paths_obj.get("dark"),
+                calibration_context=self.calibration_context,
+                metadata=payload["metadata"],
+            )
+            profile.save(target, overwrite=True)
+            return target
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(
             json.dumps(payload, indent=2, ensure_ascii=False) + "\n",
@@ -14429,26 +14433,31 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
         profile_file = Path(path).expanduser().resolve()
         if not profile_file.is_file():
             raise FileNotFoundError(f"Profile file not found: {profile_file}")
-        if _CoreCalibrationProfile is not None:
-            try:
-                loaded = _CoreCalibrationProfile.load(profile_file, verify_files=False)
-                payload = loaded.to_dict()
-            except Exception:
-                payload = json.loads(profile_file.read_text(encoding="utf-8"))
-        else:
-            payload = json.loads(profile_file.read_text(encoding="utf-8"))
 
-        if not isinstance(payload, dict):
+        raw_payload = json.loads(profile_file.read_text(encoding="utf-8"))
+        if not isinstance(raw_payload, dict):
             raise ValueError("Profile payload must be a JSON object")
-        schema = payload.get("schema")
-        if schema is not None and str(schema) not in {
-            _CORE_CALIBRATION_PROFILE_SCHEMA,
-            "saxsabs.calibration_profile.v1",
+
+        raw_schema = raw_payload.get("schema")
+        core_schemas = {_CORE_CALIBRATION_PROFILE_SCHEMA, "saxsabs.calibration_profile.v1"}
+        legacy_schemas = {
             "saxsabs.workbench.profile.v1",
             "saxsabs.session.v1",
             "saxsabs.workbench.session.v1",
-        }:
-            raise ValueError(f"Unsupported profile schema: {schema!r}")
+        }
+        if raw_schema is not None and str(raw_schema) not in (core_schemas | legacy_schemas):
+            raise ValueError(f"Unsupported profile schema: {raw_schema!r}")
+
+        loaded_profile = None
+        if _CoreCalibrationProfile is not None and str(raw_schema) in core_schemas:
+            # Never swallow integrity/tamper/validation failures for calibration_profile.v1.
+            loaded_profile = _CoreCalibrationProfile.load(profile_file, verify_files=False)
+            payload = loaded_profile.to_dict()
+        else:
+            payload = raw_payload
+
+        if not isinstance(payload, dict):
+            raise ValueError("Profile payload must be a JSON object")
 
         # Apply non-measured calibration settings cleanly
         monitor_mode = str(payload.get("monitor_mode") or "").strip().lower()
@@ -14481,21 +14490,34 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
             if math.isfinite(temp_val):
                 self.t1_water_temp.set(temp_val)
 
+        nested_paths = payload.get("paths") if isinstance(payload.get("paths"), dict) else {}
+
+        def _extract_profile_path(short_key, flat_key):
+            if loaded_profile is not None:
+                direct = getattr(loaded_profile, flat_key, None)
+                if direct:
+                    return direct
+            nested_val = nested_paths.get(short_key)
+            if nested_val:
+                return nested_val
+            return payload.get(flat_key)
+
         profile_dir = profile_file.parent
-        for field, var_key in (
-            ("poni_path", "poni_path"),
-            ("mask_path", "mask_path"),
-            ("flat_path", "flat_path"),
-            ("background_path", "bg_path"),
-            ("dark_path", "dark_path"),
+        for short_key, flat_key, var_key in (
+            ("poni", "poni_path", "poni_path"),
+            ("mask", "mask_path", "mask_path"),
+            ("flat", "flat_path", "flat_path"),
+            ("background", "background_path", "bg_path"),
+            ("dark", "dark_path", "dark_path"),
         ):
-            raw = payload.get(field)
+            raw = _extract_profile_path(short_key, flat_key)
             if raw:
                 resolved = self._resolve_session_path(profile_dir, raw)
                 if Path(resolved).is_file():
                     self.global_vars[var_key].set(resolved)
-        if payload.get("standard_path") and hasattr(self, "t1_files"):
-            resolved_std = self._resolve_session_path(profile_dir, payload["standard_path"])
+        std_raw = _extract_profile_path("standard", "standard_path")
+        if std_raw and hasattr(self, "t1_files"):
+            resolved_std = self._resolve_session_path(profile_dir, std_raw)
             if Path(resolved_std).is_file():
                 self.t1_files["std"].set(resolved_std)
 
