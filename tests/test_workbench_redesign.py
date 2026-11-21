@@ -248,7 +248,13 @@ def test_workbench_profile_rejects_unsupported_schema_and_invalid_polarization(t
 
     bad_pol = tmp_path / "bad_pol.json"
     bad_pol.write_text(
-        json.dumps({"schema": "saxsabs.calibration_profile.v1", "polarization_factor": 2.5}),
+        json.dumps(
+            {
+                "schema": "saxsabs.calibration_profile.v1",
+                "name": "Invalid Polarization",
+                "polarization_factor": 2.5,
+            }
+        ),
         encoding="utf-8",
     )
     with pytest.raises(ValueError, match="polarization_factor"):
