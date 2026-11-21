@@ -64,6 +64,8 @@ def compute_norm_factor(exp: float | None, mon: float | None, trans: float | Non
 
     if mon is None or trans is None:
         return math.nan
+    if isinstance(mon, bool) or isinstance(trans, bool):
+        return math.nan
     try:
         mon_v = float(mon)
         trans_v = float(trans)
@@ -76,7 +78,7 @@ def compute_norm_factor(exp: float | None, mon: float | None, trans: float | Non
         return math.nan
 
     if mode_n == "rate":
-        if exp is None:
+        if exp is None or isinstance(exp, bool):
             return math.nan
         try:
             exp_v = float(exp)

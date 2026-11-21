@@ -205,15 +205,21 @@ def write_cansas1d_xml(
     ET.SubElement(sasinst, "name").text = meta.get("instrument_name", "")
     source = ET.SubElement(sasinst, "SASsource")
     ET.SubElement(source, "radiation").text = "x-ray"
-    if "wavelength_A" in meta:
+    if meta.get("wavelength_A") is not None:
+        wl_val = float(meta["wavelength_A"])
+        if not np.isfinite(wl_val) or wl_val <= 0:
+            raise ValueError("wavelength_A must be finite and > 0")
         wl = ET.SubElement(source, "wavelength", unit="A")
-        wl.text = f"{meta['wavelength_A']:.6g}"
+        wl.text = f"{wl_val:.6g}"
     ET.SubElement(sasinst, "SAScollimation")
     det = ET.SubElement(sasinst, "SASdetector")
     ET.SubElement(det, "name").text = meta.get("detector_name", "")
-    if "sdd_m" in meta:
+    if meta.get("sdd_m") is not None:
+        sdd_val = float(meta["sdd_m"])
+        if not np.isfinite(sdd_val) or sdd_val <= 0:
+            raise ValueError("sdd_m must be finite and > 0")
         sdd = ET.SubElement(det, "SDD", unit="m")
-        sdd.text = f"{meta['sdd_m']:.4g}"
+        sdd.text = f"{sdd_val:.4g}"
 
     # --- SASprocess ---
     sasproc = ET.SubElement(entry, "SASprocess")
@@ -338,9 +344,12 @@ def write_nxcansas_h5(
             src = inst.create_group("source01")
             src.attrs["NX_class"] = "NXsource"
             src["radiation"] = "x-ray"
-            if "wavelength_A" in meta:
+            if meta.get("wavelength_A") is not None:
+                wl_val = float(meta["wavelength_A"])
+                if not np.isfinite(wl_val) or wl_val <= 0:
+                    raise ValueError("wavelength_A must be finite and > 0")
                 ds_wl = src.create_dataset(
-                    "incident_wavelength", data=meta["wavelength_A"]
+                    "incident_wavelength", data=wl_val
                 )
                 ds_wl.attrs["units"] = "angstrom"
 

@@ -27,6 +27,7 @@ import numpy as np
 
 from saxsabs.core.calibration import estimate_k_factor_robust
 from saxsabs.core.calibration_context import normalize_standard_key
+from saxsabs.core.calibration_profile import CalibrationAssetCache
 from saxsabs.core.detector_reduction import normalize_detector_frame, validate_blank_transmission
 from saxsabs.core.normalization import compute_norm_factor as _core_compute_norm_factor
 from saxsabs.core.uncertainty import AbsoluteUncertaintyBudget, propagate_absolute_uncertainty
@@ -390,7 +391,10 @@ def _k_calibration_contract(
                 raise ValueError(
                     "parallelism_check_passed requires both parallelism metrics"
                 )
-            expected_passed = float(parallelism_max) <= float(parallelism_tolerance)
+            expected_passed = bool(
+                float(parallelism_max)
+                <= float(parallelism_tolerance) + float(np.finfo(np.float64).eps)
+            )
             if bool(parallelism_passed) is not expected_passed:
                 raise ValueError(
                     "parallelism_check_passed is inconsistent with the recorded metrics"
@@ -1353,6 +1357,8 @@ def compute_bl19b2_uncertainty_budget(
     k_calibration_background_monitor_relative_sensitivity: float | None = None,
     calibration_background_monitor_relative_standard_uncertainty: float | None = None,
     detector_mask: np.ndarray | None = None,
+    precomputed_sample_normed: np.ndarray | None = None,
+    precomputed_background_normed: np.ndarray | None = None,
 ) -> AbsoluteUncertaintyBudget:
     """Propagate BL19B2 raw-count and scale uncertainties to detector pixels."""
     intensity = np.asarray(intensity_abs, dtype=np.float64)
@@ -1441,8 +1447,14 @@ def compute_bl19b2_uncertainty_budget(
     )
     statistical_abs = np.sqrt(variance_net) * abs(k_value / thickness)
 
-    sample_normed = (sample - dark * sample_dark_scale) / norm_s
-    background_normed = (background - dark * background_dark_scale) / norm_bg
+    if precomputed_sample_normed is not None and not np.any(masked):
+        sample_normed = np.asarray(precomputed_sample_normed, dtype=np.float64)
+    else:
+        sample_normed = (sample - dark * sample_dark_scale) / norm_s
+    if precomputed_background_normed is not None and not np.any(masked):
+        background_normed = np.asarray(precomputed_background_normed, dtype=np.float64)
+    else:
+        background_normed = (background - dark * background_dark_scale) / norm_bg
     net = sample_normed - alpha_value * background_normed
 
     if transmission_abs_uncertainty is None:
@@ -2563,13 +2575,16 @@ def load_and_write_mask(
     dark: np.ndarray,
     reference_paths: ReferencePaths,
     config: BL19B2Abs2DConfig,
+    asset_cache: CalibrationAssetCache | None = None,
 ) -> MaskInfo:
-    try:
-        import pyFAI
-    except ImportError as exc:  # pragma: no cover
-        raise ImportError("pyFAI is required for BL19B2 mask export") from exc
-
-    ai = pyFAI.load(str(safe_poni_path))
+    if asset_cache is not None:
+        ai = asset_cache.get_integrator(safe_poni_path)
+    else:
+        try:
+            import pyFAI
+        except ImportError as exc:  # pragma: no cover
+            raise ImportError("pyFAI is required for BL19B2 mask export") from exc
+        ai = pyFAI.load(str(safe_poni_path))
     detector_mask = getattr(ai.detector, "mask", None)
     user_mask: np.ndarray | None = None
     user_mask_path: Path | None = None
@@ -3447,12 +3462,14 @@ def calibrate_standard(
     background_header: BL19B2Header | None = None,
     standard_image: np.ndarray | None = None,
     standard_header: BL19B2Header | None = None,
+    asset_cache: CalibrationAssetCache | None = None,
 ) -> tuple[StandardCalibration, np.ndarray]:
     """Estimate K from GC001 and return calibration plus normalized BG image."""
-    try:
-        import pyFAI
-    except ImportError as exc:  # pragma: no cover
-        raise ImportError("pyFAI is required for BL19B2 K calibration") from exc
+    if asset_cache is None:
+        try:
+            import pyFAI
+        except ImportError as exc:  # pragma: no cover
+            raise ImportError("pyFAI is required for BL19B2 K calibration") from exc
 
     bg_header = (
         read_tiff_header(reference_paths.background)
@@ -3525,7 +3542,11 @@ def calibrate_standard(
         transmission=std_header.transmission,
         monitor_mode=config.monitor_mode,
     )
-    ai = pyFAI.load(str(safe_poni_path))
+    ai = (
+        asset_cache.get_integrator(safe_poni_path)
+        if asset_cache is not None
+        else pyFAI.load(str(safe_poni_path))
+    )
     warnings.extend(
         validate_instrument_consistency(
             std_header,
@@ -3911,13 +3932,13 @@ def _qc_stats(
             "p50": None,
             "p995": None,
         }
-    p01, p50, p995 = np.nanpercentile(finite, [1.0, 50.0, 99.5])
+    p01, p50, p995 = np.percentile(finite, [1.0, 50.0, 99.5])
     return {
         "finite_fraction": float(finite.size / valid_pixel_count),
-        "negative_fraction": float(np.sum(finite < 0) / finite.size),
-        "min": float(np.nanmin(finite)),
-        "max": float(np.nanmax(finite)),
-        "mean": float(np.nanmean(finite)),
+        "negative_fraction": float(np.count_nonzero(finite < 0) / finite.size),
+        "min": float(np.min(finite)),
+        "max": float(np.max(finite)),
+        "mean": float(np.mean(finite)),
         "p01": float(p01),
         "p50": float(p50),
         "p995": float(p995),
@@ -4796,11 +4817,13 @@ def _run_bl19b2_abs2d_locked(
     dark = dark_source.image
     dark_header = dark_source.header
     background = background_source.image
+    run_asset_cache = CalibrationAssetCache(max_entries=16)
     mask_info = load_and_write_mask(
         safe_poni_path=safe_poni,
         dark=dark,
         reference_paths=reference_paths,
         config=config,
+        asset_cache=run_asset_cache,
     )
     calibration, bg_net = calibrate_standard(
         config,
@@ -4813,6 +4836,7 @@ def _run_bl19b2_abs2d_locked(
         background_header=background_source.header,
         standard_image=standard_source.image,
         standard_header=standard_source.header,
+        asset_cache=run_asset_cache,
     )
     processing_signature, signature_payload = build_processing_signature(
         config,
@@ -4874,16 +4898,27 @@ def _run_bl19b2_abs2d_locked(
     ]
     _write_csv(out_root / "qc" / "standard_k_report.csv", standard_rows)
 
-    valid_samples = [
-        p
-        for p in sample_paths
-        if classify_sample_frame(
-            read_tiff_header(p),
-            beer_lambert_thickness=config.sample_thickness_cm is None,
-            transmission_abs_uncertainty=config.transmission_abs_uncertainty,
-        ).status
-        == "ok"
-    ]
+    scan_status_by_rel = {
+        str(row.get("relative_path", "")): str(row.get("status", ""))
+        for row in inventory_rows
+        if row.get("kind") == "sample"
+    }
+    valid_samples: list[Path] = []
+    for p in sample_paths:
+        rel_str = str(p.relative_to(input_root))
+        if rel_str in scan_status_by_rel:
+            is_ok = scan_status_by_rel[rel_str] == "ok"
+        else:
+            is_ok = (
+                classify_sample_frame(
+                    read_tiff_header(p),
+                    beer_lambert_thickness=config.sample_thickness_cm is None,
+                    transmission_abs_uncertainty=config.transmission_abs_uncertainty,
+                ).status
+                == "ok"
+            )
+        if is_ok:
+            valid_samples.append(p)
     if config.max_frames is not None:
         valid_samples = valid_samples[: max(0, int(config.max_frames))]
 
@@ -4992,9 +5027,7 @@ def _run_bl19b2_abs2d_locked(
             if sample.shape != dark.shape:
                 raise ValueError(f"sample shape mismatch: {sample.shape} vs dark{dark.shape}")
             if instrument_ai is None:
-                import pyFAI
-
-                instrument_ai = pyFAI.load(str(safe_poni))
+                instrument_ai = run_asset_cache.get_integrator(safe_poni)
             instrument_warnings = validate_instrument_consistency(
                 header,
                 image_shape=sample.shape,
@@ -5060,6 +5093,8 @@ def _run_bl19b2_abs2d_locked(
                     config.calibration_background_monitor_relative_standard_uncertainty
                 ),
                 detector_mask=mask_info.mask,
+                precomputed_sample_normed=sample_normed,
+                precomputed_background_normed=bg_net,
             )
             image_out = _coerce_output_dtype(image_abs, config.dtype, mask=mask_info.mask)
             qc = _qc_stats(image_out, detector_mask=mask_info.mask)
@@ -5127,7 +5162,7 @@ def _run_bl19b2_abs2d_locked(
             journal["state"] = "prepared"
             journal["sha256"] = {
                 name: metadata["outputs"][f"{name}_sha256"]
-                if name in {"hdf5", "edf"}
+                if name in {"hdf5", "edf", "preview"}
                 else _file_sha256(_staged_frame_path(target))
                 for name, target in members.items()
             }

@@ -718,7 +718,11 @@ def _tokenize_header_line(line: str) -> list[str]:
         return []
     delimiter = ";" if ";" in text and "," not in text else "," if "," in text else None
     if delimiter is not None:
+        if '"' not in text:
+            return [field.strip() for field in text.split(delimiter)]
         return [field.strip() for field in next(csv.reader([text], delimiter=delimiter))]
+    if '"' not in text and "'" not in text and "\\" not in text:
+        return text.split()
     return [field.strip() for field in shlex.split(text, posix=True)]
 
 
@@ -1073,10 +1077,23 @@ def parse_header_values(header_mapping: dict[str, Any] | None) -> tuple[float | 
     trans = extract_float(trans_raw)
 
     if exp is not None:
-        exp_tag = f"{exp_key or ''} {exp_raw or ''}".lower()
-        if "ms" in exp_tag:
+        raw_l = str(exp_raw or "").strip().lower()
+        key_l = str(exp_key or "").strip().lower().rstrip(")]}")
+        is_ms = bool(
+            re.search(
+                r"(?:^|[\d\s/(\[])(?:ms|msec|millisecond|milliseconds)(?=$|[^a-z])",
+                raw_l,
+            )
+        ) or key_l.endswith(("ms", "msec", "millisecond", "milliseconds"))
+        is_us = bool(
+            re.search(
+                r"(?:^|[\d\s/(\[])(?:us|µs|μs|usec|microsecond|microseconds)(?=$|[^a-z])",
+                raw_l,
+            )
+        ) or key_l.endswith(("us", "µs", "μs", "usec", "microsecond", "microseconds"))
+        if is_ms:
             exp /= 1000.0
-        elif "us" in exp_tag:
+        elif is_us:
             exp /= 1_000_000.0
 
     trans = normalize_transmission(trans, raw=trans_raw, key=trans_key)
@@ -1720,7 +1737,15 @@ def _try_parse_datetime(value: Any) -> float | None:
     try:
         from datetime import datetime
 
-        # ISO8601 / common beamline formats
+        # Native ISO-8601 parsing handles fractional seconds and Z / +HH:MM offsets.
+        iso_candidate = s[:-1] + "+00:00" if s.endswith(("Z", "z")) else s
+        try:
+            dt_iso = datetime.fromisoformat(iso_candidate)
+            return dt_iso.timestamp()
+        except ValueError:
+            pass
+
+        # Common beamline formats not covered by fromisoformat
         for fmt in (
             "%Y-%m-%dT%H:%M:%S",
             "%Y-%m-%d %H:%M:%S",

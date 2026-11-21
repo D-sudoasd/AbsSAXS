@@ -86,6 +86,7 @@ def build_reference_library(
     parse_header_fn: Callable[[str | Path, dict | None], tuple[float | None, float | None, float | None]] | None = None,
     open_image_fn: Callable[[str | Path], Any] | None = None,
     return_rejections: bool = False,
+    header_only: bool = False,
 ) -> list[dict[str, Any]] | tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Build a list of reference metadata dicts from candidate BG/Dark files.
 
@@ -103,6 +104,9 @@ def build_reference_library(
     open_image_fn
         Callable(path) -> object with .data and optional .header. Defaults to
         a lazy import of fabio.
+    header_only
+        When ``True`` and ``open_image_fn`` is ``None``, read TIFF IFD shape/tags
+        via ``tifffile`` when available without copying pixel buffers.
 
     Returns
     -------
@@ -122,10 +126,27 @@ def build_reference_library(
     rejected: list[dict[str, Any]] = []
     for p in unique_paths:
         try:
-            loaded = load_detector_image(p, dtype=None, open_image_fn=open_image_fn)
-            shape = tuple(np.asarray(loaded.data).shape)
-            exp, mon, trans = parse_header_fn(p, header_dict=loaded.header)
-            mtime = Path(p).stat().st_mtime if Path(p).exists() else None
+            shape: tuple[int, ...] | None = None
+            header: dict[str, Any] = {}
+            path_obj = Path(p)
+            if header_only and open_image_fn is None and path_obj.suffix.lower() in {".tif", ".tiff"}:
+                import tifffile
+
+                with tifffile.TiffFile(str(path_obj)) as tif:
+                    page = tif.pages[0]
+                    shape = tuple(int(dim) for dim in page.shape)
+                    desc_tag = page.tags.get("ImageDescription")
+                    if desc_tag is not None:
+                        header["ImageDescription"] = str(desc_tag.value)
+                    dt_tag = page.tags.get("DateTime")
+                    if dt_tag is not None:
+                        header["DateTime"] = str(dt_tag.value)
+            else:
+                loaded = load_detector_image(p, dtype=None, open_image_fn=open_image_fn)
+                shape = tuple(np.asarray(loaded.data).shape)
+                header = loaded.header
+            exp, mon, trans = parse_header_fn(p, header_dict=header)
+            mtime = path_obj.stat().st_mtime if path_obj.exists() else None
             refs.append(
                 {
                     "path": str(p),
@@ -254,6 +275,7 @@ def select_best_reference(
     require_same_shape: bool = True,
     min_matched_fields: int = DEFAULT_MIN_MATCHED_FIELDS,
     return_rejections: bool = False,
+    prefer_same_session: bool = False,
 ) -> tuple[dict[str, Any] | None, float | None] | tuple[
     dict[str, Any] | None,
     float | None,
@@ -263,7 +285,8 @@ def select_best_reference(
     if not refs:
         return (None, None, []) if return_rejections else (None, None)
 
-    scored: list[tuple[float, dict[str, Any]]] = []
+    sample_group = sample_meta.get("group_id") if prefer_same_session else None
+    scored: list[tuple[int, float, dict[str, Any]]] = []
     rejected: list[dict[str, Any]] = []
     for ref_meta in refs:
         candidate = score_reference_candidate(
@@ -275,7 +298,10 @@ def select_best_reference(
             min_matched_fields=min_matched_fields,
         )
         if candidate["accepted"]:
-            scored.append((candidate["score"], ref_meta))
+            session_rank = (
+                0 if (sample_group is not None and ref_meta.get("group_id") == sample_group) else 1
+            )
+            scored.append((session_rank, candidate["score"], ref_meta))
         else:
             candidate.pop("reference", None)
             rejected.append(candidate)
@@ -283,6 +309,6 @@ def select_best_reference(
     if not scored:
         return (None, None, rejected) if return_rejections else (None, None)
 
-    scored.sort(key=lambda x: x[0])
-    best_score, best_ref = scored[0]
+    scored.sort(key=lambda x: (x[0], x[1]))
+    _, best_score, best_ref = scored[0]
     return (best_ref, best_score, rejected) if return_rejections else (best_ref, best_score)

@@ -59,6 +59,25 @@ from .core.detector_reduction import (
 )
 from .core.calibration_context import CalibrationContext, sha256_file
 from .core.uncertainty import AbsoluteUncertaintyBudget, propagate_absolute_uncertainty
+from .core.discovery import (
+    AssetRole,
+    DatasetDiscoverySummary,
+    DiscoveredAsset,
+    ReferencePairing,
+    discover_dataset,
+    pair_sample_references,
+)
+from .core.calibration_profile import (
+    CALIBRATION_PROFILE_SCHEMA,
+    CalibrationAssetCache,
+    CalibrationProfile,
+)
+from .core.calibration_engine import (
+    BatchItemReport,
+    BatchRunSummary,
+    CalibrationSession,
+    SUPPORTED_1D_OUTPUT_FORMATS,
+)
 from .io.parsers import (
     parse_header_values,
     parse_header_values_with_meta,
@@ -165,4 +184,18 @@ __all__ = [
     # 机时 / session grouping
     "AcquisitionGroup",
     "cluster_by_acquisition_time",
+    # smart discovery, reusable profiles, caching & unified calibration session
+    "AssetRole",
+    "DatasetDiscoverySummary",
+    "DiscoveredAsset",
+    "ReferencePairing",
+    "discover_dataset",
+    "pair_sample_references",
+    "CALIBRATION_PROFILE_SCHEMA",
+    "CalibrationAssetCache",
+    "CalibrationProfile",
+    "BatchItemReport",
+    "BatchRunSummary",
+    "CalibrationSession",
+    "SUPPORTED_1D_OUTPUT_FORMATS",
 ]

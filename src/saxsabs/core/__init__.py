@@ -77,6 +77,25 @@ from .calibration_record import (
     write_calibration_record,
 )
 from .uncertainty import AbsoluteUncertaintyBudget, propagate_absolute_uncertainty
+from .discovery import (
+    AssetRole,
+    DatasetDiscoverySummary,
+    DiscoveredAsset,
+    ReferencePairing,
+    discover_dataset,
+    pair_sample_references,
+)
+from .calibration_profile import (
+    CALIBRATION_PROFILE_SCHEMA,
+    CalibrationAssetCache,
+    CalibrationProfile,
+)
+from .calibration_engine import (
+    BatchItemReport,
+    BatchRunSummary,
+    CalibrationSession,
+    SUPPORTED_1D_OUTPUT_FORMATS,
+)
 
 __all__ = [
     "compute_norm_factor",
@@ -154,4 +173,17 @@ __all__ = [
     "write_calibration_record",
     "AbsoluteUncertaintyBudget",
     "propagate_absolute_uncertainty",
+    "AssetRole",
+    "DatasetDiscoverySummary",
+    "DiscoveredAsset",
+    "ReferencePairing",
+    "discover_dataset",
+    "pair_sample_references",
+    "CALIBRATION_PROFILE_SCHEMA",
+    "CalibrationAssetCache",
+    "CalibrationProfile",
+    "BatchItemReport",
+    "BatchRunSummary",
+    "CalibrationSession",
+    "SUPPORTED_1D_OUTPUT_FORMATS",
 ]

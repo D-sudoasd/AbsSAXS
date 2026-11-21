@@ -1,7 +1,9 @@
 """Command-line interface for headless SAXS calibration operations.
 
-Provides eight subcommands: six small utilities plus the safe BL19B2 workflow
-and its explicit v1 migration entry.
+Provides twelve subcommands: six small utilities, four reusable intelligent
+calibration-system commands (discover, profile-inspect, calibrate-1d-batch,
+calibrate-2d-batch), plus the safe BL19B2 workflow and its explicit v1
+migration entry.
 """
 
 from __future__ import annotations
@@ -801,6 +803,154 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     _add_bl19b2_arguments(p_bl_legacy, legacy_v1=True)
+
+    p_disc = sub.add_parser(
+        "discover",
+        help="Smart discovery of SAXS samples, references, geometry, masks, and sessions",
+    )
+    p_disc.add_argument("--root", required=True, type=Path, help="Dataset directory to scan")
+    p_disc.add_argument(
+        "--no-recursive",
+        action="store_true",
+        help="Scan only immediate files under --root",
+    )
+    p_disc.add_argument(
+        "--no-headers",
+        action="store_true",
+        help="Skip detector header scanning and classify by path/filename only",
+    )
+    p_disc.add_argument(
+        "--session-gap-minutes",
+        type=float,
+        default=90.0,
+        help="Max gap in minutes within one acquisition session cluster (default: 90)",
+    )
+    p_disc.add_argument(
+        "--json-out",
+        type=Path,
+        default=None,
+        help="Optional output path to save the JSON discovery summary",
+    )
+
+    p_prof = sub.add_parser(
+        "profile-inspect",
+        help="Inspect and verify a saved CalibrationProfile or workbench calibration record",
+    )
+    prof_src = p_prof.add_mutually_exclusive_group(required=True)
+    prof_src.add_argument("--profile", type=Path, default=None, help="CalibrationProfile JSON")
+    prof_src.add_argument(
+        "--from-record",
+        type=Path,
+        default=None,
+        help="Workbench v1/v2 calibration record JSON to validate and inspect",
+    )
+    p_prof.add_argument(
+        "--verify-files",
+        action="store_true",
+        help="Verify recorded PONI/mask/flat file SHA-256 digests on disk",
+    )
+
+    p_b1d = sub.add_parser(
+        "calibrate-1d-batch",
+        help="Batch-calibrate relative 1D SAXS profiles using a reusable CalibrationProfile",
+    )
+    b1d_cal = p_b1d.add_mutually_exclusive_group(required=True)
+    b1d_cal.add_argument("--profile", type=Path, default=None, help="Saved CalibrationProfile JSON")
+    b1d_cal.add_argument(
+        "--k-factor",
+        type=float,
+        default=None,
+        help="Explicit calibrated K factor for an ad-hoc 1D batch profile",
+    )
+    p_b1d.add_argument("--inputs", required=True, nargs="+", type=Path, help="Input 1D profile files")
+    p_b1d.add_argument("--output-dir", required=True, type=Path, help="Destination output directory")
+    b1d_thk = p_b1d.add_mutually_exclusive_group()
+    b1d_thk.add_argument("--thickness-cm", type=float, default=None, help="Fixed sample thickness (cm)")
+    b1d_thk.add_argument(
+        "--thickness-already-applied",
+        action="store_true",
+        help="Input profiles already divide by thickness (requires thickness provenance)",
+    )
+    p_b1d.add_argument(
+        "--intensity-state",
+        default=None,
+        help="Declare relative intensity_state when inputs lack header provenance",
+    )
+    p_b1d.add_argument("--buffer", type=Path, default=None, help="Optional absolute buffer 1D file")
+    p_b1d.add_argument("--buffer-alpha", type=float, default=1.0)
+    p_b1d.add_argument("--buffer-alpha-uncertainty", type=float, default=None)
+    p_b1d.add_argument(
+        "--fluorescence-method",
+        choices=["constant", "high_q_mean", "high_q_median", "measured"],
+        default=None,
+    )
+    p_b1d.add_argument("--fluorescence-f0", type=float, default=None)
+    p_b1d.add_argument("--fluorescence-f0-uncertainty", type=float, default=None)
+    p_b1d.add_argument("--fluorescence-beta", type=float, default=1.0)
+    p_b1d.add_argument("--fluorescence-beta-uncertainty", type=float, default=None)
+    p_b1d.add_argument("--fluorescence-qmin", type=float, default=None)
+    p_b1d.add_argument("--fluorescence-qmax", type=float, default=None)
+    p_b1d.add_argument("--fluorescence", type=Path, default=None)
+    p_b1d.add_argument(
+        "--formats",
+        default="csv",
+        help="Comma-separated output formats (csv,tsv,cansas_xml,nxcansas_h5)",
+    )
+    p_b1d.add_argument("--workers", type=int, default=1, help="Worker threads (default: 1)")
+    b1d_pol = p_b1d.add_mutually_exclusive_group()
+    b1d_pol.add_argument("--resume", action="store_true", help="Skip existing outputs (default)")
+    b1d_pol.add_argument("--overwrite", action="store_true", help="Overwrite existing outputs")
+
+    p_b2d = sub.add_parser(
+        "calibrate-2d-batch",
+        help="Batch-calibrate 2D detector frames using a reusable CalibrationProfile",
+    )
+    p_b2d.add_argument("--profile", required=True, type=Path, help="Saved CalibrationProfile JSON")
+    p_b2d.add_argument("--inputs", required=True, nargs="+", type=Path, help="Input 2D sample files")
+    p_b2d.add_argument("--output-dir", required=True, type=Path, help="Destination output directory")
+    p_b2d.add_argument("--background", nargs="+", type=Path, default=None, help="BG reference file(s)")
+    p_b2d.add_argument("--dark", nargs="+", type=Path, default=None, help="Dark reference file(s)")
+    p_b2d.add_argument("--poni", type=Path, default=None, help="Override PONI geometry path")
+    p_b2d.add_argument("--mask", type=Path, default=None, help="Override mask file path")
+    p_b2d.add_argument("--flat", type=Path, default=None, help="Override flat-field file path")
+    b2d_thk = p_b2d.add_mutually_exclusive_group()
+    b2d_thk.add_argument("--thickness-cm", type=float, default=None, help="Fixed sample thickness (cm)")
+    b2d_thk.add_argument("--mu", type=float, default=None, help="Linear attenuation mu (cm^-1)")
+    p_b2d.add_argument(
+        "--no-prefer-same-session",
+        action="store_true",
+        help="Disable same-session preference during multi-reference auto-pairing",
+    )
+    p_b2d.add_argument(
+        "--export-2d",
+        action="store_true",
+        help="Export calibrated 2D EDF/mask/PONI/metadata packages",
+    )
+    p_b2d.add_argument(
+        "--no-export-1d",
+        action="store_true",
+        help="Disable 1D azimuthal integration output (requires --export-2d)",
+    )
+    p_b2d.add_argument(
+        "--formats",
+        default="csv",
+        help="Comma-separated 1D output formats (csv,tsv,cansas_xml,nxcansas_h5)",
+    )
+    p_b2d.add_argument("--cal2d-dtype", choices=["float32", "float64"], default="float32")
+    p_b2d.add_argument("--cal2d-apply-flat", action="store_true")
+    p_b2d.add_argument(
+        "--fluorescence-method",
+        choices=["constant", "high_q_mean", "high_q_median"],
+        default=None,
+    )
+    p_b2d.add_argument("--fluorescence-f0", type=float, default=None)
+    p_b2d.add_argument("--fluorescence-beta", type=float, default=1.0)
+    p_b2d.add_argument("--fluorescence-qmin", type=float, default=None)
+    p_b2d.add_argument("--fluorescence-qmax", type=float, default=None)
+    p_b2d.add_argument("--workers", type=int, default=1, help="Worker threads (default: 1)")
+    b2d_pol = p_b2d.add_mutually_exclusive_group()
+    b2d_pol.add_argument("--resume", action="store_true", help="Skip existing outputs (default)")
+    b2d_pol.add_argument("--overwrite", action="store_true", help="Overwrite existing outputs")
     return p
 
 
@@ -1097,6 +1247,139 @@ def main() -> None:
         )
         print(json.dumps(out, ensure_ascii=False))
         if out.get("status") in {"partial", "failed"}:
+            raise SystemExit(1)
+        return
+
+    if args.command == "discover":
+        from .core.discovery import discover_dataset
+
+        try:
+            summary = discover_dataset(
+                args.root,
+                recursive=not args.no_recursive,
+                read_headers=not args.no_headers,
+                session_gap_minutes=args.session_gap_minutes,
+            )
+            payload = summary.to_dict()
+            text = json.dumps(payload, indent=2, ensure_ascii=False)
+            if args.json_out is not None:
+                args.json_out.parent.mkdir(parents=True, exist_ok=True)
+                args.json_out.write_text(text + "\n", encoding="utf-8")
+        except _EXPECTED_INPUT_ERRORS as exc:
+            _die(f"discover failed: {exc}")
+        print(text)
+        return
+
+    if args.command == "profile-inspect":
+        from .core.calibration_profile import CalibrationProfile
+
+        try:
+            if args.profile is not None:
+                profile = CalibrationProfile.load(args.profile, verify_files=args.verify_files)
+            else:
+                profile = CalibrationProfile.from_calibration_record(args.from_record)
+            payload = profile.to_dict()
+        except _EXPECTED_INPUT_ERRORS as exc:
+            _die(f"profile-inspect failed: {exc}")
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+        return
+
+    if args.command == "calibrate-1d-batch":
+        from .core.calibration_engine import CalibrationSession
+        from .core.calibration_profile import CalibrationProfile
+        from .core.execution_policy import RunPolicy
+
+        try:
+            if args.profile is not None:
+                session = CalibrationSession.from_profile_file(args.profile)
+            else:
+                session = CalibrationSession(
+                    CalibrationProfile(name="cli_adhoc_1d", k_factor=args.k_factor)
+                )
+            fluo_window = None
+            if args.fluorescence_qmin is not None or args.fluorescence_qmax is not None:
+                if args.fluorescence_qmin is None or args.fluorescence_qmax is None:
+                    raise ValueError(
+                        "--fluorescence-qmin and --fluorescence-qmax must be provided together"
+                    )
+                fluo_window = (args.fluorescence_qmin, args.fluorescence_qmax)
+            formats = [tok.strip() for tok in str(args.formats).split(",") if tok.strip()]
+            policy = RunPolicy(
+                resume_enabled=not args.overwrite,
+                overwrite_existing=bool(args.overwrite),
+            )
+            summary = session.calibrate_1d_batch(
+                args.inputs,
+                args.output_dir,
+                sample_thickness_cm=args.thickness_cm,
+                apply_thickness=not args.thickness_already_applied,
+                declared_intensity_state=args.intensity_state,
+                buffer_path=args.buffer,
+                buffer_alpha=args.buffer_alpha,
+                buffer_alpha_uncertainty=args.buffer_alpha_uncertainty,
+                fluorescence_method=args.fluorescence_method,
+                fluorescence_f0=args.fluorescence_f0,
+                fluorescence_f0_uncertainty=args.fluorescence_f0_uncertainty,
+                fluorescence_beta=args.fluorescence_beta,
+                fluorescence_beta_uncertainty=args.fluorescence_beta_uncertainty,
+                fluorescence_high_q_window=fluo_window,
+                fluorescence_path=args.fluorescence,
+                output_formats=formats,
+                policy=policy,
+                workers=args.workers,
+            )
+        except _EXPECTED_INPUT_ERRORS as exc:
+            _die(f"calibrate-1d-batch failed: {exc}")
+        print(json.dumps(summary.to_dict(), ensure_ascii=False))
+        if summary.failed > 0 or summary.rejected > 0:
+            raise SystemExit(1)
+        return
+
+    if args.command == "calibrate-2d-batch":
+        from .core.calibration_engine import CalibrationSession
+        from .core.execution_policy import RunPolicy
+
+        try:
+            session = CalibrationSession.from_profile_file(args.profile)
+            fluo_window = None
+            if args.fluorescence_qmin is not None or args.fluorescence_qmax is not None:
+                if args.fluorescence_qmin is None or args.fluorescence_qmax is None:
+                    raise ValueError(
+                        "--fluorescence-qmin and --fluorescence-qmax must be provided together"
+                    )
+                fluo_window = (args.fluorescence_qmin, args.fluorescence_qmax)
+            formats = [tok.strip() for tok in str(args.formats).split(",") if tok.strip()]
+            policy = RunPolicy(
+                resume_enabled=not args.overwrite,
+                overwrite_existing=bool(args.overwrite),
+            )
+            summary = session.calibrate_2d_batch(
+                args.inputs,
+                args.output_dir,
+                backgrounds=args.background,
+                darks=args.dark,
+                poni_path=args.poni,
+                mask_path=args.mask,
+                flat_path=args.flat,
+                sample_thickness_cm=args.thickness_cm,
+                mu_cm_inv=args.mu,
+                prefer_same_session=not args.no_prefer_same_session,
+                export_1d=not args.no_export_1d,
+                export_2d=bool(args.export_2d),
+                output_formats=formats,
+                cal2d_dtype=args.cal2d_dtype,
+                cal2d_apply_flat=bool(args.cal2d_apply_flat),
+                fluorescence_method=args.fluorescence_method,
+                fluorescence_f0=args.fluorescence_f0,
+                fluorescence_beta=args.fluorescence_beta,
+                fluorescence_high_q_window=fluo_window,
+                policy=policy,
+                workers=args.workers,
+            )
+        except _EXPECTED_INPUT_ERRORS as exc:
+            _die(f"calibrate-2d-batch failed: {exc}")
+        print(json.dumps(summary.to_dict(), ensure_ascii=False))
+        if summary.failed > 0 or summary.rejected > 0:
             raise SystemExit(1)
         return
 

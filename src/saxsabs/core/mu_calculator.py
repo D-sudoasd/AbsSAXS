@@ -28,6 +28,8 @@ XRAYDB_VERSION = str(getattr(xraydb, "__version__", "unknown"))
 
 
 def _coerce_positive_finite_scalar(name: str, value: float) -> float:
+    if isinstance(value, bool):
+        raise ValueError(f"{name} must be a real number, got {value!r}")
     try:
         out = float(value)
     except Exception as exc:
@@ -79,11 +81,16 @@ def _validate_composition_fractions(composition: dict[str, float]) -> dict[str, 
     )
     if is_fraction_scale or is_percent_scale:
         items = list(validated.items())
-        normalized = {
-            elem: value / total
-            for elem, value in items[:-1]
-        }
-        normalized[items[-1][0]] = 1.0 - sum(normalized.values())
+        # Assign the exact unit-sum remainder to the largest-weight element so a
+        # zero-weight trailing entry can never turn negative from IEEE-754 rounding.
+        anchor_idx = max(range(len(items)), key=lambda idx: (items[idx][1], idx))
+        normalized: dict[str, float] = {}
+        for idx, (elem, value) in enumerate(items):
+            normalized[elem] = 0.0 if idx == anchor_idx else value / total
+        other_total = math.fsum(
+            frac for idx, frac in enumerate(normalized.values()) if idx != anchor_idx
+        )
+        normalized[items[anchor_idx][0]] = max(0.0, 1.0 - other_total)
         return normalized
 
     raise ValueError(

@@ -143,14 +143,10 @@ def _regularize_profile(q: np.ndarray, i: np.ndarray, min_points: int = 3) -> tu
     q_arr = q_arr[order]
     i_arr = i_arr[order]
 
-    uq, inv = np.unique(q_arr, return_inverse=True)
+    uq, inv, cnt = np.unique(q_arr, return_inverse=True, return_counts=True)
     if uq.size != q_arr.size:
-        i_sum = np.zeros_like(uq, dtype=np.float64)
-        cnt = np.zeros_like(uq, dtype=np.float64)
-        for idx, grp in enumerate(inv):
-            i_sum[grp] += i_arr[idx]
-            cnt[grp] += 1.0
-        i_arr = i_sum / np.clip(cnt, 1.0, None)
+        i_sum = np.bincount(inv, weights=i_arr, minlength=uq.size)
+        i_arr = i_sum / cnt.astype(np.float64)
         q_arr = uq
 
     if q_arr.size < min_points:

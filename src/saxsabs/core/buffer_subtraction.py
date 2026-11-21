@@ -92,16 +92,12 @@ def _prepare_source_grid(
     order = np.argsort(q_source)
     q_sorted = q_source[order]
     y_sorted = y_source[order]
-    uq, inv = np.unique(q_sorted, return_inverse=True)
+    uq, inv, counts = np.unique(q_sorted, return_inverse=True, return_counts=True)
     if uq.size < 2:
         raise ValueError(f"{label} q grid must contain at least 2 unique points")
     if uq.size != q_sorted.size:
-        y_sum = np.zeros_like(uq, dtype=np.float64)
-        counts = np.zeros_like(uq, dtype=np.float64)
-        for idx, group in enumerate(inv):
-            y_sum[group] += y_sorted[idx]
-            counts[group] += 1.0
-        y_sorted = y_sum / np.clip(counts, 1.0, None)
+        y_sum = np.bincount(inv, weights=y_sorted, minlength=uq.size)
+        y_sorted = y_sum / counts.astype(np.float64)
         q_sorted = uq
     return q_sorted, y_sorted
 
@@ -138,21 +134,24 @@ def _prepare_variance_grid(
     order = np.argsort(q_source)
     q_sorted = q_source[order]
     variance_sorted = _square_uncertainty(label, sigma_source[order])
-    uq, inv = np.unique(q_sorted, return_inverse=True)
+    uq, inv, counts = np.unique(q_sorted, return_inverse=True, return_counts=True)
     if uq.size < 2:
         raise ValueError(f"{label} q grid must contain at least 2 unique points")
     if uq.size == q_sorted.size:
         return q_sorted, variance_sorted
 
-    variance_of_mean = np.full(uq.shape, np.nan, dtype=np.float64)
-    for group in range(uq.size):
-        group_variance = variance_sorted[inv == group]
-        if np.all(np.isfinite(group_variance)):
-            with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
-                value = group_variance.sum() / group_variance.size**2
-            if not np.isfinite(value):
-                raise ValueError(f"{label} uncertainty propagation overflowed")
-            variance_of_mean[group] = float(value)
+    nonfinite_mask = ~np.isfinite(variance_sorted)
+    has_nonfinite = (
+        np.bincount(inv, weights=nonfinite_mask.astype(np.float64), minlength=uq.size) > 0
+    )
+    finite_variances = np.where(nonfinite_mask, 0.0, variance_sorted)
+    group_sums = np.zeros(uq.size, dtype=np.float64)
+    with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+        np.add.at(group_sums, inv, finite_variances)
+        variance_of_mean = group_sums / np.square(counts.astype(np.float64))
+    if np.any(np.isinf(variance_of_mean[~has_nonfinite])):
+        raise ValueError(f"{label} uncertainty propagation overflowed")
+    variance_of_mean[has_nonfinite] = np.nan
     return uq, variance_of_mean
 
 

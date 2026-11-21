@@ -157,6 +157,8 @@ def water_dsdw(temperature_C: float = 20.0) -> float:
     float
         dΣ/dΩ in cm⁻¹.
     """
+    if isinstance(temperature_C, (bool, np.bool_)):
+        raise ValueError("Water temperature must be a finite number")
     try:
         temperature_C = float(temperature_C)
     except (TypeError, ValueError) as exc:

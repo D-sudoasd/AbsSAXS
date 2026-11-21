@@ -124,8 +124,16 @@ def parse_weight_composition_string(text: str) -> dict[str, float]:
         raise ValueError("composition total must be positive")
 
     items = list(composition.items())
-    normalized = {element: value / total for element, value in items[:-1]}
-    normalized[items[-1][0]] = 1.0 - math.fsum(normalized.values())
+    # Assign the exact unit-sum remainder to the largest-weight element so a
+    # zero-weight trailing entry can never turn negative from IEEE-754 rounding.
+    anchor_idx = max(range(len(items)), key=lambda idx: (items[idx][1], idx))
+    normalized: dict[str, float] = {}
+    for idx, (element, value) in enumerate(items):
+        normalized[element] = 0.0 if idx == anchor_idx else value / total
+    other_total = math.fsum(
+        frac for idx, frac in enumerate(normalized.values()) if idx != anchor_idx
+    )
+    normalized[items[anchor_idx][0]] = max(0.0, 1.0 - other_total)
     return normalized
 
 

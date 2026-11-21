@@ -101,6 +101,14 @@ def cluster_by_acquisition_time(
     """
     if not paths:
         return []
+    if isinstance(gap_minutes, (bool, np.bool_)):
+        raise ValueError("gap_minutes must be finite and >= 0")
+    gap_min = float(gap_minutes)
+    if not np.isfinite(gap_min) or gap_min < 0:
+        raise ValueError("gap_minutes must be finite and >= 0")
+    if isinstance(min_group_size, (bool, np.bool_)) or int(min_group_size) < 1:
+        raise ValueError("min_group_size must be an integer >= 1")
+    min_size = int(min_group_size)
 
     # Deduplicate while preserving order
     seen: set[str] = set()
@@ -128,25 +136,33 @@ def cluster_by_acquisition_time(
         return []
 
     groups: list[AcquisitionGroup] = []
+    used_group_ids: dict[str, int] = {}
+
+    def _unique_group_id(ts_val: float | None, first_file: Path) -> str:
+        base = _make_group_id(ts_val, first_file)
+        count = used_group_ids.get(base, 0) + 1
+        used_group_ids[base] = count
+        return base if count == 1 else f"{base}_{count}"
+
     current_files: list[Path] = [items[0][0]]
     current_start = items[0][1]
     current_end = items[0][1]
     prev_ts = items[0][1]
 
-    gap_seconds = gap_minutes * 60.0
+    gap_seconds = gap_min * 60.0
 
     for p, ts in items[1:]:
         if prev_ts is not None and ts is not None and (ts - prev_ts) <= gap_seconds:
             # continue current group
             current_files.append(p)
-            if current_start is None or (ts is not None and ts < current_start):
+            if current_start is None or ts < current_start:
                 current_start = ts
-            if current_end is None or (ts is not None and ts > current_end):
+            if current_end is None or ts > current_end:
                 current_end = ts
         else:
             # close previous group
-            if len(current_files) >= min_group_size:
-                gid = _make_group_id(current_start, current_files[0])
+            if len(current_files) >= min_size:
+                gid = _unique_group_id(current_start, current_files[0])
                 groups.append(
                     AcquisitionGroup(
                         group_id=gid,
@@ -159,11 +175,11 @@ def cluster_by_acquisition_time(
             current_files = [p]
             current_start = ts
             current_end = ts
-        prev_ts = ts if ts is not None else prev_ts
+        prev_ts = ts
 
     # don't forget the last group
-    if len(current_files) >= min_group_size:
-        gid = _make_group_id(current_start, current_files[0])
+    if len(current_files) >= min_size:
+        gid = _unique_group_id(current_start, current_files[0])
         groups.append(
             AcquisitionGroup(
                 group_id=gid,
