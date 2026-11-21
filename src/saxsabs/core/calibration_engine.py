@@ -1050,7 +1050,7 @@ class CalibrationSession:
         fluorescence_method: str | None = None,
         fluorescence_f0: float | None = None,
         fluorescence_f0_uncertainty: float | None = None,
-        fluorescence_beta: float = 1.0,
+        fluorescence_beta: float | None = None,
         fluorescence_beta_uncertainty: float | None = None,
         fluorescence_high_q_window: tuple[float, float] | None = None,
         fluorescence_path: str | Path | None = None,
@@ -1104,8 +1104,8 @@ class CalibrationSession:
         )
         fluo_f0 = fluorescence_f0 if fluorescence_f0 is not None else self._profile.fluorescence_f0
         fluo_beta = (
-            fluorescence_beta
-            if fluorescence_method is not None
+            float(fluorescence_beta)
+            if fluorescence_beta is not None
             else self._profile.fluorescence_beta
         )
         fluo_window = (
@@ -1197,11 +1197,13 @@ class CalibrationSession:
                         provenance["thickness_source"] = inherited_prov["thickness_source"]
 
                 if buffer_data is not None:
+                    prev_stat = err_stat
+                    prev_comb = err_comb
                     buf_q, buf_i, buf_err, buf_prof, buf_sha = buffer_data
                     buf_res = subtract_buffer(
                         q_arr,
                         i_abs,
-                        err_stat,
+                        prev_stat,
                         buf_q,
                         buf_i,
                         buf_err,
@@ -1211,12 +1213,17 @@ class CalibrationSession:
                         buffer_profile=buf_prof,
                     )
                     i_abs = buf_res.i_subtracted
-                    err_stat = (
+                    next_stat = (
                         buf_res.err_statistical
                         if buf_res.err_statistical is not None
                         else buf_res.err_subtracted
                     )
-                    err_comb = buf_res.err_subtracted
+                    err_stat, err_comb = combine_sequential_standard_uncertainties(
+                        prev_stat,
+                        prev_comb,
+                        next_stat,
+                        buf_res.err_subtracted,
+                    )
                     applied_ledger.add("buffer")
                     provenance["buffer_source_name"] = Path(buffer_path).name if buffer_path else ""
                     provenance["buffer_source_sha256"] = buf_sha
@@ -1450,6 +1457,7 @@ class CalibrationSession:
         sample_thickness_cm: float | None = None,
         mu_cm_inv: float | None = None,
         prefer_same_session: bool = True,
+        blank_transmission_tolerance: float = DEFAULT_BLANK_TRANSMISSION_TOLERANCE,
         open_image_fn: Callable[[str | Path], Any] | None = None,
     ) -> tuple[PreflightGateSummary, list[dict[str, Any]]]:
         """Run fast preflight readiness and pairing validation for a 2D batch."""
@@ -1471,6 +1479,37 @@ class CalibrationSession:
             else self._profile.sample_thickness_cm
         )
         eff_mu = mu_cm_inv if mu_cm_inv is not None else self._profile.mu_cm_inv
+
+        ref_header_cache: dict[Path, tuple[dict[str, Any], str | None]] = {}
+
+        def _get_ref_header(ref_path: Path) -> tuple[dict[str, Any], str | None]:
+            resolved = ref_path.expanduser().resolve()
+            if resolved not in ref_header_cache:
+                if open_image_fn is not None:
+                    loaded = self._cache.get_detector_image(
+                        resolved, dtype=np.float64, open_image_fn=open_image_fn
+                    )
+                    r_exp, r_mon, r_trans = _extract_header_exp_mon_trans(loaded.header)
+                    ref_header_cache[resolved] = (
+                        {
+                            "exposure_s": r_exp,
+                            "monitor": r_mon,
+                            "transmission": r_trans,
+                        },
+                        None,
+                    )
+                else:
+                    ref_header_cache[resolved] = _extract_detector_header_meta(resolved)
+            return ref_header_cache[resolved]
+
+        def _is_positive_finite(value: Any) -> bool:
+            if value is None or isinstance(value, (bool, np.bool_)):
+                return False
+            try:
+                num = float(value)
+            except (TypeError, ValueError):
+                return False
+            return math.isfinite(num) and num > 0.0
 
         reports: list[dict[str, Any]] = []
         failed = 0
@@ -1498,10 +1537,37 @@ class CalibrationSession:
                 )
                 if warn:
                     item_warnings.append(warn)
-                if meta["monitor"] is None or meta["transmission"] is None:
-                    raise ValueError("sample header missing monitor or transmission")
-                if self._profile.monitor_mode == "rate" and meta["exposure_s"] is None:
-                    raise ValueError("sample header missing exposure_s for rate monitor mode")
+                if (
+                    not _is_positive_finite(meta["exposure_s"])
+                    or not _is_positive_finite(meta["monitor"])
+                    or not _is_positive_finite(meta["transmission"])
+                ):
+                    raise ValueError(
+                        "sample header missing Exposure_time, monitor, or transmission"
+                    )
+                if float(meta["transmission"]) > 1.0:
+                    raise ValueError(
+                        f"sample transmission out of range (0, 1]: {meta['transmission']}"
+                    )
+
+                bg_meta, bg_warn = _get_ref_header(pair.background_path)
+                if bg_warn:
+                    item_warnings.append(bg_warn)
+                if not _is_positive_finite(bg_meta["exposure_s"]) or not _is_positive_finite(
+                    bg_meta["monitor"]
+                ):
+                    raise ValueError("background header missing Exposure_time or monitor")
+                if bg_meta["transmission"] is not None:
+                    validate_blank_transmission(
+                        bg_meta["transmission"], tolerance=blank_transmission_tolerance
+                    )
+
+                dark_meta, dark_warn = _get_ref_header(pair.dark_path)
+                if dark_warn:
+                    item_warnings.append(dark_warn)
+                if not _is_positive_finite(dark_meta["exposure_s"]):
+                    raise ValueError("dark header missing Exposure_time")
+
                 if eff_thk is None and eff_mu is not None:
                     _beer_lambert_thickness_cm(meta["transmission"], eff_mu)
 
@@ -1561,7 +1627,7 @@ class CalibrationSession:
         cal2d_apply_flat: bool = False,
         fluorescence_method: str | None = None,
         fluorescence_f0: float | None = None,
-        fluorescence_beta: float = 1.0,
+        fluorescence_beta: float | None = None,
         fluorescence_high_q_window: tuple[float, float] | None = None,
         blank_transmission_tolerance: float = DEFAULT_BLANK_TRANSMISSION_TOLERANCE,
         policy: RunPolicy | None = None,
@@ -1639,8 +1705,8 @@ class CalibrationSession:
         )
         fluo_f0 = fluorescence_f0 if fluorescence_f0 is not None else self._profile.fluorescence_f0
         fluo_beta = (
-            fluorescence_beta
-            if fluorescence_method is not None
+            float(fluorescence_beta)
+            if fluorescence_beta is not None
             else self._profile.fluorescence_beta
         )
         fluo_window = (

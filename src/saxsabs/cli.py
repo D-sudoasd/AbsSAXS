@@ -886,7 +886,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_b1d.add_argument("--fluorescence-f0", type=float, default=None)
     p_b1d.add_argument("--fluorescence-f0-uncertainty", type=float, default=None)
-    p_b1d.add_argument("--fluorescence-beta", type=float, default=1.0)
+    p_b1d.add_argument("--fluorescence-beta", type=float, default=None)
     p_b1d.add_argument("--fluorescence-beta-uncertainty", type=float, default=None)
     p_b1d.add_argument("--fluorescence-qmin", type=float, default=None)
     p_b1d.add_argument("--fluorescence-qmax", type=float, default=None)
@@ -944,7 +944,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
     )
     p_b2d.add_argument("--fluorescence-f0", type=float, default=None)
-    p_b2d.add_argument("--fluorescence-beta", type=float, default=1.0)
+    p_b2d.add_argument("--fluorescence-beta", type=float, default=None)
     p_b2d.add_argument("--fluorescence-qmin", type=float, default=None)
     p_b2d.add_argument("--fluorescence-qmax", type=float, default=None)
     p_b2d.add_argument("--workers", type=int, default=1, help="Worker threads (default: 1)")

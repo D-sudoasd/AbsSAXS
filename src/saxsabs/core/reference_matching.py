@@ -130,17 +130,22 @@ def build_reference_library(
             header: dict[str, Any] = {}
             path_obj = Path(p)
             if header_only and open_image_fn is None and path_obj.suffix.lower() in {".tif", ".tiff"}:
-                import tifffile
-
-                with tifffile.TiffFile(str(path_obj)) as tif:
-                    page = tif.pages[0]
-                    shape = tuple(int(dim) for dim in page.shape)
-                    desc_tag = page.tags.get("ImageDescription")
-                    if desc_tag is not None:
-                        header["ImageDescription"] = str(desc_tag.value)
-                    dt_tag = page.tags.get("DateTime")
-                    if dt_tag is not None:
-                        header["DateTime"] = str(dt_tag.value)
+                try:
+                    import tifffile
+                except ImportError:
+                    loaded = load_detector_image(p, dtype=None, open_image_fn=open_image_fn)
+                    shape = tuple(np.asarray(loaded.data).shape)
+                    header = loaded.header
+                else:
+                    with tifffile.TiffFile(str(path_obj)) as tif:
+                        page = tif.pages[0]
+                        shape = tuple(int(dim) for dim in page.shape)
+                        desc_tag = page.tags.get("ImageDescription")
+                        if desc_tag is not None:
+                            header["ImageDescription"] = str(desc_tag.value)
+                        dt_tag = page.tags.get("DateTime")
+                        if dt_tag is not None:
+                            header["DateTime"] = str(dt_tag.value)
             else:
                 loaded = load_detector_image(p, dtype=None, open_image_fn=open_image_fn)
                 shape = tuple(np.asarray(loaded.data).shape)

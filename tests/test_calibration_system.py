@@ -920,3 +920,218 @@ def test_top_level_exports_and_optional_dependencies_stay_lazy():
     )
     proc = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True)
     assert proc.returncode == 0, proc.stderr
+
+
+def test_1d_batch_buffer_keeps_combined_uncertainty_nan_and_fluorescence_beta_override(
+    tmp_path: Path,
+):
+    q = np.array([0.05, 0.10, 0.15])
+    sample_path = tmp_path / "sample_rel.csv"
+    sample_path.write_text(
+        "# intensity_state: relative\n"
+        "Q_A^-1,I_rel,Error\n"
+        "0.05,10.0,0.5\n"
+        "0.10,8.0,0.4\n"
+        "0.15,6.0,0.3\n",
+        encoding="utf-8",
+    )
+    buffer_path = tmp_path / "buffer_abs.csv"
+    buffer_path.write_text(
+        "# intensity_state: absolute_cm^-1\n"
+        "# intensity_unit: 1/cm\n"
+        "# corrections_applied: k, thickness\n"
+        "Q_A^-1,I_abs_cm^-1,Error\n"
+        "0.05,5.0,0.2\n"
+        "0.10,4.0,0.2\n"
+        "0.15,3.0,0.2\n",
+        encoding="utf-8",
+    )
+
+    # 1) Buffer-only subtraction (no fluorescence step) with finite alpha_uncertainty=0.0
+    #    must preserve NaN combined uncertainty because external 1D lacks K/thickness/T/I0
+    #    uncertainty budgets, while accurately propagating statistical uncertainty.
+    buf_only_session = CalibrationSession(
+        CalibrationProfile(
+            name="buf_only_profile",
+            k_factor=2.0,
+            sample_thickness_cm=0.1,
+        )
+    )
+    out_buf = tmp_path / "out_buf"
+    summary_buf = buf_only_session.calibrate_1d_batch(
+        [sample_path],
+        out_buf,
+        buffer_path=buffer_path,
+        buffer_alpha=1.0,
+        buffer_alpha_uncertainty=0.0,
+        output_formats=("csv",),
+    )
+    assert summary_buf.succeeded == 1
+    csv_path = Path(summary_buf.items[0].output_paths["csv"])
+    text = csv_path.read_text(encoding="utf-8")
+    assert "# uncertainty_model: statistical_propagated_combined_unknown_nan" in text
+    data_rows = [
+        line.split(",")
+        for line in text.splitlines()
+        if line.strip() and not line.startswith("#") and not line.startswith("Q_")
+    ]
+    assert len(data_rows) == q.size
+    comb_vals = np.array([float(row[2]) for row in data_rows], dtype=np.float64)
+    stat_vals = np.array([float(row[3]) for row in data_rows], dtype=np.float64)
+    assert np.all(np.isnan(comb_vals))
+    expected_stat = np.hypot(np.array([0.5, 0.4, 0.3]) * 20.0, np.array([0.2, 0.2, 0.2]))
+    np.testing.assert_allclose(stat_vals, expected_stat, rtol=1e-7)
+
+    # 2) Explicit fluorescence_beta overrides profile.fluorescence_beta even when
+    #    fluorescence_method is inherited from the profile (None).
+    profile = CalibrationProfile(
+        name="fluo_profile",
+        k_factor=2.0,
+        sample_thickness_cm=0.1,
+        fluorescence_method="constant",
+        fluorescence_f0=1.5,
+        fluorescence_beta=1.2,
+    )
+    session = CalibrationSession(profile)
+    out_inherited = tmp_path / "out_fluo_inherited"
+    sum_inh = session.calibrate_1d_batch(
+        [sample_path],
+        out_inherited,
+        output_formats=("csv",),
+    )
+    prof_inh = read_external_1d_profile(sum_inh.items[0].output_paths["csv"])
+    # 20 * [10, 8, 6] - 1.2 * 1.5 = [198.2, 158.2, 118.2]
+    np.testing.assert_allclose(prof_inh["i_abs"], np.array([198.2, 158.2, 118.2]))
+
+    out_override = tmp_path / "out_fluo_override"
+    sum_ovr = session.calibrate_1d_batch(
+        [sample_path],
+        out_override,
+        fluorescence_beta=2.0,
+        output_formats=("csv",),
+    )
+    prof_ovr = read_external_1d_profile(sum_ovr.items[0].output_paths["csv"])
+    # 20 * [10, 8, 6] - 2.0 * 1.5 = [197.0, 157.0, 117.0]
+    np.testing.assert_allclose(prof_ovr["i_abs"], np.array([197.0, 157.0, 117.0]))
+
+    # 3) Verify fluorescence_beta override in calibrate_2d_batch when inheriting method.
+    poni = tmp_path / "setup_2d.poni"
+    poni.write_text("Distance: 1.0\n", encoding="utf-8")
+    dark_p = tmp_path / "dark_f.tif"
+    bg_p = tmp_path / "bg_f.tif"
+    s_p = tmp_path / "sample_f.tif"
+    for p in (dark_p, bg_p, s_p):
+        p.write_bytes(b"stub")
+    frames = {
+        str(dark_p.resolve()): (np.full((4, 3), 2.0), {"Exposure_time": "1.0 s"}),
+        str(bg_p.resolve()): (
+            np.full((4, 3), 22.0),
+            {"Exposure_time": "1.0 s", "MON": "10.0", "ABS": "1.0"},
+        ),
+        str(s_p.resolve()): (
+            np.full((4, 3), 72.0),
+            {"Exposure_time": "1.0 s", "MON": "10.0", "ABS": "0.5"},
+        ),
+    }
+
+    def open_2d(path):
+        arr, hdr = frames[str(Path(path).resolve())]
+        return SimpleNamespace(data=arr, header=hdr)
+
+    session_2d = CalibrationSession(
+        CalibrationProfile(
+            name="fluo_2d_profile",
+            k_factor=2.0,
+            monitor_mode="rate",
+            sample_thickness_cm=0.1,
+            poni_path=str(poni),
+            background_path=str(bg_p),
+            dark_path=str(dark_p),
+            fluorescence_method="constant",
+            fluorescence_f0=5.0,
+            fluorescence_beta=1.0,
+        )
+    )
+    out_2d_ovr = tmp_path / "out_2d_fluo_ovr"
+    sum_2d_ovr = session_2d.calibrate_2d_batch(
+        [s_p],
+        out_2d_ovr,
+        fluorescence_beta=3.0,
+        output_formats=("csv",),
+        open_image_fn=open_2d,
+        integrator=_FakeRadialIntegrator(q),
+    )
+    assert sum_2d_ovr.succeeded == 1
+    prof_2d = read_external_1d_profile(sum_2d_ovr.items[0].output_paths["csv"])
+    # net = 12.0 -> I_abs before fluo = 240.0 -> minus 3.0 * 5.0 = 225.0
+    np.testing.assert_allclose(prof_2d["i_abs"], np.array([225.0, 225.0, 225.0]))
+
+
+def test_preflight_2d_enforces_integrated_exposure_and_reference_headers_with_dedup(
+    tmp_path: Path,
+):
+    poni = tmp_path / "setup.poni"
+    poni.write_text("Distance: 1.0\n", encoding="utf-8")
+    dark_ok = tmp_path / "dark_ok.tif"
+    dark_bad = tmp_path / "dark_bad.tif"
+    bg_ok = tmp_path / "bg_ok.tif"
+    bg_bad_t = tmp_path / "bg_bad_t.tif"
+    s1 = tmp_path / "sample_1.tif"
+    s2 = tmp_path / "sample_2.tif"
+    s_no_exp = tmp_path / "sample_no_exp.tif"
+    for p in (dark_ok, dark_bad, bg_ok, bg_bad_t, s1, s2, s_no_exp):
+        p.write_bytes(b"stub")
+
+    headers = {
+        str(dark_ok.resolve()): {"Exposure_time": "2.0 s"},
+        str(dark_bad.resolve()): {"Comment": "no exposure"},
+        str(bg_ok.resolve()): {"Exposure_time": "2.0 s", "MON": "100", "ABS": "1.0"},
+        str(bg_bad_t.resolve()): {"Exposure_time": "2.0 s", "MON": "100", "ABS": "0.5"},
+        str(s1.resolve()): {"Exposure_time": "2.0 s", "MON": "100", "ABS": "0.5"},
+        str(s2.resolve()): {"Exposure_time": "2.0 s", "MON": "100", "ABS": "0.5"},
+        str(s_no_exp.resolve()): {"MON": "100", "ABS": "0.5"},
+    }
+    open_counts: dict[str, int] = {}
+
+    def fake_opener(path):
+        key = str(Path(path).resolve())
+        open_counts[key] = open_counts.get(key, 0) + 1
+        return SimpleNamespace(data=np.zeros((4, 4), dtype=np.float64), header=headers[key])
+
+    session = CalibrationSession(
+        CalibrationProfile(
+            name="integrated_preflight_profile",
+            k_factor=2.0,
+            monitor_mode="integrated",
+            sample_thickness_cm=0.1,
+            poni_path=str(poni),
+            background_path=str(bg_ok),
+            dark_path=str(dark_ok),
+        )
+    )
+
+    # 1) Valid 2-sample preflight passes AND reads shared BG/dark headers once (deduped).
+    gate_ok, rep_ok = session.preflight_2d([s1, s2], open_image_fn=fake_opener)
+    assert gate_ok.level == "READY"
+    assert all(item["status"] == "ok" for item in rep_ok)
+    assert open_counts[str(bg_ok.resolve())] == 1
+    assert open_counts[str(dark_ok.resolve())] == 1
+
+    # 2) Even in monitor_mode='integrated', sample missing exposure_s MUST fail preflight.
+    gate_no_exp, rep_no_exp = session.preflight_2d([s_no_exp], open_image_fn=fake_opener)
+    assert gate_no_exp.level == "BLOCKED"
+    assert "Exposure_time" in str(rep_no_exp[0]["error"])
+
+    # 3) Background with out-of-tolerance blank transmission MUST fail preflight.
+    gate_bg, rep_bg = session.preflight_2d(
+        [s1], backgrounds=[bg_bad_t], darks=[dark_ok], open_image_fn=fake_opener
+    )
+    assert gate_bg.level == "BLOCKED"
+    assert rep_bg[0]["status"] == "failed"
+
+    # 4) Dark missing exposure_s MUST fail preflight.
+    gate_dark, rep_dark = session.preflight_2d(
+        [s1], backgrounds=[bg_ok], darks=[dark_bad], open_image_fn=fake_opener
+    )
+    assert gate_dark.level == "BLOCKED"
+    assert "dark header" in str(rep_dark[0]["error"])

@@ -295,3 +295,40 @@ def test_bl19b2_parallelism_boundary_and_precomputed_uncertainty_match():
     np.testing.assert_array_equal(b_fast.statistical, b_ref.statistical)
     np.testing.assert_array_equal(b_fast.transmission, b_ref.transmission)
     np.testing.assert_array_equal(b_fast.monitor, b_ref.monitor)
+
+
+def test_build_reference_library_header_only_falls_back_when_tifffile_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    import sys
+
+    from saxsabs.core import reference_matching
+    from saxsabs.io.detector_images import DetectorImageLoad
+
+    tif_path = tmp_path / "BG_fallback.tif"
+    tif_path.write_bytes(b"placeholder")
+
+    # Simulate an environment with fabio/load_detector_image but without tifffile.
+    monkeypatch.setitem(sys.modules, "tifffile", None)
+    called = {"n": 0}
+
+    def fake_load(path, *, dtype=None, open_image_fn=None):
+        called["n"] += 1
+        return DetectorImageLoad(
+            data=np.zeros((8, 12), dtype=np.float32),
+            header={"Exposure_time": "2.0 s", "MON": "100", "ABS": "1.0"},
+        )
+
+    monkeypatch.setattr(reference_matching, "load_detector_image", fake_load)
+
+    refs, rejected = reference_matching.build_reference_library(
+        [tif_path],
+        parse_header_fn=lambda _p, header_dict=None: (2.0, 100.0, 1.0),
+        header_only=True,
+        return_rejections=True,
+    )
+    assert called["n"] == 1
+    assert rejected == []
+    assert len(refs) == 1
+    assert refs[0]["shape"] == (8, 12)
+    assert refs[0]["exp"] == pytest.approx(2.0)
