@@ -1484,3 +1484,281 @@ def test_discover_dataset_prunes_ignored_dirs_before_max_files_and_nist_blank_ma
     )[0]
     assert pairing.background_path == Path("blank.tif")
     assert pairing.background_score is not None and pairing.background_score < 0.2
+
+
+def test_resume_skip_fast_path_avoids_reads_and_integration_for_1d_and_2d(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    # --- 1) 1D resume-skip avoids read_external_1d_profile; partial multi-format still writes ---
+    in1 = tmp_path / "curve_a.csv"
+    in2 = tmp_path / "curve_b.csv"
+    for p, val in ((in1, 10.0), (in2, 20.0)):
+        p.write_text(
+            "# intensity_state: relative\n"
+            "Q_A^-1,I_rel,Error\n"
+            f"0.01,{val},0.1\n"
+            f"0.02,{val / 2},0.1\n"
+            f"0.05,{val / 4},0.1\n",
+            encoding="utf-8",
+        )
+    out_1d = tmp_path / "out_1d"
+    sess_1d = CalibrationSession(
+        CalibrationProfile(name="resume_1d", k_factor=2.0, sample_thickness_cm=0.1)
+    )
+    first_1d = sess_1d.calibrate_1d_batch([in1, in2], out_1d, output_formats=("csv",))
+    assert first_1d.succeeded == 2
+    csv1_path = Path(first_1d.items[0].output_paths["csv"])
+    csv1_bytes_before = csv1_path.read_bytes()
+
+    import saxsabs.core.calibration_engine as engine_mod
+
+    orig_read_1d = engine_mod.read_external_1d_profile
+    read_1d_calls: list[Path] = []
+
+    def counting_read_1d(path, *args, **kwargs):
+        read_1d_calls.append(Path(path))
+        return orig_read_1d(path, *args, **kwargs)
+
+    monkeypatch.setattr(engine_mod, "read_external_1d_profile", counting_read_1d)
+
+    # Full resume-skip: ZERO reads!
+    skipped_1d = sess_1d.calibrate_1d_batch(
+        [in1, in2],
+        out_1d,
+        output_formats=("csv",),
+        policy=RunPolicy(resume_enabled=True, overwrite_existing=False),
+    )
+    assert skipped_1d.skipped == 2
+    assert skipped_1d.succeeded == 0
+    assert read_1d_calls == []
+    assert Path(skipped_1d.items[0].output_paths["csv"]) == csv1_path
+
+    # Partial multi-format resume: csv already exists (kept untouched), tsv is generated!
+    partial_1d = sess_1d.calibrate_1d_batch(
+        [in1, in2],
+        out_1d,
+        output_formats=("csv", "tsv"),
+        policy=RunPolicy(resume_enabled=True, overwrite_existing=False),
+    )
+    assert partial_1d.succeeded == 2
+    assert partial_1d.skipped == 0
+    assert len(read_1d_calls) == 2
+    assert csv1_path.read_bytes() == csv1_bytes_before
+    assert Path(partial_1d.items[0].output_paths["tsv"]).is_file()
+
+    # --- 2) 2D resume-skip avoids image reads, mask/flat/integrator loads, and pyFAI integration ---
+    q_grid = np.array([0.01, 0.02, 0.05])
+    poni = tmp_path / "det.poni"
+    poni.write_text("Distance: 1.0\n", encoding="utf-8")
+    dark_p = tmp_path / "dark.tif"
+    bg_p = tmp_path / "bg.tif"
+    s1 = tmp_path / "s1.tif"
+    s2 = tmp_path / "s2.tif"
+    s3 = tmp_path / "s3.tif"
+    for p in (dark_p, bg_p, s1, s2, s3):
+        p.write_bytes(b"stub")
+
+    open_calls: list[str] = []
+
+    def counting_opener(path):
+        name = Path(path).name
+        open_calls.append(name)
+        if name == "dark.tif":
+            return SimpleNamespace(data=np.full((2, 3), 1.0), header={"Exposure_time": "1.0 s"})
+        if name == "bg.tif":
+            return SimpleNamespace(
+                data=np.full((2, 3), 11.0),
+                header={"Exposure_time": "1.0 s", "MON": "10", "ABS": "1.0"},
+            )
+        return SimpleNamespace(
+            data=np.full((2, 3), 51.0),
+            header={"Exposure_time": "1.0 s", "MON": "10", "ABS": "0.5"},
+        )
+
+    class _CountingIntegrator(_FakeRadialIntegrator):
+        def __init__(self, q_arr: np.ndarray) -> None:
+            super().__init__(q_arr)
+            self.calls = 0
+
+        def integrate1d(self, image: np.ndarray, npt: int, **kwargs):
+            self.calls += 1
+            return super().integrate1d(image, npt, **kwargs)
+
+    integrator = _CountingIntegrator(q_grid)
+    sess_2d = CalibrationSession(
+        CalibrationProfile(
+            name="resume_2d",
+            k_factor=2.0,
+            sample_thickness_cm=0.1,
+            poni_path=str(poni),
+            background_path=str(bg_p),
+            dark_path=str(dark_p),
+        )
+    )
+    out_2d = tmp_path / "out_2d"
+    run1 = sess_2d.calibrate_2d_batch(
+        [s1, s2],
+        out_2d,
+        output_formats=("csv",),
+        open_image_fn=counting_opener,
+        integrator=integrator,
+    )
+    assert run1.succeeded == 2
+    assert integrator.calls == 2
+
+    # Full resume-skip on [s1, s2]: ZERO opens and ZERO integrations!
+    open_calls.clear()
+    integrator.calls = 0
+    run_skip = sess_2d.calibrate_2d_batch(
+        [s1, s2],
+        out_2d,
+        output_formats=("csv",),
+        policy=RunPolicy(resume_enabled=True, overwrite_existing=False),
+        open_image_fn=counting_opener,
+        integrator=integrator,
+    )
+    assert run_skip.skipped == 2
+    assert run_skip.succeeded == 0
+    assert open_calls == []
+    assert integrator.calls == 0
+    assert [it.source_path for it in run_skip.items] == [s1, s2]
+
+    # Mixed batch [s1, s3, s2]: only s3 is opened & integrated; original order preserved!
+    open_calls.clear()
+    integrator.calls = 0
+    run_mixed = sess_2d.calibrate_2d_batch(
+        [s1, s3, s2],
+        out_2d,
+        output_formats=("csv",),
+        policy=RunPolicy(resume_enabled=True, overwrite_existing=False),
+        open_image_fn=counting_opener,
+        integrator=integrator,
+    )
+    assert run_mixed.skipped == 2
+    assert run_mixed.succeeded == 1
+    assert [it.source_path for it in run_mixed.items] == [s1, s3, s2]
+    assert [it.status for it in run_mixed.items] == [
+        "skipped_existing",
+        "success",
+        "skipped_existing",
+    ]
+    assert "s1.tif" not in open_calls
+    assert "s2.tif" not in open_calls
+    assert open_calls.count("s3.tif") == 1
+    assert integrator.calls == 1
+
+    # Partial multi-format 2D->1D resume: csv exists, tsv missing -> writes tsv only
+    s1_csv = Path(run1.items[0].output_paths["csv"])
+    s1_csv_before = s1_csv.read_bytes()
+    open_calls.clear()
+    integrator.calls = 0
+    run_partial_fmt = sess_2d.calibrate_2d_batch(
+        [s1],
+        out_2d,
+        output_formats=("csv", "tsv"),
+        policy=RunPolicy(resume_enabled=True, overwrite_existing=False),
+        open_image_fn=counting_opener,
+        integrator=integrator,
+    )
+    assert run_partial_fmt.succeeded == 1
+    assert s1_csv.read_bytes() == s1_csv_before
+    assert Path(run_partial_fmt.items[0].output_paths["tsv"]).is_file()
+    assert integrator.calls == 1
+
+    # Partial 1D+2D resume (export_1d=True, export_2d=True): when 1D already exists
+    # and 2D package does not, skips expensive 1D integration while exporting 2D!
+    pytest.importorskip("fabio")
+    out_dual = tmp_path / "out_dual"
+    (out_dual / "profiles_1d").mkdir(parents=True)
+    # Seed 1D output first via export_1d=True, export_2d=True on s1, then delete only 2D package
+    dual_seed = sess_2d.calibrate_2d_batch(
+        [s1],
+        out_dual,
+        export_1d=True,
+        export_2d=True,
+        output_formats=("csv",),
+        open_image_fn=counting_opener,
+        integrator=integrator,
+    )
+    assert dual_seed.succeeded == 1
+    import shutil
+
+    shutil.rmtree(out_dual / "calibrated_2d")
+    integrator.calls = 0
+    open_calls.clear()
+    dual_resume = sess_2d.calibrate_2d_batch(
+        [s1],
+        out_dual,
+        export_1d=True,
+        export_2d=True,
+        output_formats=("csv",),
+        policy=RunPolicy(resume_enabled=True, overwrite_existing=False),
+        open_image_fn=counting_opener,
+        integrator=integrator,
+    )
+    assert dual_resume.succeeded == 1
+    assert integrator.calls == 0  # 1D integration was skipped!
+    assert Path(dual_resume.items[0].output_paths["cal2d_edf"]).is_file()
+    assert Path(dual_resume.items[0].output_paths["csv"]).is_file()
+
+    # Re-running full 1D+2D now skips EVERYTHING with ZERO opens and ZERO integrations!
+    integrator.calls = 0
+    open_calls.clear()
+    dual_full_skip = sess_2d.calibrate_2d_batch(
+        [s1],
+        out_dual,
+        export_1d=True,
+        export_2d=True,
+        output_formats=("csv",),
+        policy=RunPolicy(resume_enabled=True, overwrite_existing=False),
+        open_image_fn=counting_opener,
+        integrator=integrator,
+    )
+    assert dual_full_skip.skipped == 1
+    assert dual_full_skip.succeeded == 0
+    assert open_calls == []
+    assert integrator.calls == 0
+
+
+def test_atomic_writer_fsyncs_cleans_temp_on_error_and_enforces_no_clobber(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from saxsabs.core._atomic import atomic_write_bytes, atomic_write_json, atomic_write_text
+
+    fsync_calls = {"count": 0}
+    real_fsync = os.fsync
+
+    def tracking_fsync(fd: int) -> None:
+        fsync_calls["count"] += 1
+        real_fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", tracking_fsync)
+
+    bin_target = tmp_path / "nested" / "data.bin"
+    atomic_write_bytes(bin_target, b"abc", overwrite=True)
+    assert bin_target.read_bytes() == b"abc"
+    assert fsync_calls["count"] == 1
+
+    txt_target = tmp_path / "nested" / "note.txt"
+    atomic_write_text(txt_target, "line1\nline2\n", overwrite=False)
+    assert txt_target.read_bytes() == b"line1\nline2\n"
+    with pytest.raises(FileExistsError, match="refusing to overwrite"):
+        atomic_write_text(txt_target, "clobber", overwrite=False)
+    assert txt_target.read_bytes() == b"line1\nline2\n"
+
+    json_target = tmp_path / "nested" / "payload.json"
+    atomic_write_json(json_target, {"ok": True}, overwrite=True)
+    assert json.loads(json_target.read_text(encoding="utf-8")) == {"ok": True}
+    assert fsync_calls["count"] == 3
+
+    # Failure during os.replace cleans up temp files and leaves original target intact.
+    def boom(_src, _dst):
+        raise OSError("disk failure")
+
+    monkeypatch.setattr(os, "replace", boom)
+    with pytest.raises(OSError, match="disk failure"):
+        atomic_write_bytes(bin_target, b"corrupt", overwrite=True)
+    assert bin_target.read_bytes() == b"abc"
+    assert not list((tmp_path / "nested").glob(".*.tmp"))

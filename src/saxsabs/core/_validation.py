@@ -138,8 +138,6 @@ def parse_composition_weights(text: str) -> dict[str, float]:
         if elem in composition:
             raise ValueError(f"Duplicate element in composition string: {elem}")
         value = coerce_finite_float(f"weight amount for {elem}", raw_val)
-        if value < 0.0:
-            raise ValueError(f"Negative value for element {elem}: {raw_val}")
         composition[elem] = value
 
     return normalize_composition_fractions(composition)

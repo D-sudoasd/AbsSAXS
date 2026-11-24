@@ -23,16 +23,15 @@ import hmac
 import inspect
 import json
 import math
-import os
 from pathlib import Path
 import threading
 import types
 from typing import Any
-import uuid
 import weakref
 
 import numpy as np
 
+from saxsabs.core._atomic import atomic_write_json, atomic_write_text
 from saxsabs.core._validation import coerce_strict_int
 from saxsabs.core.calibration import SRM3600_CERTIFIED_THICKNESS_CM
 from saxsabs.core.calibration_context import (
@@ -116,26 +115,12 @@ def _profile_payload_fingerprint(payload: Mapping[str, Any]) -> str:
 
 
 def _atomic_write_text(target: Path, text: str, *, overwrite: bool) -> None:
-    if target.exists() and not overwrite:
-        raise FileExistsError(f"refusing to overwrite existing calibration profile: {target}")
-    target.parent.mkdir(parents=True, exist_ok=True)
-    temporary = target.parent / f".{target.name}.{uuid.uuid4().hex}.tmp"
-    try:
-        with temporary.open("x", encoding="utf-8", newline="\n") as stream:
-            stream.write(text)
-            stream.flush()
-            os.fsync(stream.fileno())
-        if overwrite:
-            os.replace(temporary, target)
-        else:
-            try:
-                os.link(temporary, target)
-            except FileExistsError as exc:
-                raise FileExistsError(
-                    f"refusing to overwrite existing calibration profile: {target}"
-                ) from exc
-    finally:
-        temporary.unlink(missing_ok=True)
+    atomic_write_text(
+        target,
+        text,
+        overwrite=overwrite,
+        exist_error_message=f"refusing to overwrite existing calibration profile: {target}",
+    )
 
 
 @dataclass(frozen=True)
@@ -639,8 +624,13 @@ class CalibrationProfile:
                 self, created_at=_dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds")
             )
         )
-        text = json.dumps(profile_to_save.to_dict(), indent=2, ensure_ascii=False, allow_nan=False) + "\n"
-        _atomic_write_text(target, text, overwrite=overwrite)
+        atomic_write_json(
+            target,
+            profile_to_save.to_dict(),
+            overwrite=overwrite,
+            allow_nan=False,
+            exist_error_message=f"refusing to overwrite existing calibration profile: {target}",
+        )
         return target
 
     @classmethod
@@ -753,7 +743,13 @@ class CalibrationAssetCache:
             stale = [
                 key
                 for key in self._store
-                if key and key[0] in {"detector_image", "norm_bg"} and key[-1] == ("opener", token)
+                if key
+                and key[0] in {"detector_image", "norm_bg"}
+                and isinstance(key[-1], tuple)
+                and (
+                    key[-1] == ("opener", token)
+                    or (len(key[-1]) >= 2 and key[-1][0] == "method" and key[-1][1] == token)
+                )
             ]
             for key in stale:
                 self._store.pop(key, None)

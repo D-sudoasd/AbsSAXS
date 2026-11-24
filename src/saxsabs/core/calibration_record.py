@@ -11,8 +11,8 @@ import math
 import os
 from pathlib import Path
 from typing import Iterable, TypedDict
-import uuid
 
+from ._atomic import atomic_write_text
 from ._validation import is_bool_like
 from .calibration_context import (
     CalibrationContext,
@@ -484,23 +484,12 @@ def _relative_path_for_record(path: Path | None, *, record_dir: Path) -> str:
 
 def _atomic_write_new_text(target: Path, text: str) -> None:
     """Atomically publish a new record without replacing any existing history."""
-    if target.exists():
-        raise FileExistsError(f"refusing to overwrite existing calibration record: {target}")
-    target.parent.mkdir(parents=True, exist_ok=True)
-    temporary = target.parent / f".{target.name}.{uuid.uuid4().hex}.tmp"
-    try:
-        with temporary.open("x", encoding="utf-8", newline="\n") as stream:
-            stream.write(text)
-            stream.flush()
-            os.fsync(stream.fileno())
-        try:
-            os.link(temporary, target)
-        except FileExistsError as exc:
-            raise FileExistsError(
-                f"refusing to overwrite existing calibration record: {target}"
-            ) from exc
-    finally:
-        temporary.unlink(missing_ok=True)
+    atomic_write_text(
+        target,
+        text,
+        overwrite=False,
+        exist_error_message=f"refusing to overwrite existing calibration record: {target}",
+    )
 
 
 def write_calibration_record(
