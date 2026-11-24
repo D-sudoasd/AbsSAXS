@@ -91,6 +91,10 @@ class SourceChangedDuringReadError(RuntimeError):
     """Raised when a detector source is not stable across one logical read."""
 
 
+class _PreMutationValidationError(ValueError):
+    """Validation error raised before any package output has been modified."""
+
+
 @dataclass(frozen=True)
 class DetectorSourceSnapshot:
     """Pixels, header, and identity captured from the same stable source state."""
@@ -962,7 +966,7 @@ def _strip_yaml_inline_comment(value: str) -> str:
 def _read_flat_yaml(path: str | Path) -> dict[str, str]:
     yaml_path = Path(path)
     fields: dict[str, str] = {}
-    for raw_line in yaml_path.read_text(encoding="utf-8").splitlines():
+    for raw_line in yaml_path.read_text(encoding="utf-8-sig").splitlines():
         line = raw_line.strip()
         if not line or line.startswith("#") or ":" not in line:
             continue
@@ -1086,7 +1090,12 @@ def read_tiff_header(path: str | Path) -> BL19B2Header:
     with tifffile.TiffFile(str(path)) as tif:
         page = tif.pages[0]
         tag = page.tags.get("ImageDescription")
-        description = "" if tag is None else str(tag.value)
+        if tag is None:
+            description = ""
+        elif isinstance(tag.value, (bytes, bytearray)):
+            description = bytes(tag.value).decode("utf-8", errors="replace")
+        else:
+            description = str(tag.value)
     return parse_bl19b2_description(description)
 
 
@@ -1221,6 +1230,7 @@ def validate_config(config: BL19B2Abs2DConfig) -> None:
         if not math.isfinite(thickness) or thickness <= 0:
             raise ValueError("standard_thickness_cm must be finite and > 0")
     _resolve_standard_thickness_cm(config)
+    _resolve_standard_reference_data(config.standard_key)
     has_mu = config.mu_cm_inv is not None
     has_fixed_thickness = config.sample_thickness_cm is not None
     if has_mu == has_fixed_thickness:
@@ -1280,6 +1290,11 @@ def validate_config(config: BL19B2Abs2DConfig) -> None:
         raise ValueError("q_window must contain finite increasing values")
     if int(config.npt) <= 0:
         raise ValueError("npt must be > 0")
+    if str(config.dtype).strip().lower() not in {"float32", "float64"}:
+        raise ValueError("dtype must be 'float32' or 'float64'")
+    if config.max_frames is not None:
+        if isinstance(config.max_frames, (bool, np.bool_)) or int(config.max_frames) < 0:
+            raise ValueError("max_frames must be a non-negative integer")
     if not math.isfinite(float(config.dark_hot_pixel_threshold)) or config.dark_hot_pixel_threshold < 0:
         raise ValueError("dark_hot_pixel_threshold must be finite and >= 0")
 
@@ -1841,7 +1856,7 @@ def _resolve_reference_file(
         return path
     if required or explicit_path is not None:
         raise FileNotFoundError(f"Missing BL19B2 {label} reference file: {path}")
-    return path
+    return None
 
 
 def find_reference_paths(
@@ -2365,13 +2380,15 @@ def _copy_control_input(
     if target.exists():
         if not target.is_file() or _file_sha256(target) != sha256:
             if not overwrite:
-                raise ValueError(
+                raise _PreMutationValidationError(
                     f'existing provenance input differs from current source: {target}'
                 )
         else:
             return target
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_bytes(content)
+    staged = _staged_frame_path(target)
+    staged.write_bytes(content)
+    staged.replace(target)
     return target
 
 
@@ -2600,23 +2617,51 @@ def load_and_write_mask(
     out_root = config.resolved_output_root()
     npy_path = out_root / "masks" / "bl19b2_mask.npy"
     edf_path = out_root / "masks" / "bl19b2_mask.edf"
-    npy_path.parent.mkdir(parents=True, exist_ok=True)
-    np.save(npy_path, mask)
-    _write_edf_array(
-        edf_path,
-        mask,
-        header={
-            "SAXSAbsSchema": SCHEMA_VERSION,
-            "MaskConvention": "pyFAI: 0=valid, 1=masked",
-            "MaskSources": "user mask + pyFAI detector mask + abs(dark) > threshold",
-            "DarkHotPixelThreshold": f"{float(config.dark_hot_pixel_threshold):.10g}",
-        },
-    )
+    checksum = _mask_checksum(mask)
+    if not config.overwrite and (npy_path.exists() or edf_path.exists()):
+        if not npy_path.is_file() or not edf_path.is_file():
+            raise _PreMutationValidationError(
+                "incomplete existing BL19B2 mask files with overwrite=False; "
+                "use a new output root or explicitly enable overwrite"
+            )
+        try:
+            existing_npy = np.load(npy_path, allow_pickle=False)
+            existing_edf = load_detector_pixels(edf_path, dtype=None)
+        except Exception as exc:
+            raise _PreMutationValidationError(
+                f"existing BL19B2 mask is unreadable with overwrite=False: {exc}"
+            ) from exc
+        if _mask_checksum(existing_npy) != checksum or _mask_checksum(existing_edf) != checksum:
+            raise _PreMutationValidationError(
+                "existing BL19B2 mask differs from the current run configuration; "
+                "use a new output root or explicitly enable overwrite"
+            )
+    else:
+        npy_path.parent.mkdir(parents=True, exist_ok=True)
+        staged_npy = _staged_frame_path(npy_path)
+        staged_edf = _staged_frame_path(edf_path)
+        try:
+            np.save(staged_npy, mask)
+            _write_edf_array(
+                staged_edf,
+                mask,
+                header={
+                    "SAXSAbsSchema": SCHEMA_VERSION,
+                    "MaskConvention": "pyFAI: 0=valid, 1=masked",
+                    "MaskSources": "user mask + pyFAI detector mask + abs(dark) > threshold",
+                    "DarkHotPixelThreshold": f"{float(config.dark_hot_pixel_threshold):.10g}",
+                },
+            )
+            staged_npy.replace(npy_path)
+            staged_edf.replace(edf_path)
+        finally:
+            staged_npy.unlink(missing_ok=True)
+            staged_edf.unlink(missing_ok=True)
     return MaskInfo(
         mask=mask,
         npy_path=npy_path,
         edf_path=edf_path,
-        checksum_sha256=_mask_checksum(mask),
+        checksum_sha256=checksum,
         user_mask_path=user_mask_path,
         user_mask_pixels=counts["user_mask_pixels"],
         detector_mask_pixels=counts["detector_mask_pixels"],
@@ -2856,6 +2901,14 @@ def _ps_single_quote(value: str | Path) -> str:
     return "'" + str(value).replace("'", "''") + "'"
 
 
+def _format_cli_float(value: float) -> str:
+    """Format a finite float losslessly so rerun commands preserve signatures."""
+    numeric = float(value)
+    if math.isfinite(numeric) and numeric.is_integer() and abs(numeric) < 1e15:
+        return str(int(numeric))
+    return repr(numeric)
+
+
 def _optional_path_text(value: str | Path | None) -> str:
     return "" if value is None else str(Path(value))
 
@@ -2957,9 +3010,9 @@ def build_rerun_command(
         [
             f"  --output-root {_ps_single_quote(config.resolved_output_root())} `",
             f"  --monitor-mode {monitor_mode} `",
-            f"  --alpha {float(config.alpha):.10g} `",
-            f"  --qmin {float(qmin):.10g} `",
-            f"  --qmax {float(qmax):.10g} `",
+            f"  --alpha {_format_cli_float(config.alpha)} `",
+            f"  --qmin {_format_cli_float(qmin)} `",
+            f"  --qmax {_format_cli_float(qmax)} `",
             f"  --npt {int(config.npt)} `",
             f"  --dtype {config.dtype} `",
             f"  --standard-key {_ps_single_quote(config.standard_key)} `",
@@ -2971,21 +3024,21 @@ def build_rerun_command(
             (
                 "  --no-polarization-correction `"
                 if config.polarization_factor is None
-                else f"  --polarization-factor {float(config.polarization_factor):.10g} `"
+                else f"  --polarization-factor {_format_cli_float(config.polarization_factor)} `"
             ),
-            f"  --dark-hot-pixel-threshold {float(config.dark_hot_pixel_threshold):.10g}",
+            f"  --dark-hot-pixel-threshold {_format_cli_float(config.dark_hot_pixel_threshold)}",
         ]
     )
     lines[-1] += " `"
     if config.mu_cm_inv is not None:
-        lines.append(f"  --mu {float(config.mu_cm_inv):.10g}")
+        lines.append(f"  --mu {_format_cli_float(config.mu_cm_inv)}")
     else:
-        lines.append(f"  --sample-thickness-cm {float(config.sample_thickness_cm):.10g}")
+        lines.append(f"  --sample-thickness-cm {_format_cli_float(config.sample_thickness_cm)}")
     if config.transmission_abs_uncertainty is not None:
         lines[-1] += " `"
         lines.append(
             "  --transmission-abs-uncertainty "
-            f"{float(config.transmission_abs_uncertainty):.10g}"
+            f"{_format_cli_float(config.transmission_abs_uncertainty)}"
         )
     uncertainty_cli = (
         (
@@ -3019,10 +3072,10 @@ def build_rerun_command(
     for option, value in uncertainty_cli:
         if value is not None:
             lines[-1] += " `"
-            lines.append(f"  {option} {float(value):.10g}")
+            lines.append(f"  {option} {_format_cli_float(value)}")
     if config.standard_thickness_cm is not None:
         lines[-1] += " `"
-        lines.append(f"  --standard-thickness-cm {float(config.standard_thickness_cm):.10g}")
+        lines.append(f"  --standard-thickness-cm {_format_cli_float(config.standard_thickness_cm)}")
 
     execution_options = []
     if config.max_frames is not None:
@@ -3170,7 +3223,12 @@ def update_metadata_provenance(
             code_state=code_state,
         ),
     }
-    _write_json(metadata_path, metadata)
+    staged = _staged_frame_path(metadata_path)
+    try:
+        _write_json(staged, metadata)
+        staged.replace(metadata_path)
+    finally:
+        staged.unlink(missing_ok=True)
 
 
 def _copy_poni_to_safe_path(config: BL19B2Abs2DConfig) -> Path:
@@ -3182,28 +3240,38 @@ def _copy_poni_to_safe_path(config: BL19B2Abs2DConfig) -> Path:
         desired_text = _render_pydidas_poni(config.pydidas_cali_yaml)
         if target.exists() and not config.overwrite:
             if target.read_text(encoding="utf-8") != desired_text:
-                raise ValueError(
+                raise _PreMutationValidationError(
                     "existing safe PONI differs from the current pydidas calibration; "
                     "use a new output root or explicitly enable overwrite"
                 )
             return target
         target_dir.mkdir(parents=True, exist_ok=True)
-        target.write_text(desired_text, encoding="utf-8")
+        staged = _staged_frame_path(target)
+        try:
+            staged.write_text(desired_text, encoding="utf-8")
+            staged.replace(target)
+        finally:
+            staged.unlink(missing_ok=True)
         return target
 
     assert config.poni_path is not None
     source = Path(config.poni_path)
+    if not source.is_file():
+        raise FileNotFoundError(f"PONI file not found or not a regular file: {source}")
     if target.exists() and not config.overwrite:
         if _file_sha256(source) != _file_sha256(target):
-            raise ValueError(
+            raise _PreMutationValidationError(
                 "existing safe PONI differs from the current source PONI; "
                 "use a new output root or explicitly enable overwrite"
             )
         return target
-    if not source.is_file():
-        raise FileNotFoundError(f"PONI file not found or not a regular file: {source}")
     target_dir.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(source, target)
+    staged = _staged_frame_path(target)
+    try:
+        shutil.copy2(source, staged)
+        staged.replace(target)
+    finally:
+        staged.unlink(missing_ok=True)
     return target
 
 def _write_json(path: Path, payload: dict[str, Any]) -> None:
@@ -3814,7 +3882,6 @@ def write_edf_image(path: Path, image: np.ndarray, metadata: dict[str, Any]) -> 
     thickness = metadata.get("thickness", {})
     normalization = metadata.get("normalization", {})
     dark = metadata.get("dark", {})
-    mask = metadata.get("mask", {})
     corrections = metadata.get("corrections_applied_in_image", {})
     selection = metadata.get('sample_selection') or {}
     derivation = metadata.get('thickness', {}).get('derivation') or {}
@@ -4661,27 +4728,54 @@ def _frame_members(paths: OutputPaths, write_preview: bool) -> dict[str, Path]:
     return members
 
 
+def _cleanup_writing_stage(paths: OutputPaths) -> None:
+    """Remove uncommitted per-frame staging files and journal safely."""
+    for target in (paths.h5, paths.edf, paths.preview, paths.metadata):
+        _staged_frame_path(target).unlink(missing_ok=True)
+    journal_path = _frame_journal_path(paths)
+    _staged_frame_path(journal_path).unlink(missing_ok=True)
+    journal_path.unlink(missing_ok=True)
+
+
 def _recover_frame_publication(
-    paths: OutputPaths, *, source: Path, processing_signature: str
+    paths: OutputPaths,
+    *,
+    source: Path,
+    processing_signature: str,
+    overwrite: bool = False,
 ) -> None:
     """Recover only this workflow's journaled writes, under the package lock."""
     journal_path = _frame_journal_path(paths)
+    _staged_frame_path(journal_path).unlink(missing_ok=True)
     if not journal_path.exists():
         return
-    journal = json.loads(journal_path.read_text(encoding="utf-8"))
-    if journal.get("processing_signature") != processing_signature:
-        raise ValueError(f"interrupted frame processing signature mismatch: {source}")
-    members = _frame_members(paths, bool(journal["write_preview"]))
-    if journal["state"] == "writing":
-        # Publication has not begun. Retain all existing final outputs.
-        for target in members.values():
-            _staged_frame_path(target).unlink(missing_ok=True)
-        journal_path.unlink()
+    try:
+        journal = json.loads(journal_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError(f"unreadable interrupted frame journal: {journal_path}") from exc
+    if not isinstance(journal, dict):
+        raise ValueError(f"invalid interrupted frame journal: {journal_path}")
+    if journal.get("state") == "writing":
+        # Publication never began. Discard uncommitted staging regardless of
+        # whether the user changed configuration before retrying.
+        _cleanup_writing_stage(paths)
         return
-    if journal["state"] != "prepared" or set(journal["sha256"]) != set(members):
+    if journal.get("processing_signature") != processing_signature:
+        if overwrite:
+            _cleanup_writing_stage(paths)
+            return
+        raise ValueError(f"interrupted frame processing signature mismatch: {source}")
+    members = _frame_members(paths, bool(journal.get("write_preview", False)))
+    if (
+        journal.get("state") != "prepared"
+        or not isinstance(journal.get("sha256"), dict)
+        or set(journal["sha256"]) != set(members)
+    ):
         raise ValueError(f"invalid interrupted frame journal: {journal_path}")
     metadata_stage = _staged_frame_path(paths.metadata)
     metadata_path = metadata_stage if metadata_stage.exists() else paths.metadata
+    if not metadata_path.is_file():
+        raise ValueError(f"interrupted frame metadata missing: {metadata_path}")
     metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
     if metadata.get("source_identity") != _source_identity(source):
         raise ValueError(f"interrupted frame source identity mismatch: {source}")
@@ -4690,6 +4784,8 @@ def _recover_frame_publication(
     for name, target in members.items():
         staged = _staged_frame_path(target)
         candidate = staged if staged.exists() else target
+        if not candidate.exists():
+            raise ValueError(f"interrupted frame output missing: {candidate}")
         if candidate.is_symlink() or _file_sha256(candidate) != journal["sha256"][name]:
             raise ValueError(f"interrupted frame checksum mismatch: {candidate}")
         if staged.exists() and target.exists() and not journal.get("overwrite", False):
@@ -4700,6 +4796,90 @@ def _recover_frame_publication(
         if staged.exists():
             staged.replace(target)
     journal_path.unlink()
+
+
+def _has_existing_formal_package(out_root: Path) -> bool:
+    if (out_root / ".saxsabs-incomplete").exists():
+        return True
+    if (out_root / "manifests" / "processing_manifest.csv").exists():
+        return True
+    metadata_dir = out_root / "metadata"
+    if metadata_dir.is_dir():
+        return any(path.is_file() for path in metadata_dir.rglob("*.json"))
+    return False
+
+
+def _precheck_existing_formal_outputs(
+    *,
+    out_root: Path,
+    input_root: Path,
+    valid_samples: list[Path],
+    processing_signature: str,
+) -> None:
+    """Fail closed before mutating config/manifests when existing outputs disagree."""
+    provenance_summary = out_root / "config" / "provenance_summary.json"
+    if provenance_summary.is_file():
+        try:
+            summary_doc = json.loads(provenance_summary.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise _PreMutationValidationError(
+                f"existing BL19B2 provenance summary is unreadable: {provenance_summary}"
+            ) from exc
+        if isinstance(summary_doc, dict):
+            existing_sig = summary_doc.get("processing_signature")
+            if existing_sig and existing_sig != processing_signature:
+                raise _PreMutationValidationError(
+                    "existing BL19B2 output processing_signature mismatch: "
+                    f"expected {processing_signature}, got {existing_sig!r}"
+                )
+
+    for source in valid_samples:
+        rel = source.relative_to(input_root)
+        paths = build_output_paths(source, input_root=input_root, output_root=out_root)
+        if _frame_journal_path(paths).exists():
+            continue
+        existing = [path for path in (paths.h5, paths.edf, paths.metadata) if path.exists()]
+        if not existing:
+            continue
+        if len(existing) != 3:
+            existing_text = "; ".join(str(path) for path in existing)
+            raise _PreMutationValidationError(
+                "incomplete existing BL19B2 output set with overwrite=False for "
+                f"{rel}: {existing_text}"
+            )
+        try:
+            metadata = json.loads(paths.metadata.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise _PreMutationValidationError(
+                f"existing BL19B2 output metadata is unreadable for {rel}: {paths.metadata}"
+            ) from exc
+        if not isinstance(metadata, dict):
+            raise _PreMutationValidationError(
+                f"existing BL19B2 output metadata is unreadable for {rel}: {paths.metadata}"
+            )
+        if metadata.get("schema") != SCHEMA_VERSION:
+            raise _PreMutationValidationError(
+                "existing BL19B2 output metadata schema mismatch for "
+                f"{rel}: expected {SCHEMA_VERSION}, got {metadata.get('schema')!r}"
+            )
+        try:
+            _validate_metadata_processing_signature(metadata)
+        except ValueError as exc:
+            raise _PreMutationValidationError(str(exc)) from exc
+        if metadata.get("processing_signature") != processing_signature:
+            raise _PreMutationValidationError(
+                "existing BL19B2 output processing_signature mismatch for "
+                f"{rel}: expected {processing_signature}, got {metadata.get('processing_signature')!r}"
+            )
+        if not isinstance(metadata.get("uncertainty"), dict):
+            raise _PreMutationValidationError(
+                f"existing BL19B2 output uncertainty metadata is missing or invalid for {rel}"
+            )
+        if metadata.get("formula_version") != FORMULA_VERSION:
+            raise _PreMutationValidationError(
+                "existing BL19B2 output formula version mismatch for "
+                f"{rel}: expected {FORMULA_VERSION}, got {metadata.get('formula_version')!r}"
+            )
 
 
 def run_bl19b2_abs2d(config: BL19B2Abs2DConfig) -> dict[str, Any]:
@@ -4742,13 +4922,35 @@ def run_bl19b2_abs2d(config: BL19B2Abs2DConfig) -> dict[str, Any]:
         }
 
     with output_lock(out_root):
+        if config.dry_run:
+            # Never create or clear the formal publication incomplete marker
+            # during dry-run preflight.
+            return _run_bl19b2_abs2d_locked(
+                config,
+                control_inputs,
+                reference_paths,
+                inventory_rows,
+                sample_paths,
+                reference_sources,
+            )
         incomplete = out_root / ".saxsabs-incomplete"
+        had_incomplete_before = incomplete.exists()
         incomplete.write_text("2D publication in progress; resume required\n", encoding="utf-8")
-        result = _run_bl19b2_abs2d_locked(
-            config, control_inputs, reference_paths, inventory_rows, sample_paths, reference_sources
-        )
-        if result["status"] in {"complete", "dry-run"}:
-            incomplete.unlink()
+        try:
+            result = _run_bl19b2_abs2d_locked(
+                config,
+                control_inputs,
+                reference_paths,
+                inventory_rows,
+                sample_paths,
+                reference_sources,
+            )
+        except _PreMutationValidationError:
+            if not had_incomplete_before:
+                incomplete.unlink(missing_ok=True)
+            raise
+        if result["status"] == "complete":
+            incomplete.unlink(missing_ok=True)
         return result
 
 
@@ -4763,29 +4965,35 @@ def _run_bl19b2_abs2d_locked(
     input_root = Path(config.input_root)
     out_root = config.resolved_output_root()
 
-    _ensure_output_dirs(out_root)
-    config, control_inputs = _copy_run_control_inputs(config, control_inputs)
-    safe_poni = _copy_poni_to_safe_path(config)
-    _write_readme(out_root, config)
-    software_versions = collect_software_versions()
-    code_state = collect_code_state()
-    provenance_paths = _provenance_paths(out_root)
-    _write_csv(out_root / "manifests" / "input_inventory.csv", inventory_rows)
-    _write_csv(
-        out_root / "config" / "reference_selection.csv",
-        [
-            {"kind": "dark", "path": str(reference_paths.dark)},
-            {"kind": "background", "path": str(reference_paths.background)},
-            {"kind": "standard", "path": str(reference_paths.standard)},
-            {"kind": "direct", "path": str(reference_paths.direct or "")},
-            {"kind": "mask", "path": str(reference_paths.mask or "")},
-            {"kind": "poni", "path": str(safe_poni)},
-        ],
-    )
-
     sample_total = len(sample_paths)
-    rejected_scan = [row for row in inventory_rows if row.get("kind") == "sample" and row["status"] != "ok"]
+    rejected_scan = [
+        row for row in inventory_rows if row.get("kind") == "sample" and row["status"] != "ok"
+    ]
     if config.dry_run:
+        if not config.overwrite and _has_existing_formal_package(out_root):
+            raise FileExistsError(
+                f"existing formal 2D package at {out_root}; "
+                "refusing dry-run overwrite without overwrite=True"
+            )
+        _ensure_output_dirs(out_root)
+        config, control_inputs = _copy_run_control_inputs(config, control_inputs)
+        safe_poni = _copy_poni_to_safe_path(config)
+        _write_readme(out_root, config)
+        software_versions = collect_software_versions()
+        code_state = collect_code_state()
+        provenance_paths = _provenance_paths(out_root)
+        _write_csv(out_root / "manifests" / "input_inventory.csv", inventory_rows)
+        _write_csv(
+            out_root / "config" / "reference_selection.csv",
+            [
+                {"kind": "dark", "path": str(reference_paths.dark)},
+                {"kind": "background", "path": str(reference_paths.background)},
+                {"kind": "standard", "path": str(reference_paths.standard)},
+                {"kind": "direct", "path": str(reference_paths.direct or "")},
+                {"kind": "mask", "path": str(reference_paths.mask or "")},
+                {"kind": "poni", "path": str(safe_poni)},
+            ],
+        )
         _write_processing_config(
             config, safe_poni, control_inputs=control_inputs
         )
@@ -4811,6 +5019,10 @@ def _run_bl19b2_abs2d_locked(
         }
 
     assert reference_sources is not None
+    # Validate/stage PONI, mask, K calibration, processing signature, and
+    # existing frame compatibility BEFORE mutating package config/manifests so
+    # an incompatible overwrite=False rerun never corrupts a valid package.
+    safe_poni = _copy_poni_to_safe_path(config)
     dark_source = reference_sources["dark"]
     background_source = reference_sources["background"]
     standard_source = reference_sources["standard"]
@@ -4848,6 +5060,57 @@ def _run_bl19b2_abs2d_locked(
             name: snapshot.identity for name, snapshot in reference_sources.items()
         },
         control_inputs=control_inputs,
+    )
+
+    scan_status_by_rel = {
+        str(row.get("relative_path", "")): str(row.get("status", ""))
+        for row in inventory_rows
+        if row.get("kind") == "sample"
+    }
+    valid_samples: list[Path] = []
+    for p in sample_paths:
+        rel_str = str(p.relative_to(input_root))
+        if rel_str in scan_status_by_rel:
+            is_ok = scan_status_by_rel[rel_str] == "ok"
+        else:
+            is_ok = (
+                classify_sample_frame(
+                    read_tiff_header(p),
+                    beer_lambert_thickness=config.sample_thickness_cm is None,
+                    transmission_abs_uncertainty=config.transmission_abs_uncertainty,
+                ).status
+                == "ok"
+            )
+        if is_ok:
+            valid_samples.append(p)
+    if config.max_frames is not None:
+        valid_samples = valid_samples[: max(0, int(config.max_frames))]
+
+    if not config.overwrite:
+        _precheck_existing_formal_outputs(
+            out_root=out_root,
+            input_root=input_root,
+            valid_samples=valid_samples,
+            processing_signature=processing_signature,
+        )
+
+    _ensure_output_dirs(out_root)
+    config, control_inputs = _copy_run_control_inputs(config, control_inputs)
+    _write_readme(out_root, config)
+    software_versions = collect_software_versions()
+    code_state = collect_code_state()
+    provenance_paths = _provenance_paths(out_root)
+    _write_csv(out_root / "manifests" / "input_inventory.csv", inventory_rows)
+    _write_csv(
+        out_root / "config" / "reference_selection.csv",
+        [
+            {"kind": "dark", "path": str(reference_paths.dark)},
+            {"kind": "background", "path": str(reference_paths.background)},
+            {"kind": "standard", "path": str(reference_paths.standard)},
+            {"kind": "direct", "path": str(reference_paths.direct or "")},
+            {"kind": "mask", "path": str(reference_paths.mask or "")},
+            {"kind": "poni", "path": str(safe_poni)},
+        ],
     )
     _write_processing_config(
         config,
@@ -4898,30 +5161,6 @@ def _run_bl19b2_abs2d_locked(
     ]
     _write_csv(out_root / "qc" / "standard_k_report.csv", standard_rows)
 
-    scan_status_by_rel = {
-        str(row.get("relative_path", "")): str(row.get("status", ""))
-        for row in inventory_rows
-        if row.get("kind") == "sample"
-    }
-    valid_samples: list[Path] = []
-    for p in sample_paths:
-        rel_str = str(p.relative_to(input_root))
-        if rel_str in scan_status_by_rel:
-            is_ok = scan_status_by_rel[rel_str] == "ok"
-        else:
-            is_ok = (
-                classify_sample_frame(
-                    read_tiff_header(p),
-                    beer_lambert_thickness=config.sample_thickness_cm is None,
-                    transmission_abs_uncertainty=config.transmission_abs_uncertainty,
-                ).status
-                == "ok"
-            )
-        if is_ok:
-            valid_samples.append(p)
-    if config.max_frames is not None:
-        valid_samples = valid_samples[: max(0, int(config.max_frames))]
-
     frame_qc_rows: list[dict[str, Any]] = []
     manifest_rows: list[dict[str, Any]] = []
     pydidas_rows: list[dict[str, Any]] = []
@@ -4939,7 +5178,12 @@ def _run_bl19b2_abs2d_locked(
     for source in valid_samples:
         rel = source.relative_to(input_root)
         paths = build_output_paths(source, input_root=input_root, output_root=out_root)
-        _recover_frame_publication(paths, source=source, processing_signature=processing_signature)
+        _recover_frame_publication(
+            paths,
+            source=source,
+            processing_signature=processing_signature,
+            overwrite=config.overwrite,
+        )
         if (
             paths.h5.exists()
             and paths.edf.exists()
@@ -5185,8 +5429,15 @@ def _run_bl19b2_abs2d_locked(
                 if preview_written
                 else "",
                 "processing_signature": processing_signature,
-                "mask": str(mask_info.npy_path),
+                "mask": mask_info.npy_path.resolve().relative_to(out_root.resolve()).as_posix(),
                 "k_factor": calibration.k_factor,
+                "k_std": calibration.k_std,
+                "k_statistical_standard_uncertainty": (
+                    calibration.k_statistical_standard_uncertainty
+                ),
+                "k_standard_uncertainty": calibration.k_standard_uncertainty,
+                "k_expanded_uncertainty": calibration.k_expanded_uncertainty,
+                "coverage_factor": calibration.coverage_factor,
                 "thickness_cm": thickness,
                 "norm_sample": norm_s,
                 "transmission_abs": header.transmission,
@@ -5209,6 +5460,14 @@ def _run_bl19b2_abs2d_locked(
                 warning_rows.append(row)
             processed += 1
         except Exception as exc:
+            journal_path = _frame_journal_path(paths)
+            if journal_path.exists():
+                try:
+                    failed_journal = json.loads(journal_path.read_text(encoding="utf-8"))
+                except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+                    failed_journal = None
+                if isinstance(failed_journal, dict) and failed_journal.get("state") == "writing":
+                    _cleanup_writing_stage(paths)
             failed += 1
             row = {
                 "relative_path": str(rel),

@@ -32,6 +32,9 @@ from .core.intensity_state import (
 from .core.normalization import compute_norm_factor
 from .io.parsers import (
     _attach_intensity_arrays,
+    _clean_column_name,
+    _intensity_column_score,
+    _q_column_score,
     _read_profile_with_table,
     _unit_delimiters_are_balanced,
     parse_header_values,
@@ -51,33 +54,6 @@ def _die(message: str) -> None:
 
 
 _EXPECTED_INPUT_ERRORS = (OSError, UnicodeError, ValueError, TypeError, ImportError)
-
-
-def _clean_column_name(name: object) -> str:
-    return "".join(ch for ch in str(name).strip().lower() if ch.isalnum())
-
-
-def _column_score(name: str, role: str) -> int:
-    raw_name = str(name)
-    name = _clean_column_name(name)
-    if role == "q":
-        exact = {"q", "chi", "radial", "2theta", "twotheta", "s", "x"}
-        prefixes = ("chi", "radial", "twotheta")
-        suffixes = ("q",)
-    else:
-        exact = {"i", "intensity", "irel", "iabs", "signal", "count", "counts", "y"}
-        prefixes = ("intensity", "signal", "count", "irel", "iabs")
-        suffixes = ("intensity",)
-
-    if name in exact:
-        return 300
-    if role == "q" and q_axis_kind(raw_name) == "q":
-        return 200
-    if any(name.startswith(prefix) and len(name) > len(prefix) for prefix in prefixes):
-        return 200
-    if any(name.endswith(suffix) and len(name) > len(suffix) for suffix in suffixes):
-        return 150
-    return 0
 
 
 def _available_columns_message(columns: list[object]) -> str:
@@ -111,10 +87,11 @@ def _resolve_column(
             f"{_available_columns_message(columns)}"
         )
 
+    scorer = _q_column_score if role == "q" else _intensity_column_score
     best_col = None
     best_score = 0
     for col in columns:
-        score = _column_score(col, role)
+        score = scorer(col)
         if score > best_score:
             best_col = col
             best_score = score
@@ -373,12 +350,33 @@ def _apply_declared_intensity_state(
 ) -> dict[str, object]:
     if not declared_state:
         return profile
-    provenance = dict(profile.get("operator_provenance") or {})
-    provenance["intensity_state"] = declared_state
-    updated = dict(profile)
-    updated["operator_provenance"] = provenance
-    updated["intensity_state"] = declared_state
-    return updated
+    declared_text = str(declared_state).strip()
+    if not declared_text:
+        return profile
+    declared_assessment = assess_intensity_state({"intensity_state": declared_text})
+    if declared_assessment.state is IntensityState.AMBIGUOUS and (
+        "invalid_metadata:intensity_state" in declared_assessment.evidence
+    ):
+        raise ValueError(f"invalid --intensity-state value: {declared_state!r}")
+
+    # Inspect source evidence without the parser's derived top-level summary
+    # so we distinguish an unlabeled file from one with explicit provenance.
+    source_evidence = dict(profile)
+    source_evidence.pop("intensity_state", None)
+    existing = assess_intensity_state(source_evidence)
+    if existing.evidence == ("no_machine_readable_intensity_state",):
+        provenance = dict(profile.get("operator_provenance") or {})
+        provenance["intensity_state"] = declared_text
+        updated = dict(profile)
+        updated["operator_provenance"] = provenance
+        updated["intensity_state"] = declared_text
+        return updated
+    if existing.state is declared_assessment.state and existing.state is not IntensityState.AMBIGUOUS:
+        return profile
+    raise ValueError(
+        f"declared --intensity-state {declared_text!r} conflicts with file intensity "
+        f"provenance (assessed state: {existing.state.value})"
+    )
 
 
 def _validate_custom_reference_intensity(profile: dict[str, object]) -> None:
@@ -1010,19 +1008,19 @@ def main() -> None:
                 args.intensity_state,
             )
             measured = _normalize_q_profile(measured, profile_label="measured")
-            assessment = require_relative_input_for_absolute_scaling(
-                measured, profile_name=str(args.meas)
+            requested_corrections = (
+                ("k", "thickness") if args.thickness_cm is not None else ("k",)
+            )
+            require_relative_input_for_absolute_scaling(
+                measured,
+                profile_name=str(args.meas),
+                corrections_to_apply=requested_corrections,
             )
             i_meas = profile_intensity(measured)
             if args.thickness_cm is not None:
                 thickness_cm = float(args.thickness_cm)
                 if not math.isfinite(thickness_cm) or thickness_cm <= 0:
                     raise ValueError("--thickness-cm must be finite and > 0")
-                if "thickness" in assessment.corrections_applied:
-                    raise ValueError(
-                        "measured profile already records thickness; "
-                        "refuse a second --thickness-cm"
-                    )
                 i_meas = i_meas / thickness_cm
             if args.ref is None:
                 if args.ref_q_col is not None or args.ref_i_col is not None:
@@ -1192,59 +1190,62 @@ def main() -> None:
             )
             raise SystemExit(2)
 
-        out = run_bl19b2_abs2d(
-            BL19B2Abs2DConfig(
-                input_root=args.input_root,
-                poni_path=args.poni,
-                pydidas_cali_yaml=args.pydidas_cali_yaml,
-                mask_path=args.mask,
-                dark_path=args.dark,
-                background_path=args.background,
-                standard_path=args.standard,
-                direct_path=args.direct_beam,
-                output_root=args.output_root,
-                include_manifest_path=args.include_manifest,
-                thickness_derivation_path=args.thickness_derivation_json,
-                mu_cm_inv=args.mu,
-                sample_thickness_cm=args.sample_thickness_cm,
-                monitor_mode=args.monitor_mode,
-                transmission_abs_uncertainty=args.transmission_abs_uncertainty,
-                monitor_relative_standard_uncertainty=(
-                    args.monitor_relative_standard_uncertainty
-                ),
-                sample_thickness_relative_standard_uncertainty=(
-                    args.sample_thickness_relative_standard_uncertainty
-                ),
-                standard_thickness_relative_standard_uncertainty=(
-                    args.standard_thickness_relative_standard_uncertainty
-                ),
-                standard_transmission_abs_uncertainty=(
-                    args.standard_transmission_abs_uncertainty
-                ),
-                standard_monitor_relative_standard_uncertainty=(
-                    args.standard_monitor_relative_standard_uncertainty
-                ),
-                calibration_background_monitor_relative_standard_uncertainty=(
-                    args.calibration_background_monitor_relative_standard_uncertainty
-                ),
-                system_coverage_factor=args.system_coverage_factor,
-                mu_relative_standard_uncertainty=args.mu_relative_standard_uncertainty,
-                alpha_standard_uncertainty=args.alpha_standard_uncertainty,
-                alpha=args.alpha,
-                q_window=(args.qmin, args.qmax),
-                npt=args.npt,
-                dtype=args.dtype,
-                dry_run=args.dry_run,
-                max_frames=args.max_frames,
-                overwrite=args.overwrite,
-                write_preview=not args.no_preview,
-                standard_thickness_cm=args.standard_thickness_cm,
-                standard_key=args.standard_key,
-                correct_solid_angle_for_k=args.correct_solid_angle_for_k,
-                polarization_factor=args.polarization_factor,
-                dark_hot_pixel_threshold=args.dark_hot_pixel_threshold,
+        try:
+            out = run_bl19b2_abs2d(
+                BL19B2Abs2DConfig(
+                    input_root=args.input_root,
+                    poni_path=args.poni,
+                    pydidas_cali_yaml=args.pydidas_cali_yaml,
+                    mask_path=args.mask,
+                    dark_path=args.dark,
+                    background_path=args.background,
+                    standard_path=args.standard,
+                    direct_path=args.direct_beam,
+                    output_root=args.output_root,
+                    include_manifest_path=args.include_manifest,
+                    thickness_derivation_path=args.thickness_derivation_json,
+                    mu_cm_inv=args.mu,
+                    sample_thickness_cm=args.sample_thickness_cm,
+                    monitor_mode=args.monitor_mode,
+                    transmission_abs_uncertainty=args.transmission_abs_uncertainty,
+                    monitor_relative_standard_uncertainty=(
+                        args.monitor_relative_standard_uncertainty
+                    ),
+                    sample_thickness_relative_standard_uncertainty=(
+                        args.sample_thickness_relative_standard_uncertainty
+                    ),
+                    standard_thickness_relative_standard_uncertainty=(
+                        args.standard_thickness_relative_standard_uncertainty
+                    ),
+                    standard_transmission_abs_uncertainty=(
+                        args.standard_transmission_abs_uncertainty
+                    ),
+                    standard_monitor_relative_standard_uncertainty=(
+                        args.standard_monitor_relative_standard_uncertainty
+                    ),
+                    calibration_background_monitor_relative_standard_uncertainty=(
+                        args.calibration_background_monitor_relative_standard_uncertainty
+                    ),
+                    system_coverage_factor=args.system_coverage_factor,
+                    mu_relative_standard_uncertainty=args.mu_relative_standard_uncertainty,
+                    alpha_standard_uncertainty=args.alpha_standard_uncertainty,
+                    alpha=args.alpha,
+                    q_window=(args.qmin, args.qmax),
+                    npt=args.npt,
+                    dtype=args.dtype,
+                    dry_run=args.dry_run,
+                    max_frames=args.max_frames,
+                    overwrite=args.overwrite,
+                    write_preview=not args.no_preview,
+                    standard_thickness_cm=args.standard_thickness_cm,
+                    standard_key=args.standard_key,
+                    correct_solid_angle_for_k=args.correct_solid_angle_for_k,
+                    polarization_factor=args.polarization_factor,
+                    dark_hot_pixel_threshold=args.dark_hot_pixel_threshold,
+                )
             )
-        )
+        except _EXPECTED_INPUT_ERRORS as exc:
+            _die(f"{args.command} failed: {exc}")
         print(json.dumps(out, ensure_ascii=False))
         if out.get("status") in {"partial", "failed"}:
             raise SystemExit(1)

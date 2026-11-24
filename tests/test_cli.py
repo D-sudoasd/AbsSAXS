@@ -1681,6 +1681,7 @@ def test_cli_bl19b2_v1_legacy_rejects_incomplete_historical_assumptions(
     assert exc_info.value.code == 2
     assert "explicit" in capsys.readouterr().err.lower()
 
+
 @pytest.mark.parametrize("status", ["partial", "failed"])
 def test_cli_bl19b2_abs2d_returns_nonzero_for_incomplete_scientific_run(
     status: str,
@@ -1740,3 +1741,127 @@ def test_cli_bl19b2_abs2d_rejects_two_geometry_sources(
         main()
 
     assert exc_info.value.code == 2
+
+
+@pytest.mark.parametrize("file_state", ["raw_counts", "absolute_cm^-1"])
+def test_cli_estimate_k_refuses_intensity_state_override_of_explicit_file_provenance(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    file_state: str,
+):
+    meas = tmp_path / "meas.csv"
+    ref = tmp_path / "ref.csv"
+    meas.write_text(
+        f"# intensity_state: {file_state}\nq,i\n0.01,17.1\n0.02,15.4\n0.05,13.4\n0.10,11.8\n",
+        encoding="utf-8",
+    )
+    ref.write_text("q,i\n0.01,34.2\n0.02,30.8\n0.05,26.8\n0.10,23.6\n", encoding="utf-8")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "saxsabs",
+            "estimate-k",
+            "--meas",
+            str(meas),
+            "--ref",
+            str(ref),
+            "--intensity-state",
+            "relative",
+        ],
+    )
+    with pytest.raises(SystemExit) as exc_info:
+        main()
+    assert exc_info.value.code == 1
+    assert "conflicts" in capsys.readouterr().err.lower()
+
+
+def test_cli_estimate_k_accepts_thickness_applied_relative_curve_without_thickness_flag(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+):
+    meas = tmp_path / "meas_per_cm.csv"
+    ref = tmp_path / "ref.csv"
+    meas.write_text(
+        '# intensity_state: relative\n# corrections_applied: ["thickness"]\n'
+        "q,i\n0.01,17.1\n0.02,15.4\n0.05,13.4\n0.10,11.8\n",
+        encoding="utf-8",
+    )
+    ref.write_text("q,i\n0.01,34.2\n0.02,30.8\n0.05,26.8\n0.10,23.6\n", encoding="utf-8")
+    monkeypatch.setattr(
+        sys, "argv", ["saxsabs", "estimate-k", "--meas", str(meas), "--ref", str(ref)]
+    )
+    main()
+    out = json.loads(capsys.readouterr().out)
+    assert out["k_factor"] == pytest.approx(2.0, rel=1e-6)
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "saxsabs",
+            "estimate-k",
+            "--meas",
+            str(meas),
+            "--ref",
+            str(ref),
+            "--thickness-cm",
+            "0.1",
+        ],
+    )
+    with pytest.raises(SystemExit) as exc_info:
+        main()
+    assert exc_info.value.code == 1
+    assert "thickness" in capsys.readouterr().err.lower()
+
+
+@pytest.mark.parametrize("col", ["I (cm^-1)", "I_meas", "I_ref"])
+def test_cli_q_override_uses_shared_parser_intensity_scoring_and_unicode_matching(
+    tmp_path: Path, col: str
+):
+    path = tmp_path / "override.csv"
+    path.write_text(
+        f"idx,angle,I_absorbance,{col}\n"
+        "0,0.01,1,34.2\n1,0.02,2,30.8\n2,0.05,3,26.8\n3,0.10,4,23.6\n",
+        encoding="utf-8",
+    )
+    profile = _read_profile_for_estimate(path, q_col="angle", i_col=None, profile_label="reference")
+    assert profile["i_col"] == col
+
+    uni = tmp_path / "unicode.csv"
+    uni.write_text("Q (nm⁻¹),I_rel\n0.1,10\n0.2,9\n0.3,8\n", encoding="utf-8")
+    uni_profile = _read_profile_for_estimate(
+        uni, q_col="Q (nm^-1)", i_col=None, profile_label="measured"
+    )
+    assert uni_profile["x_col"] == "Q (nm⁻¹)"
+
+
+def test_cli_bl19b2_abs2d_reports_expected_validation_errors_without_traceback(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "saxsabs",
+            "bl19b2-abs2d",
+            "--input-root",
+            str(tmp_path / "missing"),
+            "--poni",
+            str(tmp_path / "missing.poni"),
+            "--monitor-mode",
+            "rate",
+            "--mu",
+            "-5",
+        ],
+    )
+    with pytest.raises(SystemExit) as exc_info:
+        main()
+    assert exc_info.value.code == 1
+    err = capsys.readouterr().err
+    assert "bl19b2-abs2d failed" in err
+    assert "Traceback" not in err

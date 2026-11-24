@@ -38,7 +38,9 @@ from saxsabs.core.intensity_state import (
 
 
 FLOAT_PATTERN = re.compile(r"[-+]?\d*\.?\d+(?:[eE][-+]?\d+)?")
-COMMA_THOUSANDS_PATTERN = re.compile(r"(?<!\d)[-+]?\d{1,3}(?:,\d{3})+(?:[eE][-+]?\d+)?(?!\d)")
+COMMA_THOUSANDS_PATTERN = re.compile(
+    r"(?<!\d)[-+]?[1-9]\d{0,2}(?:,\d{3})+(?:[eE][-+]?\d+)?(?!\d)"
+)
 _NONFINITE_NUMERIC_MARKERS = frozenset(
     {
         "nan",
@@ -663,15 +665,29 @@ def _strip_inline_comment(line: str) -> str:
     return line
 
 
+def _detect_data_delimiter(data_lines: list[str]) -> str | None:
+    if not data_lines:
+        return None
+    if all("\t" in line for line in data_lines):
+        return "\t"
+    if all(";" in line and "," not in line for line in data_lines):
+        return ";"
+    if all("," in line for line in data_lines):
+        return ","
+    return None
+
+
 def _physical_width_from_data_lines(lines: list[str]) -> int:
-    widths: list[int] = []
+    data_strings: list[str] = []
     for line in lines:
         stripped = _strip_inline_comment(line).strip()
         if not stripped or stripped.startswith("#"):
             continue
-        widths.append(len(_tokenize_header_line(stripped)))
-    if not widths:
+        data_strings.append(stripped)
+    if not data_strings:
         return 0
+    delimiter = _detect_data_delimiter(data_strings)
+    widths = [len(_tokenize_header_line(text, delimiter=delimiter)) for text in data_strings]
     if len(set(widths)) != 1:
         raise ValueError("data rows have inconsistent physical field widths")
     return widths[0]
@@ -710,20 +726,33 @@ def _read_plain_header_tokens(lines: list[str]) -> list[str] | None:
     return None
 
 
-def _tokenize_header_line(line: str) -> list[str]:
-    """Tokenize a header without splitting quoted fields or unit spaces."""
+def _tokenize_header_line(line: str, *, delimiter: str | None = None) -> list[str]:
+    """Tokenize a header or data line without splitting quoted fields."""
 
     text = str(line).strip()
     if not text:
         return []
-    delimiter = ";" if ";" in text and "," not in text else "," if "," in text else None
-    if delimiter is not None:
+    resolved = delimiter
+    if resolved is None:
+        if "\t" in text:
+            resolved = "\t"
+        elif ";" in text and "," not in text:
+            resolved = ";"
+        elif "," in text:
+            resolved = ","
+    if resolved is not None:
         if '"' not in text:
-            return [field.strip() for field in text.split(delimiter)]
-        return [field.strip() for field in next(csv.reader([text], delimiter=delimiter))]
+            return [field.strip() for field in text.split(resolved)]
+        return [field.strip() for field in next(csv.reader([text], delimiter=resolved))]
     if '"' not in text and "'" not in text and "\\" not in text:
         return text.split()
-    return [field.strip() for field in shlex.split(text, posix=True)]
+    try:
+        return [field.strip() for field in shlex.split(text, posix=True)]
+    except ValueError:
+        return [
+            token[1:-1].strip() if len(token) >= 2 and token[0] == '"' and token[-1] == '"' else token
+            for token in re.findall(r'"[^"]*"|\S+', text)
+        ]
 
 
 def _normalise_inferred_header_columns(
@@ -881,20 +910,21 @@ def _parse_semicolon_decimal_comma_token(value: str) -> float:
             raise ValueError(
                 f"ambiguous decimal-comma value {value!r}; use a single decimal comma"
             )
-        match = re.fullmatch(r"[-+]?\d+,\d+", token)
+        match = re.fullmatch(r"([-+]?\d+),(\d+)([eE][-+]?\d+)?", token)
         if match is None:
             raise ValueError(f"invalid decimal-comma value {value!r}")
-        integer, fraction = token.rsplit(",", 1)
-        # ``1,234`` is equally plausible as 1.234 or 1234.  A zero-leading
-        # decimal (0,234) is also ambiguous with a grouped value in a generic
-        # text file, so require a non-three-digit fractional width here.
+        integer, fraction, exponent = match.groups()
+        # ``1,234`` without an exponent is equally plausible as 1.234 or 1234.
+        # Zero-leading values (``0,234``) and scientific notation
+        # (``1,234e-2``) are unambiguous decimal commas.
         if (
-            len(fraction) == 3
+            exponent is None
+            and len(fraction) == 3
             and len(integer.lstrip("+-")) <= 3
             and int(integer) != 0
         ):
             raise ValueError(f"ambiguous decimal-comma value {value!r}")
-        number = float(f"{integer}.{fraction}")
+        number = float(f"{integer}.{fraction}{exponent or ''}")
     if np.isinf(number):
         raise ValueError(f"non-finite value {value!r}")
     return number
@@ -940,6 +970,8 @@ def _read_semicolon_decimal_comma_dataframe(lines: list[str]) -> pd.DataFrame | 
         field.strip()
         for field in next(csv.reader([first_line], delimiter=";"))
     ]
+    if len(first_tokens) < 2:
+        return None
     numeric_markers = {
         "nan", "+nan", "-nan", "inf", "+inf", "-inf",
         "infinity", "+infinity", "-infinity",
@@ -964,7 +996,9 @@ def _read_semicolon_decimal_comma_dataframe(lines: list[str]) -> pd.DataFrame | 
         return None
 
     # A semicolon-only table belongs to the normal parser; this special route
-    # is needed only when at least one data field contains a comma.
+    # is needed only when data rows actually use semicolons and commas.
+    if not any(";" in text for _, text in data_rows):
+        return None
     if not any("," in text for _, text in data_rows):
         return None
 
@@ -1052,17 +1086,17 @@ def parse_header_values(header_mapping: dict[str, Any] | None) -> tuple[float | 
             if k in meta:
                 return meta[k], k
 
-        for mk, mv in meta.items():
-            for k in keys:
-                if k in exact_only:
-                    continue
+        for k in keys:
+            if k in exact_only:
+                continue
+            for mk, mv in meta.items():
                 if mk.startswith(k) or mk.endswith(k):
                     return mv, mk
 
-        for mk, mv in meta.items():
-            for k in keys:
-                if k in exact_only or len(k) < 6:
-                    continue
+        for k in keys:
+            if k in exact_only or len(k) < 6:
+                continue
+            for mk, mv in meta.items():
                 if k in mk:
                     return mv, mk
 
@@ -1128,6 +1162,8 @@ def _read_profile_with_table(
 
     # Route to specialized readers based on file extension
     if ext == ".xml":
+        if not p.exists():
+            raise FileNotFoundError(f"canSAS XML file not found: {p}")
         try:
             return read_cansas1d_xml(p), None
         except (ET.ParseError, OSError, UnicodeError, ValueError) as exc:
@@ -1418,7 +1454,21 @@ def read_cansas1d_xml(path: str | Path) -> dict[str, Any]:
     has_i_dev = False
     q_unit_records: list[tuple[str, str | None]] = []
 
-    idata_elements = list(root.iter(f"{ns}Idata"))
+    # Scope to the first SASentry / SASdata containing Idata so multi-entry
+    # canSAS XML files are never silently interleaved into one profile.
+    entry_scope = root.find(f"{ns}SASentry")
+    if entry_scope is None:
+        entry_scope = root
+    idata_elements: list[ET.Element] = []
+    sasdata_elements = list(entry_scope.iter(f"{ns}SASdata"))
+    if sasdata_elements:
+        for sasdata in sasdata_elements:
+            points = list(sasdata.iter(f"{ns}Idata"))
+            if points:
+                idata_elements = points
+                break
+    else:
+        idata_elements = list(entry_scope.iter(f"{ns}Idata"))
     if not idata_elements:
         raise ValueError(f"canSAS XML contains no Idata points: {p.name}")
     for idata in idata_elements:
@@ -1483,24 +1533,16 @@ def read_cansas1d_xml(path: str | Path) -> dict[str, Any]:
         raise ValueError(f"canSAS XML Q unit is required: {p.name}")
     if any(canonical is None for _, canonical in q_unit_records):
         raise ValueError(f"canSAS XML contains unsupported Q unit: {p.name}")
-    known_q_units = {unit for unit in canonical_by_point if unit is not None}
-    raw_q_unit_tokens = {_unit_token(raw) for raw, _ in q_unit_records}
+    known_q_units = set(canonical_by_point)
     # Canonically equivalent spellings (1/A and 1/angstrom) are consistent;
-    # a mixture of canonical, unknown, or conflicting units is not safe.
-    if len(set(canonical_by_point)) > 1 or (
-        len(known_q_units) == 1 and any(unit is None for unit in canonical_by_point)
-    ):
+    # conflicting canonical units are rejected.
+    if len(known_q_units) > 1:
         raise ValueError(f"canSAS XML contains inconsistent Q units: {p.name}")
-    if not known_q_units and len(raw_q_unit_tokens) > 1:
-        raise ValueError(f"canSAS XML contains inconsistent Q units: {p.name}")
-    q_unit = next(iter(known_q_units), None)
-    q_unit_raw = next(
-        (raw for raw, canonical in q_unit_records if raw and canonical is None),
-        "",
-    )
+    q_unit = next(iter(known_q_units))
+    q_unit_raw = ""
 
     operator_provenance: dict[str, str] = {}
-    for process in root.iter(f"{ns}SASprocess"):
+    for process in entry_scope.iter(f"{ns}SASprocess"):
         for term in process.iter(f"{ns}term"):
             key = _operator_provenance_key(term.attrib.get("name", ""))
             if key is not None and term.text is not None:
@@ -1525,6 +1567,17 @@ def read_cansas1d_xml(path: str | Path) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 # NXcanSAS HDF5 reader
 # ---------------------------------------------------------------------------
+
+def _decode_h5_text(value: Any) -> str:
+    if isinstance(value, np.ndarray):
+        if value.ndim == 0:
+            value = value.item()
+        elif value.size == 1:
+            value = value.reshape(-1)[0]
+    if isinstance(value, (bytes, bytearray, np.bytes_)):
+        return bytes(value).decode("utf-8", errors="replace")
+    return str(value if value is not None else "")
+
 
 def read_nxcansas_h5(path: str | Path) -> dict[str, Any]:
     """Read an NXcanSAS HDF5 file and return a profile dict.
@@ -1552,42 +1605,60 @@ def read_nxcansas_h5(path: str | Path) -> dict[str, Any]:
         q_unit: str | None = None
         q_unit_raw = ""
         q_unit_declared = False
+        matched_entry: Any = None
+        visited_groups: set[Any] = set()
 
-        def _find_sasdata(group: Any) -> bool:
+        def _is_sasentry(group: Any) -> bool:
+            cls = _decode_h5_text(group.attrs.get("canSAS_class", "")).strip()
+            nx_cls = _decode_h5_text(group.attrs.get("NX_class", "")).strip()
+            group_name = group.name.rsplit("/", 1)[-1].lower()
+            return cls == "SASentry" or nx_cls == "NXentry" or group_name.startswith("sasentry")
+
+        def _find_sasdata(group: Any, current_entry: Any = None, depth: int = 0) -> bool:
             nonlocal q_ds, i_ds, e_ds, intensity_unit, i_dev_unit
-            nonlocal q_unit, q_unit_raw, q_unit_declared
-            cls = group.attrs.get("canSAS_class", "")
-            if isinstance(cls, bytes):
-                cls = cls.decode()
-            if cls == "SASdata" or group.name.rsplit("/", 1)[-1].startswith("sasdata"):
-                if "Q" in group and "I" in group:
+            nonlocal q_unit, q_unit_raw, q_unit_declared, matched_entry
+            if depth > 32:
+                return False
+            group_key = getattr(group, "ref", group.name)
+            if group_key in visited_groups:
+                return False
+            visited_groups.add(group_key)
+            entry_scope = group if _is_sasentry(group) else current_entry
+            cls = _decode_h5_text(group.attrs.get("canSAS_class", "")).strip()
+            if cls == "SASdata" or group.name.rsplit("/", 1)[-1].lower().startswith("sasdata"):
+                if (
+                    "Q" in group
+                    and "I" in group
+                    and isinstance(group["Q"], h5py.Dataset)
+                    and isinstance(group["I"], h5py.Dataset)
+                ):
                     q_ds = group["Q"][()]
                     i_ds = group["I"][()]
-                    raw_q_unit = group["Q"].attrs.get(
-                        "units", group["Q"].attrs.get("unit", "")
+                    raw_q_unit = _decode_h5_text(
+                        group["Q"].attrs.get("units", group["Q"].attrs.get("unit", ""))
                     )
-                    if isinstance(raw_q_unit, bytes):
-                        raw_q_unit = raw_q_unit.decode("utf-8", errors="replace")
-                    q_unit_declared = bool(str(raw_q_unit or "").strip())
+                    q_unit_declared = bool(raw_q_unit.strip())
                     q_unit = canonicalize_q_unit(raw_q_unit)
-                    q_unit_raw = str(raw_q_unit or "") if q_unit is None else ""
-                    raw_unit = group["I"].attrs.get("units", "")
-                    if isinstance(raw_unit, bytes):
-                        raw_unit = raw_unit.decode("utf-8", errors="replace")
-                    intensity_unit = str(raw_unit or "").strip()
-                    if "Idev" in group:
+                    q_unit_raw = raw_q_unit if q_unit is None else ""
+                    raw_unit = _decode_h5_text(
+                        group["I"].attrs.get("units", group["I"].attrs.get("unit", ""))
+                    )
+                    intensity_unit = raw_unit.strip()
+                    if "Idev" in group and isinstance(group["Idev"], h5py.Dataset):
                         e_ds = group["Idev"][()]
-                        raw_i_dev_unit = group["Idev"].attrs.get("units", "")
-                        if isinstance(raw_i_dev_unit, bytes):
-                            raw_i_dev_unit = raw_i_dev_unit.decode(
-                                "utf-8", errors="replace"
-                            )
-                        i_dev_unit = str(raw_i_dev_unit or "").strip()
+                        raw_i_dev_unit = _decode_h5_text(
+                            group["Idev"].attrs.get("units", group["Idev"].attrs.get("unit", ""))
+                        )
+                        i_dev_unit = raw_i_dev_unit.strip()
+                    matched_entry = entry_scope
                     return True
             for key in group:
-                item = group[key]
-                if hasattr(item, "keys"):  # is a group
-                    if _find_sasdata(item):
+                try:
+                    item = group[key]
+                except KeyError:
+                    continue
+                if isinstance(item, h5py.Group):
+                    if _find_sasdata(item, entry_scope, depth + 1):
                         return True
             return False
 
@@ -1596,9 +1667,7 @@ def read_nxcansas_h5(path: str | Path) -> dict[str, Any]:
         def _collect_operator_provenance(_name: str, item: Any) -> None:
             if not isinstance(item, h5py.Group):
                 return
-            cls = item.attrs.get("canSAS_class", "")
-            if isinstance(cls, bytes):
-                cls = cls.decode("utf-8", errors="replace")
+            cls = _decode_h5_text(item.attrs.get("canSAS_class", "")).strip()
             group_name = item.name.rsplit("/", 1)[-1].lower()
             if cls != "SASprocess" and not group_name.startswith("sasprocess"):
                 return
@@ -1615,13 +1684,14 @@ def read_nxcansas_h5(path: str | Path) -> dict[str, Any]:
                     value = str(raw)
                 operator_provenance[key] = value.strip()
 
-        f.visititems(_collect_operator_provenance)
+        provenance_root = matched_entry if matched_entry is not None else f
+        provenance_root.visititems(_collect_operator_provenance)
+    if q_ds is None or i_ds is None:
+        raise ValueError(f"Cannot find SASdata/Q,I datasets in {p.name}")
     if not q_unit_declared:
         raise ValueError(f"NXcanSAS Q unit is required: {p.name}")
     if q_unit_raw:
         raise ValueError(f"NXcanSAS contains unsupported Q unit: {p.name}")
-    if q_ds is None or i_ds is None:
-        raise ValueError(f"Cannot find SASdata/Q,I datasets in {p.name}")
 
     x = np.asarray(q_ds, dtype=np.float64)
     intensity = np.asarray(i_ds, dtype=np.float64)
@@ -1687,7 +1757,6 @@ _ACQ_TIME_KEYS = [
     # common synchrotron / area detector header keys (case-insensitive after norm)
     "starttime",
     "acquisitiontime",
-    "acqtime",
     "exposurestart",
     "startdate",
     "collectiontime",
@@ -1699,6 +1768,51 @@ _ACQ_TIME_KEYS = [
     "epoc",
     "mtime",  # last resort in some detectors
 ]
+
+_NON_TIMESTAMP_TIME_KEYS = frozenset(
+    {
+        "exposuretime",
+        "exposureperiod",
+        "counttime",
+        "acqtime",
+        "livetime",
+        "realtime",
+        "deadtime",
+        "dwelltime",
+        "frametime",
+        "integrationtime",
+        "readouttime",
+        "shuttertime",
+    }
+)
+_NON_TIMESTAMP_SUBSTRINGS = (
+    "exposure",
+    "period",
+    "duration",
+    "dwell",
+    "counttime",
+    "acqtime",
+    "livetime",
+    "deadtime",
+    "readout",
+)
+_CALENDAR_OR_CLOCK_HINT = re.compile(
+    r"(?:\d{4}[-/]\d{1,2}[-/]\d{1,2}"
+    r"|\d{1,2}[-/]\d{1,2}[-/]\d{2,4}"
+    r"|\d{1,2}:\d{2}"
+    r"|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec|"
+    r"mon|tue|wed|thu|fri|sat|sun)\b)",
+    re.IGNORECASE,
+)
+
+
+def _is_non_timestamp_key(normalized_key: str) -> bool:
+    if normalized_key in _NON_TIMESTAMP_TIME_KEYS:
+        return True
+    if normalized_key == "exposurestart":
+        return False
+    return any(part in normalized_key for part in _NON_TIMESTAMP_SUBSTRINGS)
+
 
 def _try_parse_datetime(value: Any) -> float | None:
     """Best-effort conversion of many date/time header formats to unix timestamp."""
@@ -1716,7 +1830,7 @@ def _try_parse_datetime(value: Any) -> float | None:
                 return seconds
         return None
 
-    if value is None:
+    if value is None or isinstance(value, (bool, np.bool_)):
         return None
     if isinstance(value, (int, float, np.number)):
         return parse_numeric_epoch(float(value))
@@ -1761,7 +1875,10 @@ def _try_parse_datetime(value: Any) -> float | None:
     except Exception:
         pass
 
-    # dateutil is the most robust fallback (optional dependency)
+    # dateutil is the most robust fallback (optional dependency), but guard
+    # against fabricating today's date from bare duration strings like "1.0 s".
+    if _CALENDAR_OR_CLOCK_HINT.search(s) is None:
+        return None
     try:
         from dateutil import parser as du_parser  # type: ignore
 
@@ -1781,25 +1898,28 @@ def extract_acquisition_timestamp(
     """Extract acquisition / start time from a heterogeneous instrument header.
 
     Returns a unix timestamp (seconds since epoch) when successful, otherwise None.
-    This is intentionally best-effort and used primarily for same-机时 grouping.
+    This is intentionally best-effort and used primarily for same-session grouping.
     """
     if not header:
         return fallback_mtime
 
-    # Build normalized lookup
+    # Build normalized lookup (stripping hyphens, underscores, spaces, slashes)
     norm: dict[str, Any] = {}
     for k, v in header.items():
-        nk = str(k).strip().lower().replace("_", "").replace(" ", "").replace("/", "")
-        norm[nk] = v
+        nk = norm_key(k).replace("/", "")
+        if nk:
+            norm[nk] = v
 
     for key in _ACQ_TIME_KEYS:
-        if key in norm:
+        if key in norm and not _is_non_timestamp_key(key):
             ts = _try_parse_datetime(norm[key])
             if ts is not None:
                 return ts
 
-        # also try contains match for longer keys
+        # also try contains match for longer keys, excluding exposure/duration fields
         for nk, nv in norm.items():
+            if _is_non_timestamp_key(nk):
+                continue
             if key in nk and len(nk) <= len(key) + 8:
                 ts = _try_parse_datetime(nv)
                 if ts is not None:

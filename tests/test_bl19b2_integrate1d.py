@@ -726,3 +726,123 @@ def test_resume_rejects_tampered_profile(tmp_path: Path, monkeypatch: pytest.Mon
     profile.write_text(profile.read_text(encoding="utf-8") + "0,0\n", encoding="utf-8")
     with pytest.raises(ValueError, match="profile checksum mismatch"):
         integration.run_bl19b2_integrate1d(integration.Integrate1DConfig(package))
+
+
+def test_integration_recovers_from_crash_between_signature_and_snapshots(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    package, _manifest = _build_package(tmp_path)
+    ai = SimpleNamespace(
+        integrate1d=lambda image, npt, **kwargs: SimpleNamespace(
+            radial=np.linspace(0.001, 1.0, npt), intensity=np.linspace(2.0, 3.0, npt)
+        )
+    )
+    monkeypatch.setattr(integration, "_load_integrator", lambda _path: ai)
+    monkeypatch.setattr(integration, "_load_validate_edf", lambda *args: np.ones((2, 2)))
+    monkeypatch.setattr(integration, "_version", lambda _name: "test-pyfai")
+
+    # Run once to capture the valid run_signature.json, then simulate crash right after writing it.
+    integration.run_bl19b2_integrate1d(integration.Integrate1DConfig(package))
+    out = package / "integration"
+    sig_bytes = (out / "config" / "run_signature.json").read_bytes()
+    shutil.rmtree(out)
+    (out / "config").mkdir(parents=True)
+    (out / ".saxsabs-incomplete").write_text("1D publication in progress\n", encoding="utf-8")
+    (out / "config" / "run_signature.json").write_bytes(sig_bytes)
+
+    resumed = integration.run_bl19b2_integrate1d(integration.Integrate1DConfig(package, resume=True))
+    assert resumed["processed"] == 1
+    assert not (out / ".saxsabs-incomplete").exists()
+
+
+def test_integration_discards_stale_finalization_temps_before_checksums(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    package, _manifest = _build_package(tmp_path)
+    ai = SimpleNamespace(
+        integrate1d=lambda image, npt, **kwargs: SimpleNamespace(
+            radial=np.linspace(0.001, 1.0, npt), intensity=np.ones(npt)
+        )
+    )
+    monkeypatch.setattr(integration, "_load_integrator", lambda _path: ai)
+    monkeypatch.setattr(integration, "_load_validate_edf", lambda *args: np.ones((2, 2)))
+    monkeypatch.setattr(integration, "_version", lambda _name: "test-pyfai")
+
+    integration.run_bl19b2_integrate1d(integration.Integrate1DConfig(package))
+    out = package / "integration"
+    (out / "manifests" / "checksums.sha256.csv").unlink()
+    (out / "config" / "completion.json").unlink()
+    stale_cs = out / "manifests" / ".checksums.sha256.csv.tmp"
+    stale_comp = out / "config" / ".completion.json.tmp"
+    stale_cs.write_bytes(b"interrupted checksums")
+    stale_comp.write_bytes(b"interrupted completion")
+
+    integration.run_bl19b2_integrate1d(integration.Integrate1DConfig(package))
+    cs_text = (out / "manifests" / "checksums.sha256.csv").read_text(encoding="utf-8")
+    assert ".tmp" not in cs_text
+    assert not stale_cs.exists()
+    assert not stale_comp.exists()
+
+    # Subsequent resume must succeed without checksum drift.
+    resumed = integration.run_bl19b2_integrate1d(integration.Integrate1DConfig(package))
+    assert resumed["skipped"] == 1
+
+
+def test_integration_relocated_output_resumes_and_reports_nan_std_for_single_frame(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    package, manifest = _build_package(tmp_path, signed_contract=True)
+    metadata_path = next((package / "metadata").rglob("*.json"))
+    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    metadata["outputs"]["edf"] = "images_edf/problem/sample_00001_abs2d_cm-1.edf"
+    metadata["mask"]["npy"] = "masks/bl19b2_mask.npy"
+    metadata["geometry"]["poni"] = "config/geometry/geometry.poni"
+    metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
+    with manifest.open(encoding="utf-8", newline="") as stream:
+        rows = list(csv.DictReader(stream))
+    rows[0]["edf"] = "images_edf/problem/sample_00001_abs2d_cm-1.edf"
+    rows[0]["metadata"] = "metadata/problem/sample_00001_abs2d.json"
+    with manifest.open("w", newline="", encoding="utf-8") as stream:
+        writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+
+    ai = SimpleNamespace(
+        integrate1d=lambda image, npt, **kwargs: SimpleNamespace(
+            radial=np.linspace(0.001, 1.0, npt), intensity=np.full(npt, 5.0)
+        )
+    )
+    monkeypatch.setattr(integration, "_load_integrator", lambda _path: ai)
+    monkeypatch.setattr(integration, "_load_validate_edf", lambda *args: np.ones((2, 2)))
+    monkeypatch.setattr(integration, "_version", lambda _name: "test-pyfai")
+
+    integration.run_bl19b2_integrate1d(integration.Integrate1DConfig(package))
+    mean_rows = list(
+        csv.DictReader(
+            (package / "integration" / "matrices" / "problem" / "mean_profile.csv").open(
+                encoding="utf-8", newline=""
+            )
+        )
+    )
+    assert np.isnan(float(mean_rows[0]["I_abs_std_cm^-1"]))
+
+    moved = tmp_path / "relocated-package"
+    shutil.copytree(package, moved)
+    resumed = integration.run_bl19b2_integrate1d(integration.Integrate1DConfig(moved))
+    assert resumed["skipped"] == 1
+    assert resumed["processed"] == 0
+
+
+def test_integration_rejects_explicit_config_conflicting_with_2d_contract(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    package, _manifest = _build_package(tmp_path)
+    monkeypatch.setattr(integration, "_load_integrator", lambda _path: object())
+    with pytest.raises(ValueError, match="correct_solid_angle conflicts"):
+        integration.run_bl19b2_integrate1d(
+            integration.Integrate1DConfig(package, correct_solid_angle=False)
+        )
+    with pytest.raises(ValueError, match="polarization_factor conflicts"):
+        integration.run_bl19b2_integrate1d(
+            integration.Integrate1DConfig(package, polarization_factor=0.5)
+        )

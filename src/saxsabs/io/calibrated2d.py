@@ -77,6 +77,10 @@ def build_absolute_detector_image(
     ``(sample-dark)/norm_sample - alpha*(background-dark)/norm_background``.
     """
     img = np.asarray(img_net, dtype=np.float64)
+    if isinstance(k_factor, (bool, np.bool_)):
+        raise ValueError("k_factor must be finite and > 0")
+    if isinstance(thickness_cm, (bool, np.bool_)):
+        raise ValueError("thickness_cm must be finite and > 0")
     k_val = float(k_factor)
     d_val = float(thickness_cm)
     if not np.isfinite(k_val) or k_val <= 0:
@@ -166,9 +170,11 @@ def _json_safe(value: Any) -> Any:
     if isinstance(value, Path):
         return str(value)
     if isinstance(value, np.ndarray):
-        return value.tolist()
+        return _json_safe(value.tolist())
     if isinstance(value, np.generic):
-        return value.item()
+        return _json_safe(value.item())
+    if isinstance(value, float) and not np.isfinite(value):
+        return None
     return value
 
 
@@ -275,8 +281,13 @@ def write_calibrated2d_package(config: Calibrated2DExportConfig) -> Calibrated2D
     sample_id = make_sample_id(raw_sample_id, config.raw_sample_path)
     # Keep caller-provided hashed ids stable; avoid double-hashing.
     if re.search(r"_[0-9a-f]{8}(?:_rerun[1-9][0-9]*)?$", raw_sample_id):
-        if "/" in raw_sample_id or "\\" in raw_sample_id:
-            raise ValueError("sample_id must not contain path separators")
+        if (
+            not re.fullmatch(r"[A-Za-z0-9._-]+", raw_sample_id)
+            or ".." in raw_sample_id
+            or raw_sample_id.startswith(".")
+            or raw_sample_id.endswith(".")
+        ):
+            raise ValueError("sample_id contains unsafe path characters")
         sample_id = raw_sample_id
 
     image = np.asarray(config.image)
@@ -334,7 +345,13 @@ def write_calibrated2d_package(config: Calibrated2DExportConfig) -> Calibrated2D
     }
     metadata_dir = metadata_path.parent
     user_meta = _json_safe(dict(config.metadata or {}))
-    integration_policy = dict(user_meta.get("integration_policy", {}))
+    raw_policy = user_meta.get("integration_policy")
+    if raw_policy is None:
+        integration_policy: dict[str, Any] = {}
+    elif isinstance(raw_policy, dict):
+        integration_policy = dict(raw_policy)
+    else:
+        raise ValueError("integration_policy metadata must be a mapping")
     flat_applied = bool(integration_policy.get("flat_applied_in_image", False))
     correct_solid = bool(integration_policy.get("correctSolidAngle", False))
     polarization = integration_policy.get("polarization_factor")
@@ -408,7 +425,7 @@ def write_calibrated2d_package(config: Calibrated2DExportConfig) -> Calibrated2D
         )
         shutil.copy2(poni_src, staged[poni_out_path])
         staged[metadata_path].write_text(
-            json.dumps(_json_safe(meta), indent=2, ensure_ascii=False),
+            json.dumps(_json_safe(meta), indent=2, ensure_ascii=False, allow_nan=False),
             encoding="utf-8",
         )
     except BaseException:
