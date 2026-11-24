@@ -3,64 +3,42 @@
 ## Layers
 
 ```
-┌─────────────────────────────────────────────────┐
-│  saxsabs_workbench.py   (launcher + logging)    │
-│  SASAbs.py              (tkinter GUI, bilingual)│
-├─────────────────────────────────────────────────┤
-│  saxsabs.cli            (headless CLI, 12 cmds) │
-│  saxsabs.workbench_launcher (installed launcher)│
-├─────────────────────────────────────────────────┤
-│  saxsabs.core.discovery (smart scan & pairing)  │
-│  saxsabs.core.calibration_profile (v1 + cache)  │
-│  saxsabs.core.calibration_engine (1D/2D session)│
-│  saxsabs.core.normalization  (monitor norms)    │
-│  saxsabs.core.calibration    (K-factor est.)    │
-│  saxsabs.core.material_attenuation (NIST 30 keV)│
-│  saxsabs.core.mu_calculator  (Elam diagnostic μ)│
-│  saxsabs.core.intensity_state (1D ledger)       │
-│  saxsabs.core.workbench_preflight_gate          │
-│  saxsabs.core.buffer_subtraction (BioSAXS)      │
-│  saxsabs.core.fluorescence_subtraction (1D)     │
-│  saxsabs.workflows.bl19b2_abs2d / integrate1d   │
-│  saxsabs.io.parsers          (header + 1D I/O)  │
-│  saxsabs.io.writers          (canSAS/NXcanSAS)  │
-│  saxsabs.constants           (standards registry)│
-└─────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────┐
+│  saxsabs.workbench       (modular Tk GUI package)        │
+│    app / tab_calibration / tab_batch / tab_external1d    │
+│    dialogs / helpers / ui_helpers / style / help / i18n  │
+│    launcher  (+ root shims: SASAbs.py, saxs_mpl_style.py,│
+│      saxs_gui_help.py, saxsabs_workbench.py{,w})         │
+├──────────────────────────────────────────────────────────┤
+│  saxsabs.cli             (headless CLI, 12 subcommands)  │
+│  saxsabs.workbench_launcher / workbench_help_text (shims)│
+├──────────────────────────────────────────────────────────┤
+│  saxsabs.core            (pure computation & engine)     │
+│    discovery / calibration_profile / calibration_engine  │
+│    normalization / calibration / material_attenuation    │
+│    mu_calculator / intensity_state / buffer_subtraction  │
+│    fluorescence_subtraction / uncertainty / preflight    │
+│    internal: _atomic, _profile_math, _validation,        │
+│              _engine_io, _engine_batch                   │
+│  saxsabs.workflows       (lazy exports + BL19B2 runners) │
+│    bl19b2_abs2d / bl19b2_integrate1d / _output_lock      │
+│    internal: _bl19b2/{common,control_inputs,geometry,    │
+│                       outputs,provenance,resume,         │
+│                       uncertainty}                       │
+│  saxsabs.io              (parsers, writers, 2D export)   │
+│    parsers (+ _parsers/{headers,columns,tables,cansas})  │
+│    writers / calibrated2d / detector_images              │
+│  saxsabs.constants       (standards registry)            │
+└──────────────────────────────────────────────────────────┘
 ```
 
-- **`saxsabs_workbench.py`**: application launcher with CLI flags (`--lang`, `--session`, `--version`), structured logging, and graceful error handling. Dynamically loads `SASAbs.py`.
-- **`SASAbs.py`**: redesigned production GUI (tkinter) with full bilingual (中文 / English)
-	internationalisation, harmonized Light/Dark themes, guided workflow steppers,
-	smart folder auto-detection, reusable `saxsabs.calibration_profile.v1` profile
-	management, multi-background capillary subtraction, and integrated calibration workflows.
-- **`src/saxsabs/core`**: pure computation and reusable calibration-system logic
-	(smart dataset discovery & reference pairing, portable `CalibrationProfile`
-	with SHA-256 fingerprinting and thread-safe `CalibrationAssetCache`, unified
-	`CalibrationSession` for 1D/2D batch runs, normalization, robust K-factor
-	estimation, fingerprinted NIST 30 keV material attenuation, xraydb/Elam
-	diagnostic attenuation, 1D intensity/correction state, Workbench preflight
-	fingerprints, buffer subtraction, and optional 1D fluorescence subtraction).
-	No GUI side-effects — deterministic, lazy on optional deps, and testable.
-- **`src/saxsabs/io`**: robust input parsing plus standard-format writers
-	(canSAS XML and NXcanSAS HDF5).
-- **`src/saxsabs/cli.py`**: twelve headless subcommands: six focused utilities
-  (`norm-factor`, `parse-header`, `parse-external1d`, `estimate-k`,
-  `subtract-buffer`, `subtract-fluorescence`), four reusable calibration-system
-  commands (`discover`, `profile-inspect`, `calibrate-1d-batch`,
-  `calibrate-2d-batch`), the safety-first `bl19b2-abs2d`
-  workflow, and the explicit `bl19b2-abs2d-v1-legacy` migration entry.
-  `estimate-k`, `subtract-buffer`, `subtract-fluorescence`, and batch 1D
-  calibration apply the intensity-state gates; the first three utilities remain
-  thin parsers/calculators. The legacy entry requires explicit monitor and
-  thickness semantics and never silently restores v1 defaults.
-- **`src/saxsabs/constants.py`**: pluggable reference-standard registry
-	(SRM 3600, water, custom curves).
-- **`src/saxsabs/workbench_launcher.py`**: packaged launcher used by
-	`saxsabs-workbench` entry point.
-- **`src/saxsabs/workflows`**: strict BL19B2 2D absolute-correction and 1D
-  integration workflows. These are the campaign-grade provenance baseline;
-  the Workbench still contains separate orchestration/scientific callbacks and
-  is not yet an equivalent GUI front end to these runners.
+- **`src/saxsabs/workbench/`**: modular desktop Workbench package containing `app.py` (`SAXSAbsWorkbenchApp`), tab mixins (`tab_calibration.py`, `tab_batch.py`, `tab_external1d.py`), `dialogs.py`, `helpers.py`, `ui_helpers.py`, `style.py`, `help.py`, `help_text.py`, `i18n.py`, `launcher.py`, and `_runtime.py`. Root files (`SASAbs.py`, `saxs_mpl_style.py`, `saxs_gui_help.py`, `saxsabs_workbench.py`, `saxsabs_workbench.pyw`) and package-level shims (`saxsabs.workbench_launcher`, `saxsabs.workbench_help_text`) remain backwards-compatible entry points and re-export facades.
+- **`src/saxsabs/core/`**: pure computation and reusable calibration-system logic (smart dataset discovery & reference pairing, portable `CalibrationProfile` with SHA-256 fingerprinting and thread-safe `CalibrationAssetCache`, unified `CalibrationSession` for 1D/2D batch runs, normalization, robust K-factor estimation, fingerprinted NIST 30 keV material attenuation, xraydb/Elam diagnostic attenuation, 1D intensity/correction state, Workbench preflight fingerprints, buffer subtraction, and optional 1D fluorescence subtraction). Shared internal helpers live in `_atomic.py`, `_profile_math.py`, `_validation.py`, `_engine_io.py`, and `_engine_batch.py`. No GUI side-effects — deterministic, lazy on optional deps, and testable.
+- **`src/saxsabs/io/`**: robust input parsing (`parsers.py`, backed by `_parsers/{headers,columns,tables,cansas}.py`), close-safe detector image reading (`detector_images.py`), transactional calibrated-2D export (`calibrated2d.py`), and standard-format writers (`writers.py`: canSAS XML and NXcanSAS HDF5).
+- **`src/saxsabs/cli.py`**: twelve headless subcommands dispatched through focused handlers: six focused utilities (`norm-factor`, `parse-header`, `parse-external1d`, `estimate-k`, `subtract-buffer`, `subtract-fluorescence`), four reusable calibration-system commands (`discover`, `profile-inspect`, `calibrate-1d-batch`, `calibrate-2d-batch`), the safety-first `bl19b2-abs2d` workflow, and the explicit `bl19b2-abs2d-v1-legacy` migration entry. `estimate-k`, `subtract-buffer`, `subtract-fluorescence`, and batch 1D calibration apply the intensity-state gates; the first three utilities remain thin parsers/calculators. The legacy entry requires explicit monitor and thickness semantics and never silently restores v1 defaults.
+- **`src/saxsabs/constants.py`**: pluggable reference-standard registry (SRM 3600, water, custom curves).
+- **`src/saxsabs/workflows/`**: strict BL19B2 2D absolute-correction (`bl19b2_abs2d.py`, backed by `_bl19b2/*`) and 1D integration (`bl19b2_integrate1d.py`) workflows with OS package locking (`_output_lock.py`) and PEP 562 lazy top-level exports in `saxsabs.workflows`. These are the campaign-grade provenance baseline; the Workbench still contains separate orchestration/scientific callbacks and is not yet an equivalent GUI front end to these runners.
+- **`scripts/`**: repository maintenance, CI check selection (`select_checks.py`), benchmark, and JOSS/release validation scripts sharing common metadata parsing in `scripts/_metadata.py`.
 
 ## Release-safety contracts
 
