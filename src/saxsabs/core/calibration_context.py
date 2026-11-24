@@ -15,7 +15,10 @@ from saxsabs.constants import (
     get_reference_data,
 )
 
+from ._validation import coerce_strict_int, is_bool_like
 from .calibration import SRM3600_CERTIFIED_THICKNESS_CM
+
+MAX_BACKGROUND_TRANSMISSION = 1.1
 
 
 SRM3600_REFERENCE_MODEL_ID = "NIST_SRM3600_CERTIFICATE_TABLE_1"
@@ -60,6 +63,8 @@ def sha256_file(path: str | Path) -> str:
 def _canonical_float_vector(values: Iterable[object], *, field_name: str) -> list[str]:
     result: list[str] = []
     for value in values:
+        if is_bool_like(value):
+            raise ValueError(f"{field_name} must contain only finite real values, not bool")
         number = float(value)
         if not math.isfinite(number):
             raise ValueError(f"{field_name} must contain only finite values")
@@ -185,28 +190,63 @@ def _require_ordered_sequence(
     return tuple(value)
 
 
-def _validate_positive(value: float | None, *, field_name: str) -> None:
+def _coerce_optional_positive(value: object, *, field_name: str) -> float | None:
     if value is None:
-        return
+        return None
+    if is_bool_like(value):
+        raise ValueError(f"{field_name} must be finite and > 0, or null when unavailable")
     number = float(value)
     if not math.isfinite(number) or number <= 0:
         raise ValueError(f"{field_name} must be finite and > 0, or null when unavailable")
+    return number
 
 
-def _validate_non_negative(value: float | None, *, field_name: str) -> None:
+def _coerce_required_positive(value: object, *, field_name: str) -> float:
+    if value is None or is_bool_like(value):
+        raise ValueError(f"{field_name} entries must be finite and > 0")
+    number = float(value)
+    if not math.isfinite(number) or number <= 0:
+        raise ValueError(f"{field_name} entries must be finite and > 0")
+    return number
+
+
+def _coerce_optional_non_negative(value: object, *, field_name: str) -> float | None:
     if value is None:
-        return
+        return None
+    if is_bool_like(value):
+        raise ValueError(f"{field_name} must be finite and >= 0, or null when unavailable")
     number = float(value)
     if not math.isfinite(number) or number < 0:
         raise ValueError(f"{field_name} must be finite and >= 0, or null when unavailable")
+    return number
 
 
-def _validate_transmission(value: float | None, *, field_name: str) -> None:
+def _coerce_optional_transmission(value: object, *, field_name: str) -> float | None:
     if value is None:
-        return
+        return None
+    if is_bool_like(value):
+        raise ValueError(f"{field_name} must be finite and in (0, 1], or null when unavailable")
     number = float(value)
     if not math.isfinite(number) or number <= 0 or number > 1:
         raise ValueError(f"{field_name} must be finite and in (0, 1], or null when unavailable")
+    return number
+
+
+def _coerce_required_background_transmission(value: object, *, field_name: str) -> float:
+    # Noisy empty-beam / NIST blank transmission measurements can slightly exceed
+    # unity (e.g. 1.008 within blank_transmission_tolerance). Preserve the true
+    # measured value rather than clamping it to 1.0, while still rejecting
+    # non-positive or unphysically large values.
+    if value is None or is_bool_like(value):
+        raise ValueError(
+            f"{field_name} entries must be finite and in (0, {MAX_BACKGROUND_TRANSMISSION}]"
+        )
+    number = float(value)
+    if not math.isfinite(number) or number <= 0 or number > MAX_BACKGROUND_TRANSMISSION:
+        raise ValueError(
+            f"{field_name} entries must be finite and in (0, {MAX_BACKGROUND_TRANSMISSION}]"
+        )
+    return number
 
 
 def _validate_optional_text(value: str | None, *, field_name: str) -> None:
@@ -273,8 +313,12 @@ class CalibrationContext:
         if poni_sha256 is None:
             raise ValueError("poni_sha256 is required")
         object.__setattr__(self, "poni_sha256", poni_sha256)
+        if not isinstance(self.correct_solid_angle, bool):
+            raise ValueError("correct_solid_angle must be a bool")
         standard_key = normalize_standard_key(self.standard_key)
         object.__setattr__(self, "standard_key", standard_key)
+        if is_bool_like(self.standard_thickness_cm):
+            raise ValueError("standard_thickness_cm must be finite and > 0")
         thickness = float(self.standard_thickness_cm)
         object.__setattr__(self, "standard_thickness_cm", thickness)
         if not math.isfinite(thickness) or thickness <= 0:
@@ -289,9 +333,12 @@ class CalibrationContext:
                 "SRM 3600 standard_thickness_cm must equal the certified 0.1055 cm"
             )
         if self.polarization_factor is not None:
+            if is_bool_like(self.polarization_factor):
+                raise ValueError("polarization_factor must be finite and between -1 and 1")
             factor = float(self.polarization_factor)
             if not math.isfinite(factor) or factor < -1 or factor > 1:
                 raise ValueError("polarization_factor must be finite and between -1 and 1")
+            object.__setattr__(self, "polarization_factor", factor)
 
         for field_name in _ORDERED_PROVENANCE_SEQUENCE_FIELDS:
             object.__setattr__(
@@ -334,24 +381,36 @@ class CalibrationContext:
             )
             object.__setattr__(self, field_name, normalized_values)
 
-        _validate_positive(self.standard_monitor, field_name="standard_monitor")
-        _validate_positive(self.standard_exposure_s, field_name="standard_exposure_s")
-        _validate_transmission(
-            self.standard_transmission,
-            field_name="standard_transmission",
+        object.__setattr__(
+            self,
+            "standard_monitor",
+            _coerce_optional_positive(self.standard_monitor, field_name="standard_monitor"),
         )
-        for field_name, values, validator in (
-            ("background_monitors", self.background_monitors, _validate_positive),
+        object.__setattr__(
+            self,
+            "standard_exposure_s",
+            _coerce_optional_positive(self.standard_exposure_s, field_name="standard_exposure_s"),
+        )
+        object.__setattr__(
+            self,
+            "standard_transmission",
+            _coerce_optional_transmission(
+                self.standard_transmission,
+                field_name="standard_transmission",
+            ),
+        )
+        for field_name, values, coercer in (
+            ("background_monitors", self.background_monitors, _coerce_required_positive),
             (
                 "background_transmissions",
                 self.background_transmissions,
-                _validate_transmission,
+                _coerce_required_background_transmission,
             ),
-            ("background_exposure_s", self.background_exposure_s, _validate_positive),
-            ("dark_exposure_s", self.dark_exposure_s, _validate_positive),
+            ("background_exposure_s", self.background_exposure_s, _coerce_required_positive),
+            ("dark_exposure_s", self.dark_exposure_s, _coerce_required_positive),
         ):
-            for value in values:
-                validator(value, field_name=field_name)
+            coerced_values = tuple(coercer(value, field_name=field_name) for value in values)
+            object.__setattr__(self, field_name, coerced_values)
 
         background_count = len(self.background_data_sha256)
         for field_name, values in (
@@ -367,6 +426,8 @@ class CalibrationContext:
             raise ValueError("dark_exposure_s must have one value per dark_data_sha256 entry")
 
         if self.water_temperature_C is not None:
+            if is_bool_like(self.water_temperature_C):
+                raise ValueError("water_temperature_C must be finite and in [4, 40] degC")
             temperature = float(self.water_temperature_C)
             if not math.isfinite(temperature) or temperature < 4 or temperature > 40:
                 raise ValueError("water_temperature_C must be finite and in [4, 40] degC")
@@ -374,6 +435,8 @@ class CalibrationContext:
         if self.q_window is not None:
             if len(self.q_window) != 2:
                 raise ValueError("q_window must contain exactly two values")
+            if any(is_bool_like(value) for value in self.q_window):
+                raise ValueError("q_window must contain finite increasing non-negative values")
             q_min, q_max = (float(value) for value in self.q_window)
             if (
                 not math.isfinite(q_min)
@@ -394,30 +457,50 @@ class CalibrationContext:
             "robust_estimator",
         ):
             _validate_optional_text(getattr(self, field_name), field_name=field_name)
-        _validate_non_negative(
-            self.background_scale_alpha,
-            field_name="background_scale_alpha",
+        object.__setattr__(
+            self,
+            "background_scale_alpha",
+            _coerce_optional_non_negative(
+                self.background_scale_alpha,
+                field_name="background_scale_alpha",
+            ),
         )
-        _validate_positive(self.robust_mad_multiplier, field_name="robust_mad_multiplier")
-        _validate_non_negative(self.robust_positive_floor, field_name="robust_positive_floor")
-        _validate_positive(
-            self.robust_zero_mad_relative_tolerance,
-            field_name="robust_zero_mad_relative_tolerance",
+        object.__setattr__(
+            self,
+            "robust_mad_multiplier",
+            _coerce_optional_positive(
+                self.robust_mad_multiplier,
+                field_name="robust_mad_multiplier",
+            ),
+        )
+        object.__setattr__(
+            self,
+            "robust_positive_floor",
+            _coerce_optional_non_negative(
+                self.robust_positive_floor,
+                field_name="robust_positive_floor",
+            ),
+        )
+        object.__setattr__(
+            self,
+            "robust_zero_mad_relative_tolerance",
+            _coerce_optional_positive(
+                self.robust_zero_mad_relative_tolerance,
+                field_name="robust_zero_mad_relative_tolerance",
+            ),
         )
         if self.integration_npt is not None:
-            npt = int(self.integration_npt)
-            if isinstance(self.integration_npt, bool) or npt != self.integration_npt or npt < 3:
-                raise ValueError("integration_npt must be an integer >= 3, or null")
-            object.__setattr__(self, "integration_npt", npt)
+            object.__setattr__(
+                self,
+                "integration_npt",
+                coerce_strict_int("integration_npt", self.integration_npt, minimum=3),
+            )
         if self.robust_min_points is not None:
-            points = int(self.robust_min_points)
-            if (
-                isinstance(self.robust_min_points, bool)
-                or points != self.robust_min_points
-                or points < 3
-            ):
-                raise ValueError("robust_min_points must be an integer >= 3, or null")
-            object.__setattr__(self, "robust_min_points", points)
+            object.__setattr__(
+                self,
+                "robust_min_points",
+                coerce_strict_int("robust_min_points", self.robust_min_points, minimum=3),
+            )
 
         if standard_key in {"SRM3600", "Water_20C"}:
             expected = builtin_reference_identity(
@@ -456,7 +539,9 @@ class CalibrationContext:
         return cls(**normalized)
 
     def fingerprint(self) -> str:
-        payload = json.dumps(self.to_dict(), sort_keys=True, separators=(",", ":"))
+        payload = json.dumps(
+            self.to_dict(), sort_keys=True, separators=(",", ":"), allow_nan=False
+        )
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
     def provenance_missing_fields(self) -> tuple[str, ...]:

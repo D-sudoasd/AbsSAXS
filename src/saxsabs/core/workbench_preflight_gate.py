@@ -13,6 +13,8 @@ from dataclasses import asdict, dataclass, is_dataclass
 from pathlib import Path
 from typing import Any, Mapping
 
+from ._validation import coerce_strict_int, is_bool_like
+
 
 @dataclass(frozen=True)
 class WindowGeometry:
@@ -58,10 +60,7 @@ def choose_initial_window_geometry(
     }
     coerced: dict[str, int] = {}
     for name, value in values.items():
-        try:
-            number = int(value)
-        except (TypeError, ValueError) as exc:
-            raise ValueError(f"{name} must be an integer") from exc
+        number = coerce_strict_int(name, value)
         is_dimension = name.startswith(("screen_", "preferred_", "minimum_"))
         if number < 0 or (is_dimension and number == 0):
             raise ValueError(f"{name} must be positive")
@@ -90,6 +89,8 @@ def choose_initial_window_geometry(
 def format_mu_for_batch(mu_cm_inv: float) -> str:
     """Preserve scientific precision when moving a calculated mu into the GUI."""
 
+    if is_bool_like(mu_cm_inv):
+        raise ValueError("mu_cm_inv must be a real number")
     try:
         value = float(mu_cm_inv)
     except (TypeError, ValueError) as exc:
@@ -100,7 +101,7 @@ def format_mu_for_batch(mu_cm_inv: float) -> str:
 
 
 def _canonicalize(value: Any) -> Any:
-    if is_dataclass(value):
+    if is_dataclass(value) and not isinstance(value, type):
         return _canonicalize(asdict(value))
     if isinstance(value, Mapping):
         items = sorted(value.items(), key=lambda item: str(item[0]))

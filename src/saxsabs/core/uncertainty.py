@@ -13,6 +13,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from ._validation import is_bool_like
+
 
 @dataclass(frozen=True)
 class AbsoluteUncertaintyBudget:
@@ -39,7 +41,10 @@ def _broadcast_uncertainty(
     value: float | np.ndarray,
     shape: tuple[int, ...],
 ) -> np.ndarray:
-    arr = np.asarray(value, dtype=np.float64)
+    raw = np.asarray(value)
+    if is_bool_like(value) or raw.dtype.kind == "b":
+        raise ValueError(f"{name} must be numeric, not bool")
+    arr = np.asarray(raw, dtype=np.float64)
     try:
         out = np.broadcast_to(arr, shape).astype(np.float64, copy=True)
     except ValueError as exc:
@@ -193,6 +198,8 @@ def propagate_absolute_uncertainty(
     if coverage_factor is None:
         expanded = np.full(shape, np.nan, dtype=np.float64)
     else:
+        if is_bool_like(coverage_factor):
+            raise ValueError("coverage_factor must be finite and > 0")
         coverage_factor = float(coverage_factor)
         if not np.isfinite(coverage_factor) or coverage_factor <= 0:
             raise ValueError("coverage_factor must be finite and > 0")

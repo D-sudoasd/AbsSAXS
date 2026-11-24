@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import datetime
 import hashlib
+import hmac
 import json
 import math
 import os
@@ -12,6 +13,7 @@ from pathlib import Path
 from typing import Iterable, TypedDict
 import uuid
 
+from ._validation import is_bool_like
 from .calibration_context import (
     CalibrationContext,
     canonical_reference_sha256,
@@ -75,6 +77,8 @@ class CalibrationRecordLoadResult:
 def _optional_uncertainty(value: object, *, field_name: str) -> float | None:
     if value is None:
         return None
+    if is_bool_like(value):
+        raise ValueError(f"{field_name} must be finite and >= 0, or null when unknown")
     number = float(value)
     if not math.isfinite(number) or number < 0:
         raise ValueError(f"{field_name} must be finite and >= 0, or null when unknown")
@@ -84,6 +88,8 @@ def _optional_uncertainty(value: object, *, field_name: str) -> float | None:
 def _optional_coverage_factor(value: object) -> float | None:
     if value is None:
         return None
+    if is_bool_like(value):
+        raise ValueError("coverage_factor must be finite and > 0, or null when unknown")
     number = float(value)
     if not math.isfinite(number) or number <= 0:
         raise ValueError("coverage_factor must be finite and > 0, or null when unknown")
@@ -175,6 +181,8 @@ def resolve_sample_thickness_config(
 
     mode_name = str(mode or "").strip().lower()
     if mode_name == "fixed":
+        if is_bool_like(fixed_thickness_mm):
+            raise ValueError("固定样品厚度必须为有限正数")
         thickness_mm = float(fixed_thickness_mm)
         if not math.isfinite(thickness_mm) or thickness_mm <= 0:
             raise ValueError("固定样品厚度必须为有限正数")
@@ -184,6 +192,8 @@ def resolve_sample_thickness_config(
             fixed_thickness_cm=thickness_mm / 10.0,
         )
     if mode_name == "auto":
+        if is_bool_like(mu_value):
+            raise ValueError("Beer-Lambert mu 衰减系数必须为有限正数")
         text = str(mu_value if mu_value is not None else "").strip()
         if not text:
             raise ValueError("Beer-Lambert 模式要求显式输入 mu 衰减系数")
@@ -393,17 +403,25 @@ def _reference_curve_payload(
         return None
     if q is None or intensity is None:
         raise ValueError("reference q and intensity must be supplied together")
-    q_values = [float(value) for value in q]
-    intensity_values = [float(value) for value in intensity]
+    def _to_float_list(values: Iterable[object], field_name: str) -> list[float]:
+        out: list[float] = []
+        for value in values:
+            if is_bool_like(value):
+                raise ValueError(f"{field_name} must contain real numbers, not bool")
+            out.append(float(value))
+        return out
+
+    q_values = _to_float_list(q, "reference q")
+    intensity_values = _to_float_list(intensity, "reference intensity")
     standard_values = (
         None
         if standard_uncertainty is None
-        else [float(value) for value in standard_uncertainty]
+        else _to_float_list(standard_uncertainty, "reference standard uncertainty")
     )
     expanded_values = (
         None
         if expanded_uncertainty is None
-        else [float(value) for value in expanded_uncertainty]
+        else _to_float_list(expanded_uncertainty, "reference expanded uncertainty")
     )
     canonical_reference_sha256(
         q_values,
@@ -507,6 +525,8 @@ def write_calibration_record(
 
     if not isinstance(calibration_context, CalibrationContext):
         raise ValueError("a valid CalibrationContext is required")
+    if is_bool_like(k_factor):
+        raise ValueError("k_factor must be finite and > 0")
     k_value = float(k_factor)
     if not math.isfinite(k_value) or k_value <= 0:
         raise ValueError("k_factor must be finite and > 0")
@@ -578,7 +598,7 @@ def write_calibration_record(
     )
     payload: dict[str, object] = {
         "schema": CALIBRATION_RECORD_SCHEMA_V2,
-        "created_at": datetime.datetime.now().isoformat(timespec="seconds"),
+        "created_at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
         "k_factor": k_value,
         "calibration_context": calibration_context.to_dict(),
         "calibration_context_fingerprint": calibration_context.fingerprint(),
@@ -634,7 +654,10 @@ def read_calibration_record(path: str | Path) -> CalibrationRecordLoadResult:
     context_data = payload.get("calibration_context")
     if not isinstance(context_data, dict):
         raise ValueError("calibration record is missing CalibrationContext")
-    if payload.get("record_fingerprint") != _calibration_record_fingerprint(payload):
+    recorded_fp = payload.get("record_fingerprint")
+    if not isinstance(recorded_fp, str) or not hmac.compare_digest(
+        recorded_fp, _calibration_record_fingerprint(payload)
+    ):
         raise ValueError("calibration record fingerprint integrity check failed")
     try:
         context = CalibrationContext.from_dict(context_data)
@@ -648,8 +671,11 @@ def read_calibration_record(path: str | Path) -> CalibrationRecordLoadResult:
     if payload.get("calibration_context_fingerprint") != expected_context_fingerprint:
         raise ValueError("CalibrationContext fingerprint mismatch")
 
+    raw_k = payload.get("k_factor")
+    if is_bool_like(raw_k):
+        raise ValueError("calibration record k_factor must be finite and > 0")
     try:
-        k_value = float(payload.get("k_factor"))
+        k_value = float(raw_k)
     except (TypeError, ValueError) as exc:
         raise ValueError("calibration record k_factor must be finite and > 0") from exc
     if not math.isfinite(k_value) or k_value <= 0:

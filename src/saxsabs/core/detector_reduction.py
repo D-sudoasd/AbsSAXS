@@ -12,6 +12,7 @@ import math
 
 import numpy as np
 
+from ._validation import is_bool_like
 from .normalization import compute_norm_factor
 
 
@@ -37,6 +38,8 @@ class NetDetectorImage:
 
 
 def _positive_finite(name: str, value: float) -> float:
+    if is_bool_like(value):
+        raise ValueError(f"{name} must be a real number, not bool")
     try:
         out = float(value)
     except (TypeError, ValueError) as exc:
@@ -53,7 +56,7 @@ def validate_blank_transmission(
 ) -> float:
     """Require a NIST empty-beam/blank transmission consistent with unity."""
     tol = _positive_finite("blank transmission tolerance", tolerance)
-    if transmission is None:
+    if transmission is None or is_bool_like(transmission):
         raise ValueError("blank transmission is required and must be close to 1")
     try:
         value = float(transmission)

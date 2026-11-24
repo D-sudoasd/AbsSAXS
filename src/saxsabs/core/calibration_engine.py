@@ -25,6 +25,7 @@ import uuid
 import numpy as np
 
 from saxsabs.constants import get_reference_data
+from saxsabs.core._validation import coerce_positive_float, coerce_strict_int, is_bool_like
 from saxsabs.core.buffer_subtraction import subtract_buffer
 from saxsabs.core.calibration import (
     KFactorEstimationResult,
@@ -59,6 +60,7 @@ from saxsabs.core.fluorescence_subtraction import (
 )
 from saxsabs.core.intensity_state import (
     IntensityState,
+    _state_from_metadata,
     require_relative_input_for_absolute_scaling,
     serialize_correction_ledger,
 )
@@ -186,9 +188,136 @@ def _atomic_write_bytes(target: Path, data: bytes) -> None:
 
 
 def _validate_workers(workers: int) -> int:
-    if isinstance(workers, (bool, np.bool_)) or int(workers) < 1:
-        raise ValueError("workers must be an integer >= 1")
-    return min(int(workers), 32)
+    return min(coerce_strict_int("workers", workers, minimum=1), 32)
+
+
+def _optional_path(override: str | Path | None, fallback: str | None = None) -> Path | None:
+    """Resolve an optional path without letting empty strings become ``Path('.')``."""
+    raw = override if override is not None else fallback
+    if raw is None:
+        return None
+    text = str(raw).strip()
+    return Path(text) if text else None
+
+
+def _apply_declared_intensity_state(
+    parsed: Mapping[str, Any],
+    declared_intensity_state: str | None,
+    *,
+    profile_label: str,
+) -> dict[str, Any]:
+    """Supply ``declared_intensity_state`` only when file metadata omits it; fail closed on conflict."""
+    if declared_intensity_state is None or not str(declared_intensity_state).strip():
+        return dict(parsed)
+    declared_state = _state_from_metadata(declared_intensity_state)
+    if declared_state is None:
+        raise ValueError(
+            f"{profile_label}: invalid declared intensity_state: {declared_intensity_state!r}"
+        )
+
+    prov = dict(parsed.get("operator_provenance") or {})
+    if "intensity_state" in prov:
+        raw_prov_state = prov["intensity_state"]
+        if raw_prov_state is not None and str(raw_prov_state).strip():
+            parsed_prov = _state_from_metadata(raw_prov_state)
+            if parsed_prov is None:
+                raise ValueError(
+                    f"{profile_label}: file metadata contains invalid intensity_state "
+                    f"{raw_prov_state!r}; refusing override with {declared_intensity_state!r}"
+                )
+            if parsed_prov is not declared_state:
+                raise ValueError(
+                    f"{profile_label}: declared intensity_state={declared_state.value!r} conflicts "
+                    f"with explicit file metadata intensity_state={parsed_prov.value!r}"
+                )
+            return dict(parsed)
+
+    # Top-level ``intensity_state`` from read_external_1d_profile is ``ambiguous``
+    # for genuinely unlabeled files; only non-ambiguous or invalid top-level states
+    # represent conflicting evidence.
+    raw_top_state = parsed.get("intensity_state")
+    if raw_top_state is not None and str(raw_top_state).strip():
+        parsed_top = _state_from_metadata(raw_top_state)
+        if parsed_top is None:
+            raise ValueError(
+                f"{profile_label}: file metadata contains invalid intensity_state "
+                f"{raw_top_state!r}; refusing override with {declared_intensity_state!r}"
+            )
+        if parsed_top is not IntensityState.AMBIGUOUS:
+            if parsed_top is not declared_state:
+                raise ValueError(
+                    f"{profile_label}: declared intensity_state={declared_state.value!r} conflicts "
+                    f"with explicit file metadata intensity_state={parsed_top.value!r}"
+                )
+            return dict(parsed)
+
+    prov["intensity_state"] = declared_state.value
+    return {
+        **parsed,
+        "intensity_state": declared_state.value,
+        "operator_provenance": prov,
+    }
+
+
+def _resolve_2d_thickness_policy(
+    profile: CalibrationProfile,
+    sample_thickness_cm: float | None,
+    mu_cm_inv: float | None,
+) -> tuple[float | None, float | None]:
+    """Resolve mutually exclusive fixed-thickness vs Beer-Lambert policy for 2D batches."""
+    if sample_thickness_cm is not None and mu_cm_inv is not None:
+        raise ValueError("provide either sample_thickness_cm or mu_cm_inv, not both")
+    if sample_thickness_cm is not None:
+        return coerce_positive_float("sample_thickness_cm", sample_thickness_cm), None
+    if mu_cm_inv is not None:
+        return None, coerce_positive_float("mu_cm_inv", mu_cm_inv)
+
+    if profile.thickness_mode == "beer_lambert":
+        if profile.mu_cm_inv is not None:
+            return None, coerce_positive_float("mu_cm_inv", profile.mu_cm_inv)
+        raise ValueError("thickness_mode='beer_lambert' requires mu_cm_inv")
+
+    if profile.sample_thickness_cm is not None:
+        return coerce_positive_float("sample_thickness_cm", profile.sample_thickness_cm), None
+    if profile.mu_cm_inv is not None:
+        return None, coerce_positive_float("mu_cm_inv", profile.mu_cm_inv)
+    raise ValueError("provide either sample_thickness_cm or mu_cm_inv")
+
+
+def _sanitize_header_comment_text(value: Any) -> str:
+    """Keep header provenance values single-line so CSV/TSV comment framing cannot be broken."""
+    return str(value).replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
+
+
+def _describe_integration_engine(ai: Any, result: Any) -> tuple[str, str]:
+    """Return resolved ``(integration_method, integration_engine_version)`` strings."""
+    module_name = str(getattr(type(ai), "__module__", "") or "")
+    raw_method = getattr(result, "method", None)
+    if module_name.startswith("pyFAI"):
+        try:
+            import pyFAI
+
+            engine_version = f"pyFAI-{getattr(pyFAI, '__version__', 'unknown')}"
+        except ImportError:
+            engine_version = "pyFAI-unknown"
+        if raw_method is not None:
+            algo = getattr(raw_method, "algo", None)
+            impl = getattr(raw_method, "impl", None)
+            split = getattr(raw_method, "split", None)
+            parts = [str(part) for part in (split, algo, impl) if part]
+            suffix = "_".join(parts) if parts else str(raw_method)
+        else:
+            suffix = "integrate1d"
+        method_str = f"pyFAI.integrate1d:{suffix}"
+        return method_str, engine_version
+
+    class_name = type(ai).__name__
+    version = str(getattr(ai, "__version__", "") or "custom")
+    if raw_method is not None and str(raw_method).strip():
+        method_str = f"{class_name}.integrate1d:{str(raw_method).strip()}"
+    else:
+        method_str = f"{class_name}.integrate1d"
+    return method_str, version
 
 
 def _normalize_output_formats(output_formats: Sequence[str]) -> tuple[str, ...]:
@@ -296,12 +425,13 @@ def _format_1d_table_bytes(
     buf = io.StringIO(newline="")
     buf.write("# SAXSAbs calibrated absolute 1D SAXS profile\n")
     for key, value in sorted(provenance.items()):
+        safe_key = _sanitize_header_comment_text(key)
         if value is None:
-            buf.write(f"# {key}: null\n")
+            buf.write(f"# {safe_key}: null\n")
         elif isinstance(value, bool):
-            buf.write(f"# {key}: {'true' if value else 'false'}\n")
+            buf.write(f"# {safe_key}: {'true' if value else 'false'}\n")
         else:
-            buf.write(f"# {key}: {value}\n")
+            buf.write(f"# {safe_key}: {_sanitize_header_comment_text(value)}\n")
     writer = csv.writer(buf, delimiter=delimiter, lineterminator="\n")
     writer.writerow(
         [
@@ -355,7 +485,11 @@ def _write_1d_outputs(
         "operator_provenance": dict(provenance),
     }
     for fmt in formats:
-        target = resolve_output_path_for_write(base_targets[fmt], policy)
+        base_target = base_targets[fmt]
+        if policy.should_skip_existing(base_target.exists()):
+            written[fmt] = str(base_target)
+            continue
+        target = resolve_output_path_for_write(base_target, policy)
         if fmt in {"csv", "tsv"}:
             data = _format_1d_table_bytes(
                 q,
@@ -453,7 +587,9 @@ def _write_batch_reports(
     ).to_dict()
     _atomic_write_bytes(
         summary_path,
-        (json.dumps(final_payload, indent=2, ensure_ascii=False) + "\n").encode("utf-8"),
+        (
+            json.dumps(final_payload, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
+        ).encode("utf-8"),
     )
     return manifest_path, summary_path
 
@@ -657,6 +793,9 @@ class CalibrationSession:
         mask_path: str | Path | None = None,
         flat_path: str | Path | None = None,
         standard_thickness_cm: float | None = None,
+        q_ref: np.ndarray | None = None,
+        i_ref: np.ndarray | None = None,
+        i_ref_standard_uncertainty: np.ndarray | None = None,
         coverage_factor: float | None = None,
         parallelism_relative_tolerance: float | None = None,
         blank_transmission_tolerance: float = DEFAULT_BLANK_TRANSMISSION_TOLERANCE,
@@ -664,13 +803,13 @@ class CalibrationSession:
         integrator: Any | None = None,
     ) -> KFactorEstimationResult:
         """Calibrate K from 2D standard, NIST blank, dark, and geometry files."""
-        std_file = Path(standard_path or self._profile.standard_path or "")
-        bg_file = Path(background_path or self._profile.background_path or "")
-        dark_file = Path(dark_path or self._profile.dark_path or "")
-        poni_file = Path(poni_path or self._profile.poni_path or "")
-        if not str(std_file).strip() or not str(bg_file).strip() or not str(dark_file).strip():
+        std_file = _optional_path(standard_path, self._profile.standard_path)
+        bg_file = _optional_path(background_path, self._profile.background_path)
+        dark_file = _optional_path(dark_path, self._profile.dark_path)
+        poni_file = _optional_path(poni_path, self._profile.poni_path)
+        if std_file is None or bg_file is None or dark_file is None:
             raise ValueError("standard_path, background_path, and dark_path are required")
-        if integrator is None and not str(poni_file).strip():
+        if integrator is None and poni_file is None:
             raise ValueError("poni_path or an explicit integrator is required for 2D calibration")
 
         std_loaded = self._cache.get_detector_image(
@@ -719,23 +858,17 @@ class CalibrationSession:
         if eff_bg_trans is not None:
             validate_blank_transmission(eff_bg_trans, tolerance=blank_transmission_tolerance)
 
-        eff_std_thk = (
+        eff_std_thk_raw = (
             standard_thickness_cm
             if standard_thickness_cm is not None
             else self._profile.standard_thickness_cm
         )
-        if eff_std_thk is None:
+        if eff_std_thk_raw is None:
             raise ValueError("standard_thickness_cm is required for 2D calibration")
-        eff_std_thk = float(eff_std_thk)
-        if not math.isfinite(eff_std_thk) or eff_std_thk <= 0:
-            raise ValueError("standard_thickness_cm must be finite and > 0")
+        eff_std_thk = coerce_positive_float("standard_thickness_cm", eff_std_thk_raw)
 
-        eff_mask_path = Path(mask_path) if mask_path is not None else (
-            Path(self._profile.mask_path) if self._profile.mask_path else None
-        )
-        eff_flat_path = Path(flat_path) if flat_path is not None else (
-            Path(self._profile.flat_path) if self._profile.flat_path else None
-        )
+        eff_mask_path = _optional_path(mask_path, self._profile.mask_path)
+        eff_flat_path = _optional_path(flat_path, self._profile.flat_path)
         mask_arr = (
             self._load_mask_array(eff_mask_path, open_image_fn=open_image_fn)
             if eff_mask_path is not None
@@ -763,8 +896,12 @@ class CalibrationSession:
             alpha=self._profile.alpha,
         )
 
-        ai = integrator if integrator is not None else self._cache.get_integrator(poni_file)
-        q, i_rel = self._integrate_2d_image(
+        if integrator is not None:
+            ai = integrator
+        else:
+            assert poni_file is not None
+            ai = self._cache.get_integrator(poni_file)
+        q, i_rel, integration_method, integration_engine_version = self._integrate_2d_image_with_meta(
             ai,
             net.image,
             npt=self._profile.npt,
@@ -773,13 +910,14 @@ class CalibrationSession:
         )
         i_per_cm = i_rel / eff_std_thk
 
-        ref_q, ref_i = self._resolve_reference_curve(None, None)
+        ref_q, ref_i = self._resolve_reference_curve(q_ref, i_ref)
         result = estimate_k_factor_robust(
             q_meas=q,
             i_meas_per_cm=i_per_cm,
             q_ref=ref_q,
             i_ref=ref_i,
             q_window=self._profile.q_window,
+            i_ref_standard_uncertainty=i_ref_standard_uncertainty,
             coverage_factor=coverage_factor,
             standard_thickness_cm=eff_std_thk,
             parallelism_relative_tolerance=parallelism_relative_tolerance,
@@ -787,8 +925,8 @@ class CalibrationSession:
 
         poni_sha = (
             self._cache.get_file_sha256(poni_file)
-            if str(poni_file).strip() and poni_file.is_file()
-            else self._profile.poni_sha256
+            if poni_file is not None and poni_file.is_file()
+            else (self._profile.poni_sha256 if poni_file is None else None)
         )
         mask_sha = (
             self._cache.get_file_sha256(eff_mask_path)
@@ -815,6 +953,8 @@ class CalibrationSession:
             bg_trans=eff_bg_trans,
             dark_exp=eff_dark_exp,
             std_thk=eff_std_thk,
+            integration_method=integration_method,
+            integration_engine_version=integration_engine_version,
         )
         self._profile = self._profile.with_calibration(
             k_factor=result.k_factor,
@@ -823,8 +963,9 @@ class CalibrationSession:
             k_standard_uncertainty=result.k_standard_uncertainty,
             k_expanded_uncertainty=result.k_expanded_uncertainty,
             coverage_factor=result.coverage_factor,
+            standard_thickness_cm=eff_std_thk,
             calibration_context=ctx,
-            poni_path=poni_file if str(poni_file).strip() else None,
+            poni_path=poni_file,
             poni_sha256=poni_sha,
             mask_path=eff_mask_path,
             mask_sha256=mask_sha,
@@ -853,6 +994,8 @@ class CalibrationSession:
         bg_trans: float | None,
         dark_exp: float,
         std_thk: float,
+        integration_method: str | None = None,
+        integration_engine_version: str | None = None,
     ) -> CalibrationContext | None:
         if poni_sha is None:
             return None
@@ -883,7 +1026,7 @@ class CalibrationSession:
             standard_exposure_s=std_exp,
             background_monitors=(bg_mon,) if bg_sha else (),
             background_transmissions=(
-                (min(bg_trans, 1.0),) if bg_sha and bg_trans is not None else ()
+                (float(bg_trans),) if bg_sha and bg_trans is not None else ()
             ),
             background_exposure_s=(bg_exp,) if bg_sha else (),
             dark_exposure_s=(dark_exp,) if dark_sha else (),
@@ -895,6 +1038,8 @@ class CalibrationSession:
             background_scale_alpha=self._profile.alpha,
             background_composition_rule="single_nist_blank_t_eq_1",
             integration_unit="q_A^-1",
+            integration_method=integration_method,
+            integration_engine_version=integration_engine_version,
             integration_npt=self._profile.npt,
             robust_estimator="median_mad_ratio",
             robust_mad_multiplier=3.0,
@@ -917,7 +1062,7 @@ class CalibrationSession:
         )
         return (np.asarray(loaded.data) != 0).astype(np.uint8)
 
-    def _integrate_2d_image(
+    def _integrate_2d_image_with_meta(
         self,
         ai: Any,
         image: np.ndarray,
@@ -925,7 +1070,7 @@ class CalibrationSession:
         npt: int,
         mask: np.ndarray | None,
         flat: np.ndarray | None,
-    ) -> tuple[np.ndarray, np.ndarray]:
+    ) -> tuple[np.ndarray, np.ndarray, str, str]:
         kwargs: dict[str, Any] = {
             "unit": "q_A^-1",
             "correctSolidAngle": bool(self._profile.correct_solid_angle),
@@ -936,7 +1081,8 @@ class CalibrationSession:
         }
         if self._profile.polarization_factor is not None:
             kwargs["polarization_factor"] = float(self._profile.polarization_factor)
-        with self._integrator_lock:
+        lock = self._cache.get_integrator_lock(ai) or self._integrator_lock
+        with lock:
             res = ai.integrate1d(image, int(npt), **kwargs)
         q_raw = res.radial if hasattr(res, "radial") else res[0]
         i_raw = res.intensity if hasattr(res, "intensity") else res[1]
@@ -944,6 +1090,21 @@ class CalibrationSession:
         intensity = np.asarray(i_raw, dtype=np.float64)
         if q.ndim != 1 or intensity.ndim != 1 or q.shape != intensity.shape:
             raise ValueError("2D integration returned mismatched 1D arrays")
+        method_str, engine_version = _describe_integration_engine(ai, res)
+        return q, intensity, method_str, engine_version
+
+    def _integrate_2d_image(
+        self,
+        ai: Any,
+        image: np.ndarray,
+        *,
+        npt: int,
+        mask: np.ndarray | None,
+        flat: np.ndarray | None,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        q, intensity, _, _ = self._integrate_2d_image_with_meta(
+            ai, image, npt=npt, mask=mask, flat=flat
+        )
         return q, intensity
 
     def preflight_1d(
@@ -968,7 +1129,10 @@ class CalibrationSession:
         )
         k_ok = self._profile.is_calibrated
         thk_ok = (not apply_thickness) or (
-            eff_thk is not None and math.isfinite(float(eff_thk)) and float(eff_thk) > 0
+            eff_thk is not None
+            and not is_bool_like(eff_thk)
+            and math.isfinite(float(eff_thk))
+            and float(eff_thk) > 0
         )
 
         for path in paths:
@@ -981,14 +1145,9 @@ class CalibrationSession:
                         "sample_thickness_cm is required when apply_thickness=True"
                     )
                 parsed = read_external_1d_profile(path)
-                if declared_intensity_state:
-                    prov = dict(parsed.get("operator_provenance") or {})
-                    prov["intensity_state"] = declared_intensity_state
-                    parsed = {
-                        **parsed,
-                        "intensity_state": declared_intensity_state,
-                        "operator_provenance": prov,
-                    }
+                parsed = _apply_declared_intensity_state(
+                    parsed, declared_intensity_state, profile_label=path.name
+                )
                 q_arr, orig_unit, conv = _normalize_q_to_angstrom_inv(
                     parsed, profile_label=path.name
                 )
@@ -1069,17 +1228,17 @@ class CalibrationSession:
             raise ValueError("at least one 1D output format is required")
         out_root = Path(output_dir).expanduser().resolve()
 
-        eff_thk = (
+        eff_thk_raw = (
             sample_thickness_cm
             if sample_thickness_cm is not None
             else self._profile.sample_thickness_cm
         )
         if apply_thickness:
-            if eff_thk is None or not math.isfinite(float(eff_thk)) or float(eff_thk) <= 0:
+            if eff_thk_raw is None:
                 raise ValueError(
                     "sample_thickness_cm must be finite and > 0 when apply_thickness=True"
                 )
-            eff_thk = float(eff_thk)
+            eff_thk: float | None = coerce_positive_float("sample_thickness_cm", eff_thk_raw)
         else:
             eff_thk = None
 
@@ -1104,7 +1263,7 @@ class CalibrationSession:
         )
         fluo_f0 = fluorescence_f0 if fluorescence_f0 is not None else self._profile.fluorescence_f0
         fluo_beta = (
-            float(fluorescence_beta)
+            coerce_positive_float("fluorescence_beta", fluorescence_beta)
             if fluorescence_beta is not None
             else self._profile.fluorescence_beta
         )
@@ -1135,14 +1294,9 @@ class CalibrationSession:
             item_warnings: list[str] = []
             try:
                 parsed = read_external_1d_profile(path)
-                if declared_intensity_state:
-                    prov = dict(parsed.get("operator_provenance") or {})
-                    prov["intensity_state"] = declared_intensity_state
-                    parsed = {
-                        **parsed,
-                        "intensity_state": declared_intensity_state,
-                        "operator_provenance": prov,
-                    }
+                parsed = _apply_declared_intensity_state(
+                    parsed, declared_intensity_state, profile_label=path.name
+                )
                 q_arr, orig_q_unit, q_conv = _normalize_q_to_angstrom_inv(
                     parsed, profile_label=path.name
                 )
@@ -1361,6 +1515,7 @@ class CalibrationSession:
         backgrounds: Sequence[str | Path] | None,
         darks: Sequence[str | Path] | None,
         prefer_same_session: bool,
+        blank_transmission_tolerance: float = DEFAULT_BLANK_TRANSMISSION_TOLERANCE,
         open_image_fn: Callable[[str | Path], Any] | None,
     ) -> tuple[list[ReferencePairing], dict[str, dict[str, Any]]]:
         bg_list = [Path(p) for p in backgrounds] if backgrounds else (
@@ -1443,7 +1598,7 @@ class CalibrationSession:
             dark_metas,
             prefer_same_session=prefer_same_session,
             enforce_instrument_consistency=True,
-            blank_transmission_tolerance=DEFAULT_BLANK_TRANSMISSION_TOLERANCE,
+            blank_transmission_tolerance=blank_transmission_tolerance,
         )
         return pairings, sample_meta_map
 
@@ -1470,15 +1625,19 @@ class CalibrationSession:
             backgrounds=backgrounds,
             darks=darks,
             prefer_same_session=prefer_same_session,
+            blank_transmission_tolerance=blank_transmission_tolerance,
             open_image_fn=open_image_fn,
         )
-        eff_poni = Path(poni_path or self._profile.poni_path or "")
-        eff_thk = (
-            sample_thickness_cm
-            if sample_thickness_cm is not None
-            else self._profile.sample_thickness_cm
-        )
-        eff_mu = mu_cm_inv if mu_cm_inv is not None else self._profile.mu_cm_inv
+        eff_poni = _optional_path(poni_path, self._profile.poni_path)
+        thickness_error: str | None = None
+        eff_thk: float | None = None
+        eff_mu: float | None = None
+        try:
+            eff_thk, eff_mu = _resolve_2d_thickness_policy(
+                self._profile, sample_thickness_cm, mu_cm_inv
+            )
+        except ValueError as exc:
+            thickness_error = str(exc)
 
         ref_header_cache: dict[Path, tuple[dict[str, Any], str | None]] = {}
 
@@ -1521,14 +1680,16 @@ class CalibrationSession:
             try:
                 if not self._profile.is_calibrated:
                     raise ValueError("session profile is not calibrated (missing k_factor)")
-                if not str(eff_poni).strip() or not eff_poni.is_file():
-                    raise FileNotFoundError(f"PONI file not found: {eff_poni}")
+                if eff_poni is None or not eff_poni.is_file():
+                    raise FileNotFoundError(
+                        f"PONI file not found: {eff_poni if eff_poni is not None else '(none)'}"
+                    )
                 if pair.background_path is None or not pair.background_path.is_file():
                     raise ValueError("no valid background reference matched")
                 if pair.dark_path is None or not pair.dark_path.is_file():
                     raise ValueError("no valid dark reference matched")
-                if eff_thk is None and eff_mu is None:
-                    raise ValueError("provide either sample_thickness_cm or mu_cm_inv")
+                if thickness_error is not None:
+                    raise ValueError(thickness_error)
                 if not pair.sample_path.is_file():
                     raise FileNotFoundError(f"sample file not found: {pair.sample_path}")
 
@@ -1647,41 +1808,21 @@ class CalibrationSession:
         if export_1d and not formats:
             raise ValueError("at least one 1D output format is required when export_1d=True")
 
-        eff_thk = (
-            sample_thickness_cm
-            if sample_thickness_cm is not None
-            else self._profile.sample_thickness_cm
+        eff_thk, eff_mu = _resolve_2d_thickness_policy(
+            self._profile, sample_thickness_cm, mu_cm_inv
         )
-        eff_mu = mu_cm_inv if mu_cm_inv is not None else self._profile.mu_cm_inv
-        if eff_thk is not None and eff_mu is not None and sample_thickness_cm is not None and mu_cm_inv is not None:
-            raise ValueError("provide either sample_thickness_cm or mu_cm_inv, not both")
-        if eff_thk is None and eff_mu is None:
-            raise ValueError("provide either sample_thickness_cm or mu_cm_inv")
-        if sample_thickness_cm is not None:
-            eff_mu = None
-        elif mu_cm_inv is not None:
-            eff_thk = None
-        if eff_thk is not None:
-            eff_thk = float(eff_thk)
-            if not math.isfinite(eff_thk) or eff_thk <= 0:
-                raise ValueError("sample_thickness_cm must be finite and > 0")
-        if eff_mu is not None:
-            eff_mu = float(eff_mu)
-            if not math.isfinite(eff_mu) or eff_mu <= 0:
-                raise ValueError("mu_cm_inv must be finite and > 0")
 
-        eff_poni = Path(poni_path or self._profile.poni_path or "")
-        if (export_1d or export_2d) and integrator is None and not str(eff_poni).strip():
+        eff_poni = _optional_path(poni_path, self._profile.poni_path)
+        if (export_1d or export_2d) and integrator is None and eff_poni is None:
             raise ValueError("poni_path is required for 2D batch processing")
-        if export_2d and (not str(eff_poni).strip() or not eff_poni.is_file()):
-            raise FileNotFoundError(f"PONI file required for calibrated 2D export: {eff_poni}")
+        if export_2d and (eff_poni is None or not eff_poni.is_file()):
+            raise FileNotFoundError(
+                f"PONI file required for calibrated 2D export: "
+                f"{eff_poni if eff_poni is not None else '(none)'}"
+            )
 
-        eff_mask_path = Path(mask_path) if mask_path is not None else (
-            Path(self._profile.mask_path) if self._profile.mask_path else None
-        )
-        eff_flat_path = Path(flat_path) if flat_path is not None else (
-            Path(self._profile.flat_path) if self._profile.flat_path else None
-        )
+        eff_mask_path = _optional_path(mask_path, self._profile.mask_path)
+        eff_flat_path = _optional_path(flat_path, self._profile.flat_path)
         mask_arr = (
             self._load_mask_array(eff_mask_path, open_image_fn=open_image_fn)
             if eff_mask_path is not None
@@ -1696,7 +1837,11 @@ class CalibrationSession:
         )
         ai = None
         if export_1d:
-            ai = integrator if integrator is not None else self._cache.get_integrator(eff_poni)
+            if integrator is not None:
+                ai = integrator
+            else:
+                assert eff_poni is not None
+                ai = self._cache.get_integrator(eff_poni)
 
         fluo_method = (
             fluorescence_method
@@ -1705,7 +1850,7 @@ class CalibrationSession:
         )
         fluo_f0 = fluorescence_f0 if fluorescence_f0 is not None else self._profile.fluorescence_f0
         fluo_beta = (
-            float(fluorescence_beta)
+            coerce_positive_float("fluorescence_beta", fluorescence_beta)
             if fluorescence_beta is not None
             else self._profile.fluorescence_beta
         )
@@ -1724,6 +1869,7 @@ class CalibrationSession:
             backgrounds=backgrounds,
             darks=darks,
             prefer_same_session=prefer_same_session,
+            blank_transmission_tolerance=blank_transmission_tolerance,
             open_image_fn=open_image_fn,
         )
 
@@ -1789,7 +1935,10 @@ class CalibrationSession:
                     monitor_mode=self._profile.monitor_mode,
                     open_image_fn=open_image_fn,
                 )
-                net_image = sample_frame.image - self._profile.alpha * bg_frame.image
+                with np.errstate(over="ignore", invalid="ignore"):
+                    net_image = sample_frame.image - self._profile.alpha * bg_frame.image
+                if not np.all(np.isfinite(net_image)):
+                    raise ValueError("net detector image contains non-finite values")
 
                 output_paths: dict[str, str] = {}
                 skipped_1d = False

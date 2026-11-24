@@ -613,3 +613,37 @@ def test_v2_complete_record_fails_closed_when_a_recorded_source_is_missing(tmp_p
 
     with pytest.raises(FileNotFoundError, match=r"dark\[0\].*not found"):
         read_calibration_record(record_path)
+
+
+def test_calibration_record_rejects_booleans_and_writes_utc_timestamp(tmp_path: Path):
+    poni = tmp_path / "geometry.poni"
+    poni.write_text("poni", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="k_factor"):
+        write_calibration_record(
+            tmp_path / "bool_k.json",
+            k_factor=True,
+            calibration_context=_context(poni),
+            calibration_uncertainty=None,
+            poni_path=poni,
+            mask_path=None,
+            flat_path=None,
+        )
+    with pytest.raises(ValueError):
+        build_calibration_uncertainty_payload(True, None, None, None)
+    with pytest.raises(ValueError):
+        resolve_sample_thickness_config(mode="fixed", mu_value=None, fixed_thickness_mm=True)
+    with pytest.raises(ValueError):
+        resolve_sample_thickness_config(mode="auto", mu_value=True, fixed_thickness_mm=None)
+
+    rec = write_calibration_record(
+        tmp_path / "utc_record.json",
+        k_factor=2.5,
+        calibration_context=_context(poni),
+        calibration_uncertainty=None,
+        poni_path=poni,
+        mask_path=None,
+        flat_path=None,
+    )
+    payload = json.loads(rec.read_text(encoding="utf-8"))
+    assert payload["created_at"].endswith("+00:00")

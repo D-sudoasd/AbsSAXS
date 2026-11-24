@@ -166,3 +166,30 @@ def test_select_best_reference_rejects_candidates_above_score_threshold():
     assert rejected[0]["path"] == "too_far.tif"
     assert rejected[0]["score"] > 0.2
     assert "score_above_threshold" in rejected[0]["reasons"]
+
+
+def test_reference_score_ignores_nonfinite_mtime_and_supports_blank_transmission_mode():
+    from saxsabs.core.reference_matching import score_reference_candidate
+
+    sample = {"exp": 10.0, "mon": 1000.0, "trans": 0.08, "mtime": float("nan"), "shape": [8, 8]}
+    ref = {"path": "bg.tif", "exp": 10.0, "mon": 1000.0, "trans": 1.0, "mtime": 1000.0, "shape": (8, 8)}
+
+    # Non-finite mtime must not poison score to NaN
+    score_same = reference_score(
+        {**sample, "trans": 1.0}, ref, kind="bg"
+    )
+    assert np.isfinite(score_same) and score_same == 0.0
+
+    # Infinite mtime must not add a fake 3-day penalty
+    score_inf = reference_score(
+        {**sample, "trans": 1.0, "mtime": float("inf")}, ref, kind="bg"
+    )
+    assert score_inf == 0.0
+
+    # In NIST blank mode, absorbing sample (T=0.08) matches blank (T=1.0) with score=0.0
+    cand = score_reference_candidate(sample, ref, kind="bg", blank_transmission_mode=True)
+    assert cand["accepted"] is True
+    assert cand["score"] == 0.0
+
+    # Boolean metadata must not be coerced to 1.0
+    assert reference_score({"exp": True, "mon": True}, {"exp": True, "mon": True}) >= 1e9

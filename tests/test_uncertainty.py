@@ -244,3 +244,29 @@ def test_alpha_uncertainty_requires_matching_buffer_intensity():
             alpha_standard_uncertainty=0.1,
             buffer_intensity=np.array([3.0, 4.0, 5.0]),
         )
+
+
+def test_uncertainty_rejects_boolean_scalars_and_arrays():
+    with pytest.raises(ValueError, match="not bool"):
+        propagate_absolute_uncertainty(
+            intensity=np.array([10.0]),
+            statistical_standard_uncertainty=True,
+        )
+    with pytest.raises(ValueError, match="not bool"):
+        propagate_absolute_uncertainty(
+            intensity=np.array([10.0, 20.0]),
+            statistical_standard_uncertainty=np.array([True, False]),
+        )
+    with pytest.raises(ValueError, match="coverage_factor"):
+        propagate_absolute_uncertainty(
+            intensity=np.array([10.0]),
+            statistical_standard_uncertainty=0.1,
+            k_relative_standard_uncertainty=0.0,
+            standard_relative_standard_uncertainty=0.0,
+            transmission_relative_standard_uncertainty=0.0,
+            monitor_relative_standard_uncertainty=0.0,
+            thickness_relative_standard_uncertainty=0.0,
+            mu_relative_standard_uncertainty=0.0,
+            alpha_standard_uncertainty=0.0,
+            coverage_factor=True,
+        )

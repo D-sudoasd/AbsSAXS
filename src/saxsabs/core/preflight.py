@@ -44,8 +44,6 @@ def evaluate_preflight_gate(
 
     if total <= 0 or failed > 0:
         level = "BLOCKED"
-    elif score >= 8 or warnings >= 6 or risky >= max(2, total // 2):
-        level = "CAUTION"
     elif score > 0:
         level = "CAUTION"
     else:

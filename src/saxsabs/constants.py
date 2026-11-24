@@ -144,8 +144,16 @@ def water_dsdw(temperature_C: float = 20.0) -> float:
     """Return the absolute differential scattering cross-section of water.
 
     The reference value at 20 °C is **0.01632 cm⁻¹** (Orthaber *et al.* 2000).
-    Temperature correction uses the ratio of (κ_T × T) at the requested
-    temperature to the reference condition.
+    Temperature correction uses the ratio of ``(κ_T × T)`` at the requested
+    temperature to the 20 °C reference condition under a constant-20 °C-density
+    approximation (retained for v1 reference-model baseline compatibility).
+
+    Notes
+    -----
+    Because the full Orthaber *et al.* (2000) expression scales as
+    ``ρ(T)² × k_B × T × κ_T``, omitting the thermal density ratio
+    ``(ρ(T) / ρ(20 °C))²`` introduces an approximate systematic deviation of
+    ``-0.35 %`` at 4 °C and ``+1.21 %`` at 40 °C (0 % at 20 °C).
 
     Parameters
     ----------
@@ -321,14 +329,33 @@ def get_reference_data(
 
     # --- flat / q-independent (e.g. water) ----------------------------------
     if std.is_q_independent:
-        q_min, q_max = float(q_range[0]), float(q_range[1])
+        try:
+            raw_min, raw_max = q_range
+        except (TypeError, ValueError) as exc:
+            raise ValueError("q_range must contain finite values with q_min < q_max") from exc
+        if isinstance(raw_min, (bool, np.bool_)) or isinstance(raw_max, (bool, np.bool_)):
+            raise ValueError("q_range must contain finite values with q_min < q_max")
+        q_min, q_max = float(raw_min), float(raw_max)
         if not (np.isfinite(q_min) and np.isfinite(q_max) and q_min < q_max):
             raise ValueError("q_range must contain finite values with q_min < q_max")
+        if isinstance(n_points, (bool, np.bool_)) or not isinstance(n_points, (int, np.integer)):
+            raise ValueError("n_points must be an integer >= 2")
         n_points = int(n_points)
         if n_points < 2:
             raise ValueError("n_points must be >= 2")
-        T = temperature_C if temperature_C is not None else _WATER_REF_TEMP_C
-        dsdw = water_dsdw(T)
+        if standard_key == "Water_20C":
+            T = temperature_C if temperature_C is not None else _WATER_REF_TEMP_C
+            dsdw = water_dsdw(T)
+        elif std.flat_value_cm_inv is not None:
+            dsdw = float(std.flat_value_cm_inv)
+            if not np.isfinite(dsdw) or dsdw <= 0:
+                raise ValueError(
+                    f"Standard '{std.name}' has an invalid flat_value_cm_inv: {std.flat_value_cm_inv!r}"
+                )
+        else:
+            raise ValueError(
+                f"Standard '{std.name}' is marked q-independent but has no flat_value_cm_inv"
+            )
         q_arr = np.linspace(q_min, q_max, n_points)
         i_arr = np.full_like(q_arr, dsdw)
         return q_arr, i_arr

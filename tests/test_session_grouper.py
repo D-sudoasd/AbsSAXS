@@ -111,3 +111,23 @@ def test_distinct_header_timestamps_are_not_reused(tmp_path):
 
     assert [g.size for g in groups] == [1, 1]
     assert [g.start_ts for g in groups] == [ts_by_path[str(p1)], ts_by_path[str(p2)]]
+
+
+def test_session_grouper_prevents_group_id_collision_and_clears_stale_start_ts():
+    import pytest
+
+    groups = cluster_by_acquisition_time(
+        ["d1/foo.dat", "d2/foo.dat", "d3/foo_2.dat"], use_header_timestamps=False
+    )
+    gids = [g.group_id for g in groups]
+    assert len(gids) == 3
+    assert len(set(gids)) == 3
+
+    with pytest.raises(ValueError, match="min_group_size"):
+        cluster_by_acquisition_time(["a.tif"], min_group_size=1.5)
+
+    meta_with_ts = {"sample": "x", "group_id": "old", "group_size": 2, "group_start_ts": 1234.0}
+    cleared = add_group_to_meta(meta_with_ts, None)
+    assert cleared["group_id"] is None
+    assert cleared["group_size"] is None
+    assert cleared["group_start_ts"] is None

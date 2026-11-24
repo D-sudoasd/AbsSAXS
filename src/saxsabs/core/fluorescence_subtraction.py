@@ -22,6 +22,7 @@ from enum import Enum
 
 import numpy as np
 
+from saxsabs.core._validation import is_bool_like
 from saxsabs.core.intensity_state import require_absolute_input_for_fluorescence_subtraction
 
 DEFAULT_RESIDUAL_WINDOW = (0.15, 0.25)
@@ -97,6 +98,8 @@ def _as_1d_float_array(
 def _optional_nonnegative_uncertainty(name: str, value: float | None) -> float | None:
     if value is None:
         return None
+    if is_bool_like(value):
+        raise ValueError(f"{name} must be finite and >= 0")
     out = float(value)
     if not np.isfinite(out) or out < 0:
         raise ValueError(f"{name} must be finite and >= 0")
@@ -114,6 +117,8 @@ def _square_uncertainty(name: str, values: np.ndarray | float) -> np.ndarray:
 
 
 def _validate_beta(beta: float) -> float:
+    if is_bool_like(beta):
+        raise ValueError("Fluorescence scale factor beta must be finite and > 0")
     value = float(beta)
     if not np.isfinite(value) or value <= 0:
         raise ValueError("Fluorescence scale factor beta must be finite and > 0")
@@ -121,6 +126,8 @@ def _validate_beta(beta: float) -> float:
 
 
 def _validate_f0(f0: float) -> float:
+    if is_bool_like(f0):
+        raise ValueError("f0 must be finite and >= 0")
     value = float(f0)
     if not np.isfinite(value) or value < 0:
         raise ValueError("f0 must be finite and >= 0")
@@ -133,7 +140,13 @@ def _validate_window(
     if window is None:
         return None
     try:
-        q_lo, q_hi = (float(value) for value in window)
+        raw_lo, raw_hi = window
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{name} must contain two finite increasing values") from exc
+    if is_bool_like(raw_lo) or is_bool_like(raw_hi):
+        raise ValueError(f"{name} must contain two finite increasing values")
+    try:
+        q_lo, q_hi = float(raw_lo), float(raw_hi)
     except (TypeError, ValueError) as exc:
         raise ValueError(f"{name} must contain two finite increasing values") from exc
     if not np.isfinite(q_lo) or not np.isfinite(q_hi) or q_lo >= q_hi:
@@ -466,7 +479,11 @@ def subtract_fluorescence(
     beta_squared = _square_uncertainty("beta", beta_value)
     sample_variance = _square_uncertainty("err_abs", e_s)
     with np.errstate(over="ignore", invalid="ignore"):
-        variance_statistical = sample_variance + beta_squared * f_variance
+        scaled_f_variance = beta_squared * f_variance
+    if np.any(np.isinf(scaled_f_variance)):
+        raise ValueError("fluorescence uncertainty propagation overflowed")
+    with np.errstate(over="ignore", invalid="ignore"):
+        variance_statistical = sample_variance + scaled_f_variance
     if np.any(np.isinf(variance_statistical)):
         raise ValueError("fluorescence uncertainty propagation overflowed")
     if parsed_method is not FluorescenceMethod.MEASURED_PROFILE and f0_uncertainty is None:
@@ -493,7 +510,11 @@ def subtract_fluorescence(
     if diag_window is None:
         diag_window = high_q_window if high_q_window is not None else DEFAULT_RESIDUAL_WINDOW
     residual_mean, check_ok, residual_points = _residual_diagnostics(q_s, i_corr, diag_window)
-    report_points = estimate_points if estimate_points else residual_points
+    report_points = (
+        residual_points
+        if residual_window is not None
+        else (estimate_points if estimate_points else residual_points)
+    )
     finite = np.isfinite(i_corr)
     if finite.any():
         negative_fraction = float(np.mean(i_corr[finite] < 0.0))
@@ -549,6 +570,8 @@ def combine_sequential_standard_uncertainties(
         supplied_arrays += (prev_comb,)
     if any(np.any(np.isinf(values)) for values in supplied_arrays):
         raise ValueError("sequential uncertainty inputs must not contain infinities")
+    if any(np.any(np.isfinite(values) & (values < 0)) for values in supplied_arrays):
+        raise ValueError("sequential uncertainty inputs must not contain negative values")
     if previous_combined is None:
         return stat, nxt
     assert prev_comb is not None

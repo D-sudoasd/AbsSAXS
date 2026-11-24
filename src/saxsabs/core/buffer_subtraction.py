@@ -19,6 +19,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from saxsabs.core._validation import is_bool_like
 from saxsabs.core.intensity_state import require_absolute_input_for_buffer_subtraction
 
 logger = logging.getLogger(__name__)
@@ -195,14 +196,20 @@ def _interpolate_variance_on_grid(
 
 def validate_alpha(alpha: float) -> None:
     """Validate α and warn if it is far from 1.0."""
-    if not np.isfinite(alpha) or alpha <= 0:
+    if is_bool_like(alpha):
         raise ValueError("Buffer scaling factor alpha must be finite and > 0")
-    if alpha < 0.8 or alpha > 1.2:
+    try:
+        alpha_val = float(alpha)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Buffer scaling factor alpha must be finite and > 0") from exc
+    if not np.isfinite(alpha_val) or alpha_val <= 0:
+        raise ValueError("Buffer scaling factor alpha must be finite and > 0")
+    if alpha_val < 0.8 or alpha_val > 1.2:
         logger.warning(
             "Buffer scaling factor α = %.4f is far from 1.0; "
             "this usually indicates an experimental problem "
             "(e.g. capillary mismatch, concentration error).",
-            alpha,
+            alpha_val,
         )
 
 
@@ -259,14 +266,23 @@ def subtract_buffer(
         buffer_profile, profile_name="buffer"
     )
     validate_alpha(alpha)
+    alpha = float(alpha)
     try:
-        q_lo, q_hi = (float(value) for value in high_q_diag)
+        raw_lo, raw_hi = high_q_diag
+    except (TypeError, ValueError) as exc:
+        raise ValueError("high_q_diag must contain two finite increasing values") from exc
+    if is_bool_like(raw_lo) or is_bool_like(raw_hi):
+        raise ValueError("high_q_diag must contain two finite increasing values")
+    try:
+        q_lo, q_hi = float(raw_lo), float(raw_hi)
     except (TypeError, ValueError) as exc:
         raise ValueError("high_q_diag must contain two finite increasing values") from exc
     if not np.isfinite(q_lo) or not np.isfinite(q_hi) or q_lo >= q_hi:
         raise ValueError("high_q_diag must contain two finite increasing values")
 
     if alpha_uncertainty is not None:
+        if is_bool_like(alpha_uncertainty):
+            raise ValueError("alpha_uncertainty must be finite and >= 0")
         alpha_uncertainty = float(alpha_uncertainty)
         if not np.isfinite(alpha_uncertainty) or alpha_uncertainty < 0:
             raise ValueError("alpha_uncertainty must be finite and >= 0")
@@ -325,7 +341,11 @@ def subtract_buffer(
         raise ValueError("buffer uncertainty propagation overflowed")
     variance_sample = _square_uncertainty("err_sample", e_s)
     with np.errstate(over="ignore", invalid="ignore"):
-        variance_statistical = variance_sample + alpha_squared * buffer_variance
+        scaled_buffer_variance = alpha_squared * buffer_variance
+    if np.any(np.isinf(scaled_buffer_variance)):
+        raise ValueError("buffer uncertainty propagation overflowed")
+    with np.errstate(over="ignore", invalid="ignore"):
+        variance_statistical = variance_sample + scaled_buffer_variance
     if np.any(np.isinf(variance_statistical)):
         raise ValueError("buffer uncertainty propagation overflowed")
     err_statistical = np.sqrt(variance_statistical)

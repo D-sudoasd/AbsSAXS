@@ -15,12 +15,14 @@ from dataclasses import dataclass
 from enum import Enum
 import json
 import math
+import os
 from pathlib import Path
 import re
 from typing import Any
 
 import numpy as np
 
+from saxsabs.core._validation import coerce_nonnegative_float, coerce_strict_int
 from saxsabs.core.reference_matching import (
     DEFAULT_MAX_SCORE_THRESHOLD,
     DEFAULT_MIN_MATCHED_FIELDS,
@@ -459,12 +461,13 @@ def _is_calibration_profile_json(path: Path) -> bool:
     )
 
 
+def _is_ignored_dir_name(name: str) -> bool:
+    low = name.casefold()
+    return low in _IGNORED_DIR_PARTS or low.startswith(_IGNORED_DIR_PREFIXES)
+
+
 def _is_ignored_directory(rel_parts: tuple[str, ...]) -> bool:
-    for part in rel_parts[:-1]:
-        low = part.casefold()
-        if low in _IGNORED_DIR_PARTS or low.startswith(_IGNORED_DIR_PREFIXES):
-            return True
-    return False
+    return any(_is_ignored_dir_name(part) for part in rel_parts[:-1])
 
 
 def _classify_path(
@@ -595,15 +598,23 @@ def discover_dataset(
     if not root_path.is_dir():
         raise FileNotFoundError(f"dataset root directory not found: {root_path}")
     if max_files is not None:
-        if isinstance(max_files, (bool, np.bool_)) or int(max_files) <= 0:
-            raise ValueError("max_files must be a positive integer or None")
-        max_files = int(max_files)
+        max_files = coerce_strict_int("max_files", max_files, minimum=1)
 
-    iterator = root_path.rglob("*") if recursive else root_path.iterdir()
-    candidate_files = sorted(
-        (path for path in iterator if path.is_file()),
-        key=_natural_sort_key,
-    )
+    discovered_files: list[Path] = []
+    if recursive:
+        for dirpath, dirnames, filenames in os.walk(root_path):
+            dirnames[:] = [name for name in dirnames if not _is_ignored_dir_name(name)]
+            base = Path(dirpath)
+            for filename in filenames:
+                candidate = base / filename
+                if candidate.is_file():
+                    discovered_files.append(candidate)
+    else:
+        for candidate in root_path.iterdir():
+            if candidate.is_file():
+                discovered_files.append(candidate)
+
+    candidate_files = sorted(discovered_files, key=_natural_sort_key)
     if max_files is not None:
         candidate_files = candidate_files[:max_files]
 
@@ -800,6 +811,13 @@ def _select_one_reference(
 
     sample_group = sample_meta.get("group_id")
 
+    blank_tol: float | None = None
+    if kind == "bg" and blank_transmission_tolerance is not None:
+        blank_tol = coerce_nonnegative_float(
+            "blank_transmission_tolerance", blank_transmission_tolerance
+        )
+    blank_mode = kind == "bg" and blank_tol is not None
+
     def _evaluate(pool: list[dict[str, Any]]) -> tuple[list[tuple[float, dict[str, Any]]], list[dict[str, Any]]]:
         accepted: list[tuple[float, dict[str, Any]]] = []
         rejected: list[dict[str, Any]] = []
@@ -811,13 +829,14 @@ def _select_one_reference(
                 max_score_threshold=max_score_threshold,
                 require_same_shape=True,
                 min_matched_fields=min_matched_fields,
+                blank_transmission_mode=blank_mode,
             )
             extra_reasons: list[str] = []
             if enforce_instrument_consistency:
                 extra_reasons.extend(_instrument_mismatch_reasons(sample_meta, ref))
-            if kind == "bg" and blank_transmission_tolerance is not None:
+            if blank_tol is not None:
                 rt = _parse_float_token(ref.get("trans"))
-                if rt is None or abs(rt - 1.0) > float(blank_transmission_tolerance):
+                if rt is None or abs(rt - 1.0) > blank_tol:
                     extra_reasons.append("blank_transmission_out_of_tolerance")
             all_reasons = [*cand["reasons"], *extra_reasons]
             if not all_reasons and np.isfinite(cand["score"]) and cand["score"] < NO_USABLE_REFERENCE_SCORE:
@@ -877,7 +896,10 @@ def pair_sample_references(
 
     for sample in samples:
         sample_meta = _as_meta_dict(sample)
-        sample_path = Path(str(sample_meta.get("path", "")))
+        raw_sample_path = str(sample_meta.get("path") or "").strip()
+        if not raw_sample_path:
+            raise ValueError("sample metadata must include a non-empty 'path'")
+        sample_path = Path(raw_sample_path)
         bg_ref, bg_score, bg_same, bg_rej, bg_warn = _select_one_reference(
             sample_meta,
             bg_metas,
