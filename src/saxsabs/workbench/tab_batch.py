@@ -30,7 +30,7 @@ class BatchTabMixin:
     def init_tab2_batch(self):
         self._create_workflow_dock(self.tab2, "t2", self.dry_run, self.run_batch)
         p = self._make_scrollable_frame(self.tab2)
-        
+
         self.t2_files = []
         self.t2_groups = []  # list of AcquisitionGroup (or simple dicts for UI)
         self.t2_mu = _rt.tk.StringVar(
@@ -74,7 +74,7 @@ class BatchTabMixin:
         self.t2_dark_candidates = []
         self.t2_bg_lib_info = _rt.tk.StringVar(value=self.tr("var_bg_lib").format(n=0))
         self.t2_dark_lib_info = _rt.tk.StringVar(value=self.tr("var_dark_lib").format(n=0))
-        
+
         self.t2_mode_full = _rt.tk.BooleanVar(value=True)
         self.t2_mode_sector = _rt.tk.BooleanVar(value=False)
         self.t2_mode_chi = _rt.tk.BooleanVar(value=False)
@@ -232,7 +232,7 @@ class BatchTabMixin:
         self.add_tooltip(e_fix, "tip_t2_fix_thk_val")
         self.add_tooltip(lbl_mu, "tip_t2_mu_label")
         self._style_card_tree(c2)
-        
+
         # 3. Integration
         c3 = _rt.ttk.LabelFrame(top_frame, text=self.tr("lf_t2_integration"), style="Group.TLabelframe")
         c3.grid(row=1, column=0, columnspan=2, sticky="nsew", padx=5, pady=4)
@@ -1349,7 +1349,7 @@ class BatchTabMixin:
             risky_files=risky_files,
         )
         self._record_workbench_preflight("t2", gate)
-        
+
         top = _rt.tk.Toplevel(self.root)
         top.title(self.tr("title_t2_dryrun"))
         dryrun_font = self._get_ui_font(9)
@@ -2221,7 +2221,7 @@ class BatchTabMixin:
             bg_p = self.global_vars["bg_path"].get()
             dk_p = self.global_vars["dark_path"].get()
             poni = self.global_vars["poni_path"].get()
-            
+
             if k <= 0:
                 raise ValueError("K 因子无效（必须 > 0）。")
             if not str(poni or "").strip():

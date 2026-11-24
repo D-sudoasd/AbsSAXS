@@ -804,7 +804,7 @@ class CalibrationTabMixin:
             self.report(self.tr("rpt_start_calib"))
             self.report(self.tr("rpt_i0_norm_mode").format(mode=monitor_mode, formula=self.monitor_norm_formula(monitor_mode)))
             self.report(self.tr("rpt_solid_angle").format(state='ON' if apply_solid_angle else 'OFF'))
-            
+
             ai = _rt.pyFAI.load(files["poni"])
             d_std = _rt._workbench_load_detector_pixels(files["std"])
             d_dark = _rt._workbench_load_detector_pixels(files["dark"])
@@ -849,7 +849,7 @@ class CalibrationTabMixin:
                 return_metadata=True,
             )
             norm_bg = float(np.nanmedian(np.asarray(bg_norms, dtype=np.float64)))
-            
+
             if norm_std <= 0 or norm_bg <= 0:
                 raise ValueError("归一化因子 <= 0，请检查 Time/I0/T。")
             norm_ratio = norm_bg / max(norm_std, 1e-12)
@@ -858,10 +858,10 @@ class CalibrationTabMixin:
                     f"[警告] 标定中 BG_Norm 与 Std_Norm 量级差异过大 "
                     f"(BG/Std={norm_ratio:.3g})，请复核 BG 的 Time/I0/T 与 I0 语义。"
                 )
-            
+
             # Net Signal 2D (Intensity/sec/unit_flux)
             img_net = std_frame.image - bg_net
-            
+
             # Integrate (Enable Error Propagation via Azimuthal Variance)
             # error_model="azimuthal" computes the sigma (std dev) of pixels in bin
             calibration_integration_kwargs = self.build_integration_correction_kwargs(
@@ -902,7 +902,7 @@ class CalibrationTabMixin:
                 sigma_net_vol = np.full_like(i_net_vol, np.nan)
             else:
                 sigma_net_vol = np.asarray(res.sigma, dtype=np.float64) / thk_cm
-            
+
             q_ref, i_ref = self._get_std_reference_data()
             std_key = self.t1_std_type.get()
             is_water = (std_key == "Water_20C")
@@ -1085,7 +1085,7 @@ class CalibrationTabMixin:
                     "[警告] 参考标准系统不确定度未知；当前仅报告 K 点间统计分量。"
                 )
             self.report("-" * 30)
-            
+
             # Plot
             self.ax1.clear()
             colors = _rt.saxs_mpl_style.SCIENCE_COLORS
@@ -1167,7 +1167,7 @@ class CalibrationTabMixin:
             export_button = getattr(self, "calibration_export_button", None)
             if export_button is not None:
                 export_button.configure(state="normal")
-            
+
             # Save check file with error bars using a run id to avoid overwriting
             # previous calibration evidence.
             run_id = datetime.datetime.now().strftime("%Y%m%d_%H%M%S_%f")
@@ -1299,7 +1299,7 @@ class CalibrationTabMixin:
             self.calibration_uncertainty = calibration_uncertainty
             self.calibration_record_path = validated_record.record_path
             self.report("K history updated.")
-            
+
         except Exception as e:
             self.show_error("msg_calib_error_title", str(e))
             self.report(f"[ERROR] {str(e)}")

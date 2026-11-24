@@ -3795,72 +3795,144 @@ def test_workbench_load_optional_array_refuses_pickled_npy(tmp_path):
         app.load_optional_array(str(path), "Mask")
 
 
-def test_water_selection_polarization_sync_tab3_grid_and_lib_i18n_real_tk():
+def _reset_workbench_tk_root(root) -> None:
+    """Clear child widgets, global bindings, callbacks, and app refs on a shared Tk root."""
     import tkinter as tk
 
-    module = _load_workbench_module()
+    controller = getattr(root, "_saxs_help_controller", None)
+    if controller is not None:
+        pending = getattr(controller, "_pending", None)
+        if pending is not None:
+            try:
+                root.after_cancel(pending)
+            except tk.TclError:
+                pass
+            controller._pending = None
+        for commands in getattr(controller, "_dropdown_callbacks", {}).values():
+            for cmd in commands:
+                try:
+                    root.deletecommand(cmd)
+                except tk.TclError:
+                    pass
+        controller._dropdown_callbacks.clear()
+    try:
+        for after_id in root.tk.splitlist(root.tk.call("after", "info")):
+            try:
+                root.after_cancel(after_id)
+            except tk.TclError:
+                pass
+    except tk.TclError:
+        pass
+    for sequence in ("<Map>", "<MouseWheel>", "<Button-4>", "<Button-5>", "<FocusIn>"):
+        try:
+            root.unbind_all(sequence)
+        except tk.TclError:
+            pass
+    for child in list(root.winfo_children()):
+        try:
+            child.destroy()
+        except tk.TclError:
+            pass
+    for attr in (
+        "_app_ref",
+        "_saxs_help_controller",
+        "_saxs_pending_tooltips",
+        "_saxs_active_tooltip",
+    ):
+        if hasattr(root, attr):
+            delattr(root, attr)
+    try:
+        root.update_idletasks()
+    except tk.TclError:
+        pass
+
+
+@pytest.fixture(scope="module")
+def _shared_workbench_tk_root():
+    """Keep one Tcl/Tk interpreter per process to avoid Windows multi-Tk re-init errors."""
+    import tkinter as tk
+
     try:
         root = tk.Tk()
-    except tk.TclError:
-        pytest.skip("Tk display unavailable")
+    except tk.TclError as exc:
+        pytest.skip(f"Tk display unavailable: {exc}")
     root.withdraw()
     try:
-        app = module.SAXSAbsWorkbenchApp(root, language="en")
-
-        # Bug #1: selecting Water must pack t1_water_row cleanly without TclError.
-        app.t1_std_combo.set(app.tr("opt_std_water"))
-        app._on_std_type_changed()
-        assert app.t1_std_type.get() == "Water_20C"
-        assert app.t1_water_row.winfo_manager() == "pack"
-        assert app.t1_ref_row["frame"].winfo_manager() == ""
-
-        app.t1_std_combo.set(app.tr("opt_std_custom"))
-        app._on_std_type_changed()
-        assert app.t1_std_type.get() == "Custom"
-        assert app.t1_water_row.winfo_manager() == ""
-        assert app.t1_ref_row["frame"].winfo_manager() == "pack"
-
-        app.t1_std_combo.set(app.tr("opt_std_srm3600"))
-        app._on_std_type_changed()
-        assert app.t1_std_type.get() == "SRM3600"
-        assert app.t1_water_row.winfo_manager() == ""
-        assert app.t1_ref_row["frame"].winfo_manager() == ""
-
-        # Bug #8: Tab 1 and Tab 2 polarization entries stay synchronized via shared variable.
-        assert len(app._pol_entries) == 2
-        assert all(str(e.cget("state")) == "disabled" for e in app._pol_entries)
-        app.global_vars["polarization_enabled"].set(True)
-        assert all(str(e.cget("state")) == "normal" for e in app._pol_entries)
-        app.global_vars["polarization_enabled"].set(False)
-        assert all(str(e.cget("state")) == "disabled" for e in app._pol_entries)
-
-        # Bug #3: All 5 Tab 3 cards occupy disjoint grid cells.
-        card_map = {key: widget for widget, key in app._i18n_widgets}
-        occupied = {}
-        for key in (
-            "lf_t3_global",
-            "lf_t3_execution",
-            "lf_t3_raw_params",
-            "lf_t3_buffer",
-            "lf_t3_fluo",
-        ):
-            info = card_map[key].grid_info()
-            assert info, key
-            for r in range(int(info["row"]), int(info["row"]) + int(info.get("rowspan", 1))):
-                for c in range(
-                    int(info["column"]), int(info["column"]) + int(info.get("columnspan", 1))
-                ):
-                    assert (r, c) not in occupied, (occupied[(r, c)], key, (r, c))
-                    occupied[(r, c)] = key
-
-        # Bug #14: Reference library info labels refresh when toggling UI language.
-        bg_en = app.t2_bg_lib_info.get()
-        dark_en = app.t2_dark_lib_info.get()
-        app.toggle_language()
-        assert app.t2_bg_lib_info.get() != bg_en
-        assert app.t2_dark_lib_info.get() != dark_en
+        yield root
     finally:
-        root.destroy()
+        _reset_workbench_tk_root(root)
+        try:
+            root.destroy()
+        except tk.TclError:
+            pass
+
+
+@pytest.fixture
+def workbench_tk_root(_shared_workbench_tk_root):
+    _reset_workbench_tk_root(_shared_workbench_tk_root)
+    try:
+        yield _shared_workbench_tk_root
+    finally:
+        _reset_workbench_tk_root(_shared_workbench_tk_root)
+
+
+def test_water_selection_polarization_sync_tab3_grid_and_lib_i18n_real_tk(workbench_tk_root):
+    module = _load_workbench_module()
+    root = workbench_tk_root
+    app = module.SAXSAbsWorkbenchApp(root, language="en")
+
+    # Bug #1: selecting Water must pack t1_water_row cleanly without TclError.
+    app.t1_std_combo.set(app.tr("opt_std_water"))
+    app._on_std_type_changed()
+    assert app.t1_std_type.get() == "Water_20C"
+    assert app.t1_water_row.winfo_manager() == "pack"
+    assert app.t1_ref_row["frame"].winfo_manager() == ""
+
+    app.t1_std_combo.set(app.tr("opt_std_custom"))
+    app._on_std_type_changed()
+    assert app.t1_std_type.get() == "Custom"
+    assert app.t1_water_row.winfo_manager() == ""
+    assert app.t1_ref_row["frame"].winfo_manager() == "pack"
+
+    app.t1_std_combo.set(app.tr("opt_std_srm3600"))
+    app._on_std_type_changed()
+    assert app.t1_std_type.get() == "SRM3600"
+    assert app.t1_water_row.winfo_manager() == ""
+    assert app.t1_ref_row["frame"].winfo_manager() == ""
+
+    # Bug #8: Tab 1 and Tab 2 polarization entries stay synchronized via shared variable.
+    assert len(app._pol_entries) == 2
+    assert all(str(e.cget("state")) == "disabled" for e in app._pol_entries)
+    app.global_vars["polarization_enabled"].set(True)
+    assert all(str(e.cget("state")) == "normal" for e in app._pol_entries)
+    app.global_vars["polarization_enabled"].set(False)
+    assert all(str(e.cget("state")) == "disabled" for e in app._pol_entries)
+
+    # Bug #3: All 5 Tab 3 cards occupy disjoint grid cells.
+    card_map = {key: widget for widget, key in app._i18n_widgets}
+    occupied = {}
+    for key in (
+        "lf_t3_global",
+        "lf_t3_execution",
+        "lf_t3_raw_params",
+        "lf_t3_buffer",
+        "lf_t3_fluo",
+    ):
+        info = card_map[key].grid_info()
+        assert info, key
+        for r in range(int(info["row"]), int(info["row"]) + int(info.get("rowspan", 1))):
+            for c in range(
+                int(info["column"]), int(info["column"]) + int(info.get("columnspan", 1))
+            ):
+                assert (r, c) not in occupied, (occupied[(r, c)], key, (r, c))
+                occupied[(r, c)] = key
+
+    # Bug #14: Reference library info labels refresh when toggling UI language.
+    bg_en = app.t2_bg_lib_info.get()
+    dark_en = app.t2_dark_lib_info.get()
+    app.toggle_language()
+    assert app.t2_bg_lib_info.get() != bg_en
+    assert app.t2_dark_lib_info.get() != dark_en
 
 
 def test_load_calibration_record_syncs_water_temperature_rows_and_polarization(tmp_path):
@@ -4269,62 +4341,57 @@ def test_build_composite_bg_net_metadata_single_read_and_wide_q_custom_plus_wate
     assert app_custom.calibration_context.q_window == pytest.approx((0.25, 0.80))
 
 
-def test_mu_tool_restores_poni_energy_on_elam_switch_and_prunes_widgets_on_destroy():
+def test_mu_tool_restores_poni_energy_on_elam_switch_and_prunes_widgets_on_destroy(
+    workbench_tk_root,
+):
     import tkinter as tk
     from tkinter import ttk
 
     module = _load_workbench_module()
-    try:
-        root = tk.Tk()
-    except tk.TclError:
-        pytest.skip("Tk display unavailable")
-    root.withdraw()
-    try:
-        app = module.SAXSAbsWorkbenchApp(root, language="en")
-        app._current_mu_poni_snapshot = lambda: {
-            "poni_path": "fake.poni",
-            "poni_sha256": "0" * 64,
-            "wavelength_m": 1e-10,
-            "wavelength_A": 1.0,
-            "energy_kev": 12.3984,
-            "error": None,
-        }
-        before_scroll_frames = len(app._scroll_frames)
-        before_scroll_canvases = len(app._scroll_canvases)
-        before_native = len(app._native_widgets)
+    root = workbench_tk_root
+    app = module.SAXSAbsWorkbenchApp(root, language="en")
+    app._current_mu_poni_snapshot = lambda: {
+        "poni_path": "fake.poni",
+        "poni_sha256": "0" * 64,
+        "wavelength_m": 1e-10,
+        "wavelength_A": 1.0,
+        "energy_kev": 12.3984,
+        "error": None,
+    }
+    before_scroll_frames = len(app._scroll_frames)
+    before_scroll_canvases = len(app._scroll_canvases)
+    before_native = len(app._native_widgets)
 
-        app.open_mu_tool()
-        root.update_idletasks()
-        dialogs = [w for w in root.winfo_children() if isinstance(w, tk.Toplevel)]
-        assert dialogs
-        dialog = dialogs[-1]
+    app.open_mu_tool()
+    root.update_idletasks()
+    dialogs = [w for w in root.winfo_children() if isinstance(w, tk.Toplevel)]
+    assert dialogs
+    dialog = dialogs[-1]
 
-        # Walk dialog to find source combobox and energy entry.
-        def walk(w):
-            for c in w.winfo_children():
-                yield c
-                yield from walk(c)
+    # Walk dialog to find source combobox and energy entry.
+    def walk(w):
+        for c in w.winfo_children():
+            yield c
+            yield from walk(c)
 
-        combos = [w for w in walk(dialog) if isinstance(w, ttk.Combobox)]
-        entries = [w for w in walk(dialog) if type(w) is ttk.Entry]
-        cb_source = combos[0]
-        e_energy = entries[0]
-        assert float(e_energy.get()) == pytest.approx(30.0)
+    combos = [w for w in walk(dialog) if isinstance(w, ttk.Combobox)]
+    entries = [w for w in walk(dialog) if type(w) is ttk.Entry]
+    cb_source = combos[0]
+    e_energy = entries[0]
+    assert float(e_energy.get()) == pytest.approx(30.0)
 
-        # Switching to Elam must restore the PONI initial energy (12.3984 keV), not stay at 30.0.
-        cb_source.set(app.tr("opt_mu_source_elam"))
-        cb_source.event_generate("<<ComboboxSelected>>")
-        root.update_idletasks()
-        assert float(e_energy.get()) == pytest.approx(12.3984, abs=1e-4)
+    # Switching to Elam must restore the PONI initial energy (12.3984 keV), not stay at 30.0.
+    cb_source.set(app.tr("opt_mu_source_elam"))
+    cb_source.event_generate("<<ComboboxSelected>>")
+    root.update_idletasks()
+    assert float(e_energy.get()) == pytest.approx(12.3984, abs=1e-4)
 
-        assert len(app._scroll_frames) == before_scroll_frames + 1
-        assert len(app._native_widgets) == before_native + 1
+    assert len(app._scroll_frames) == before_scroll_frames + 1
+    assert len(app._native_widgets) == before_native + 1
 
-        # Closing dialog must prune its scroll frame, canvas, and native Text widget.
-        dialog.destroy()
-        root.update_idletasks()
-        assert len(app._scroll_frames) == before_scroll_frames
-        assert len(app._scroll_canvases) == before_scroll_canvases
-        assert len(app._native_widgets) == before_native
-    finally:
-        root.destroy()
+    # Closing dialog must prune its scroll frame, canvas, and native Text widget.
+    dialog.destroy()
+    root.update_idletasks()
+    assert len(app._scroll_frames) == before_scroll_frames
+    assert len(app._scroll_canvases) == before_scroll_canvases
+    assert len(app._native_widgets) == before_native

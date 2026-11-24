@@ -48,10 +48,10 @@ class SAXSAbsWorkbenchApp(
         else:
             self.root.geometry("960x620")
         self.root.minsize(*self._window_min_size_for_geometry(geometry))
-        
+
         # Apply shared scientific plot defaults globally.
         _rt.saxs_mpl_style.apply_nature_style("raw_inspection")
-        
+
         self.set_style(initialize_theme=True)
         self._tooltips = []
         self._output_format_combos = []
