@@ -21,14 +21,22 @@ from saxsabs.workbench_help_text import HELP_TEXT, OPTION_HELP
 
 
 def test_bilingual_copy_covers_existing_and_registered_help():
-    source = Path(__file__).resolve().parents[1] / "SASAbs.py"
-    tree = ast.parse(source.read_text(encoding="utf-8-sig"))
-    used = {
-        node.value for node in ast.walk(tree)
-        if isinstance(node, ast.Constant) and isinstance(node.value, str)
-        and ((node.value.startswith(("tip_", "hint_")) and len(node.value) > 5)
-             or node.value == "help_copy_tooltip")
-    }
+    repo_root = Path(__file__).resolve().parents[1]
+    sources = [repo_root / "SASAbs.py"]
+    workbench_dir = repo_root / "src" / "saxsabs" / "workbench"
+    if workbench_dir.is_dir():
+        sources.extend(
+            sorted(p for p in workbench_dir.glob("*.py") if p.name != "help_text.py")
+        )
+    used = set()
+    for source in sources:
+        tree = ast.parse(source.read_text(encoding="utf-8-sig"))
+        used.update(
+            node.value for node in ast.walk(tree)
+            if isinstance(node, ast.Constant) and isinstance(node.value, str)
+            and ((node.value.startswith(("tip_", "hint_")) and len(node.value) > 5)
+                 or node.value == "help_copy_tooltip")
+        )
     used.update(VARIABLE_HELP.values())
     used.update(CONTROL_HELP.values())
     used.update(ATTRIBUTE_HELP.values())

@@ -196,3 +196,77 @@ def test_saxsabs_dynamic_load_finds_help_and_src_without_preloaded_modules(tmp_p
             if mod_name in {"saxs_gui_help", "saxs_mpl_style"} or mod_name == "saxsabs" or mod_name.startswith("saxsabs."):
                 sys.modules.pop(mod_name, None)
         sys.modules.update(saved_modules)
+
+
+@pytest.mark.parametrize(
+    "import_stmt",
+    [
+        "import SASAbs, saxs_mpl_style, saxs_gui_help",
+        "import saxs_mpl_style, SASAbs, saxs_gui_help",
+    ],
+)
+def test_wheel_style_root_shims_preserve_module_identity_and_exports(import_stmt):
+    import subprocess
+
+    pytest.importorskip("fabio")
+    pytest.importorskip("pyFAI")
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join([str(REPO_ROOT / "src"), str(REPO_ROOT)])
+    script = (
+        f"{import_stmt}\n"
+        "import saxsabs.workbench as wb\n"
+        "import saxsabs.workbench.help as wb_help\n"
+        "import saxsabs.workbench.help_text as wb_ht\n"
+        "import saxsabs.workbench.launcher as wb_launcher\n"
+        "import saxsabs.workbench_help_text as legacy_ht\n"
+        "import saxsabs.workbench_launcher as legacy_launcher\n"
+        "assert SASAbs.saxs_mpl_style is saxs_mpl_style\n"
+        "assert SASAbs.SAXSAbsWorkbenchApp is wb.SAXSAbsWorkbenchApp\n"
+        "assert saxs_gui_help.install_context_help is wb_help.install_context_help\n"
+        "assert legacy_ht.HELP_TEXT is wb_ht.HELP_TEXT\n"
+        "assert legacy_launcher is wb_launcher\n"
+    )
+    completed = subprocess.run(
+        [sys.executable, "-c", script],
+        env=env,
+        cwd=REPO_ROOT,
+        check=False,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    assert completed.returncode == 0, completed.stderr
+
+
+def test_workbench_i18n_deduplicated_bilingual_parity():
+    from saxsabs.workbench.i18n import I18N
+
+    assert set(I18N) == {"en", "zh"}
+    assert set(I18N["en"]) == set(I18N["zh"])
+    assert len(I18N["en"]) > 400
+    for lang in ("en", "zh"):
+        assert all(isinstance(v, str) and v.strip() for v in I18N[lang].values())
+
+
+def test_root_sasabs_facade_propagates_monkeypatches_to_runtime(monkeypatch):
+    pytest.importorskip("fabio")
+    pytest.importorskip("pyFAI")
+    import saxsabs.workbench._runtime as wb_rt
+
+    spec = importlib.util.spec_from_file_location("saxsabs_facade_patch_test", REPO_ROOT / "SASAbs.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    try:
+        spec.loader.exec_module(module)
+        sentinel = object()
+        original_est = wb_rt.estimate_k_factor_robust
+        monkeypatch.setattr(module, "estimate_k_factor_robust", sentinel)
+        assert wb_rt.estimate_k_factor_robust is sentinel
+        monkeypatch.setattr(module, "_sv_ttk", None)
+        assert wb_rt._sv_ttk is None
+        assert module.theme_backend_available() is False
+        monkeypatch.undo()
+        assert wb_rt.estimate_k_factor_robust is original_est
+    finally:
+        sys.modules.pop(spec.name, None)

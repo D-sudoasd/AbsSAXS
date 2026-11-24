@@ -127,6 +127,11 @@ def test_wheel_includes_legacy_gui_module(tmp_path: Path):
 
     assert "SASAbs.py" in names
     assert "saxsabs/workbench_launcher.py" in names
+    assert "saxsabs/workbench/__init__.py" in names
+    assert "saxsabs/workbench/app.py" in names
+    assert "saxsabs/workbench/launcher.py" in names
+    assert "saxsabs/workbench/style.py" in names
+    assert "saxsabs/workbench/help.py" in names
     assert "saxsabs-workbench = saxsabs.workbench_launcher:run_with_error_handling" in entry_points
 
 

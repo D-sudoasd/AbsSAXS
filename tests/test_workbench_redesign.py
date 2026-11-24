@@ -250,7 +250,7 @@ def test_workbench_profile_rejects_unsupported_schema_and_invalid_polarization(t
     bad_pol.write_text(
         json.dumps(
             {
-                "schema": "saxsabs.calibration_profile.v1",
+                "schema": "saxsabs.workbench.profile.v1",
                 "name": "Invalid Polarization",
                 "polarization_factor": 2.5,
             }
@@ -259,6 +259,20 @@ def test_workbench_profile_rejects_unsupported_schema_and_invalid_polarization(t
     )
     with pytest.raises(ValueError, match="polarization_factor"):
         app.load_workbench_profile(bad_pol)
+
+    unfingerprinted_v1 = tmp_path / "unfingerprinted_v1.json"
+    unfingerprinted_v1.write_text(
+        json.dumps(
+            {
+                "schema": "saxsabs.calibration_profile.v1",
+                "name": "Missing Fingerprint",
+                "polarization_factor": 0.95,
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="fingerprint"):
+        app.load_workbench_profile(unfingerprinted_v1)
 
 
 def test_workflow_presets_configure_modes_without_fabricating_measured_values():
@@ -287,6 +301,8 @@ def test_workflow_presets_configure_modes_without_fabricating_measured_values():
 
 
 def test_workbench_profile_nested_paths_and_legacy_flat_paths_both_reload(tmp_path):
+    from saxsabs.core.calibration_profile import CalibrationProfile
+
     module = _load_workbench_module()
     files = {}
     for name in ("geom.poni", "mask.edf", "flat.tif", "std.tif", "bg.tif", "dark.tif"):
@@ -295,25 +311,19 @@ def test_workbench_profile_nested_paths_and_legacy_flat_paths_both_reload(tmp_pa
         files[name] = p
 
     nested_profile = tmp_path / "nested_v1.json"
-    nested_profile.write_text(
-        json.dumps(
-            {
-                "schema": "saxsabs.calibration_profile.v1",
-                "name": "Nested Paths V1",
-                "standard_key": "SRM3600",
-                "monitor_mode": "rate",
-                "paths": {
-                    "poni": "geom.poni",
-                    "mask": "mask.edf",
-                    "flat": "flat.tif",
-                    "standard": "std.tif",
-                    "background": "bg.tif",
-                    "dark": "dark.tif",
-                },
-            }
-        ),
-        encoding="utf-8",
-    )
+    CalibrationProfile(
+        name="Nested Paths V1",
+        standard_key="SRM3600",
+        monitor_mode="rate",
+        poni_path="geom.poni",
+        mask_path="mask.edf",
+        flat_path="flat.tif",
+        standard_path="std.tif",
+        background_path="bg.tif",
+        dark_path="dark.tif",
+    ).save(nested_profile, overwrite=True)
+    saved_payload = json.loads(nested_profile.read_text(encoding="utf-8"))
+    assert saved_payload["paths"]["poni"] == "geom.poni"
     app = _make_stub_app(module)
     assert app.load_workbench_profile(nested_profile) == "Nested Paths V1"
     assert Path(app.global_vars["poni_path"].get()) == files["geom.poni"].resolve()
