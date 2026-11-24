@@ -81,7 +81,11 @@ from .core.calibration_engine import (
 from .io.parsers import (
     parse_header_values,
     parse_header_values_with_meta,
+    profile_intensity,
+    profile_uncertainty,
+    read_cansas1d_xml,
     read_external_1d_profile,
+    read_nxcansas_h5,
     extract_acquisition_timestamp,
 )
 from .io.writers import write_cansas1d_xml, write_nxcansas_h5
@@ -152,6 +156,10 @@ __all__ = [
     "parse_header_values",
     "parse_header_values_with_meta",
     "read_external_1d_profile",
+    "profile_intensity",
+    "profile_uncertainty",
+    "read_cansas1d_xml",
+    "read_nxcansas_h5",
     "extract_acquisition_timestamp",
     "write_cansas1d_xml",
     "write_nxcansas_h5",

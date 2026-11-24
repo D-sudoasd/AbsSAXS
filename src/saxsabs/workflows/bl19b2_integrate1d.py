@@ -9,8 +9,6 @@ thickness, or absolute-scale corrections.
 from __future__ import annotations
 
 import csv
-import hashlib
-import importlib.metadata as importlib_metadata
 import io
 import json
 import re
@@ -21,6 +19,19 @@ from typing import Any
 import numpy as np
 
 from saxsabs.io.detector_images import load_detector_image, load_detector_pixels
+from saxsabs.workflows._bl19b2.common import (
+    _array_sha256,
+    _canonical_hash,
+    _discard_interrupted_write,
+    _file_sha256,
+    _json_bytes,
+    _mask_checksum,
+    _package_version as _version,
+    _processing_signature_digest,
+    _sha256_bytes,
+    _write_new_or_verify,
+    natural_key as _natural_key,
+)
 from saxsabs.workflows._output_lock import output_lock
 
 
@@ -64,41 +75,6 @@ class _InputRow:
     processing_signature: str
 
 
-def _sha256_bytes(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
-
-
-def _file_sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
-def _array_sha256(array: np.ndarray) -> str:
-    value = np.asarray(array)
-    canonical = np.ascontiguousarray(value.astype(value.dtype.name, copy=False))
-    digest = hashlib.sha256()
-    digest.update(str(canonical.shape).encode("ascii"))
-    digest.update(canonical.dtype.name.encode("ascii"))
-    digest.update(canonical.tobytes(order="C"))
-    return digest.hexdigest()
-
-
-def _mask_checksum(mask: np.ndarray) -> str:
-    value = np.asarray(mask, dtype=np.uint8)
-    digest = hashlib.sha256()
-    digest.update(str(value.shape).encode("ascii"))
-    digest.update(value.tobytes(order="C"))
-    return digest.hexdigest()
-
-
-def _canonical_hash(payload: dict[str, Any]) -> str:
-    encoded = json.dumps(payload, sort_keys=True, ensure_ascii=True, separators=(",", ":"))
-    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
-
-
 def _metadata_scientific_sha256(metadata: dict[str, Any]) -> str:
     scientific = dict(metadata)
     scientific.pop("last_resume_validation", None)
@@ -109,13 +85,6 @@ def _metadata_scientific_sha256(metadata: dict[str, Any]) -> str:
         outputs.pop("preview_sha256", None)
         scientific["outputs"] = outputs
     return _canonical_hash(scientific)
-
-
-def _processing_signature_digest(payload: dict[str, Any]) -> str:
-    """Recompute the canonical BL19B2 2D processing-signature digest."""
-    if not isinstance(payload, dict):
-        raise ValueError("2D processing_signature_payload must be an object")
-    return _canonical_hash(payload)
 
 
 def _package_file(path: Path, root: Path, label: str) -> Path:
@@ -241,10 +210,6 @@ def _read_manifest(config: Integrate1DConfig) -> tuple[Path, bytes, list[_InputR
     return manifest, raw, selected
 
 
-def _natural_key(value: str) -> list[Any]:
-    return [int(part) if part.isdigit() else part.casefold() for part in re.split(r"(\d+)", value)]
-
-
 def _load_mask(path: Path) -> np.ndarray:
     if path.suffix.lower() == ".npy":
         value = np.load(path, allow_pickle=False)
@@ -264,39 +229,6 @@ def _load_integrator(path: Path) -> Any:
     except ImportError as exc:  # pragma: no cover
         raise ImportError("pyFAI is required for BL19B2 1D integration") from exc
     return pyFAI.load(str(path))
-
-
-def _version(name: str) -> str | None:
-    try:
-        return importlib_metadata.version(name)
-    except importlib_metadata.PackageNotFoundError:
-        return None
-
-
-def _json_bytes(payload: dict[str, Any]) -> bytes:
-    return (json.dumps(payload, indent=2, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8")
-
-
-def _discard_interrupted_write(path: Path) -> None:
-    temporary = path.with_name(f".{path.name}.tmp")
-    if temporary.exists():
-        # All calls are protected by the package lock. This is an interrupted
-        # private write, never a published scientific output.
-        if temporary.is_symlink() or not temporary.is_file():
-            raise FileExistsError(f"invalid temporary integration artifact: {temporary}")
-        temporary.unlink()
-
-
-def _write_new_or_verify(path: Path, data: bytes) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    _discard_interrupted_write(path)
-    temporary = path.with_name(f".{path.name}.tmp")
-    if path.exists():
-        if not path.is_file() or path.read_bytes() != data:
-            raise ValueError(f"existing integration artifact differs; refusing overwrite: {path}")
-        return
-    temporary.write_bytes(data)
-    temporary.replace(path)
 
 
 def _absolute_1d_sample_profile() -> dict[str, object]:
