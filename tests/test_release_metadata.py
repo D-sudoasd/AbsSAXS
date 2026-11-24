@@ -1,24 +1,14 @@
 from __future__ import annotations
 
 from datetime import date
-import importlib.util
 import json
 from pathlib import Path
 
 import pytest
 
+from conftest import load_repo_script
 
-def _load_release_validator():
-    script = Path(__file__).resolve().parents[1] / "scripts" / "validate_release_metadata.py"
-    spec = importlib.util.spec_from_file_location("validate_release_metadata", script)
-    if spec is None or spec.loader is None:
-        raise ImportError(f"cannot load release metadata validator from {script}")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-validator = _load_release_validator()
+validator = load_repo_script("validate_release_metadata.py")
 FINAL_RELEASE_MESSAGE = validator.FINAL_RELEASE_MESSAGE
 ReleaseMetadataError = validator.ReleaseMetadataError
 validate_release_metadata = validator.validate_release_metadata
@@ -32,6 +22,11 @@ TITLE = (
 
 def _write_valid_release(root: Path) -> None:
     (root / "paper").mkdir(parents=True)
+    (root / "src" / "saxsabs").mkdir(parents=True)
+    (root / "src" / "saxsabs" / "__init__.py").write_text(
+        '__version__ = "2.0.0"\n',
+        encoding="utf-8",
+    )
     (root / "pyproject.toml").write_text(
         '[project]\nname = "saxsabs"\nversion = "2.0.0"\n',
         encoding="utf-8",
@@ -111,6 +106,8 @@ def test_release_identity_mismatches_are_rejected(tmp_path: Path) -> None:
         "citation-date": ("v2.0.0", "date-released does not match"),
         "zenodo-title": ("v2.0.0", "title does not match"),
         "codemeta-version": ("v2.0.0", "codemeta.json version"),
+        "package-version": ("v2.0.0", "__version__ does not match"),
+        "missing-package-init": ("v2.0.0", "src/saxsabs/__init__.py is missing"),
     }
     for name, (tag, expected) in cases.items():
         root = tmp_path / name
@@ -131,6 +128,13 @@ def test_release_identity_mismatches_are_rejected(tmp_path: Path) -> None:
                 json.dumps({"version": "9.9.9"}),
                 encoding="utf-8",
             )
+        elif name == "package-version":
+            (root / "src" / "saxsabs" / "__init__.py").write_text(
+                '__version__ = "1.9.9"\n',
+                encoding="utf-8",
+            )
+        elif name == "missing-package-init":
+            (root / "src" / "saxsabs" / "__init__.py").unlink()
 
         with pytest.raises(ReleaseMetadataError, match=expected):
             validate_release_metadata(root, tag)

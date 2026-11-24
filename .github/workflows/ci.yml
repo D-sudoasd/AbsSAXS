@@ -133,24 +133,43 @@ jobs:
           python -m venv "$RUNNER_TEMP/saxsabs-wheel-smoke"
           smoke_python="$RUNNER_TEMP/saxsabs-wheel-smoke/bin/python"
           smoke_cli="$RUNNER_TEMP/saxsabs-wheel-smoke/bin/saxsabs"
+          smoke_workbench="$RUNNER_TEMP/saxsabs-wheel-smoke/bin/saxsabs-workbench"
           wheel="$(find dist -maxdepth 1 -name '*.whl' -print -quit)"
           test -n "$wheel"
           "$smoke_python" -m pip install "${wheel}[gui,bl19b2,hdf5]"
           smoke_dir="$(mktemp -d)"
+          cp examples/minimal_2d/run_minimal_2d_pipeline.py "$smoke_dir/"
+          cp examples/minimal_2d/synthetic_detector_image.csv "$smoke_dir/"
+          cp examples/minimal_2d/synthetic_geometry.json "$smoke_dir/"
           (
             cd "$smoke_dir"
             "$smoke_cli" --version
+            "$smoke_workbench" --version
             "$smoke_python" - <<'PY'
           from pathlib import Path
 
+          import SASAbs
+          import saxs_gui_help
+          import saxs_mpl_style
           import saxsabs
 
-          module_path = Path(saxsabs.__file__).resolve()
-          if "site-packages" not in module_path.parts:
-              raise SystemExit(f"expected installed wheel, got {module_path}")
+          presets = saxs_mpl_style.preset_choices()
+          if len(presets) != 5:
+              raise SystemExit(
+                  f"expected five Workbench plot presets, got {presets!r}"
+              )
+          if SASAbs.saxs_mpl_style is not saxs_mpl_style:
+              raise SystemExit(
+                  "Workbench did not load the packaged plot-style module"
+              )
+          for module in (SASAbs, saxs_mpl_style, saxs_gui_help, saxsabs):
+              module_path = Path(module.__file__).resolve()
+              if "site-packages" not in module_path.parts:
+                  raise SystemExit(f"expected installed wheel module, got {module_path}")
           print(f"installed_version={saxsabs.__version__}")
-          print(f"installed_module={module_path}")
+          print(f"installed_module={Path(saxsabs.__file__).resolve()}")
           PY
+            "$smoke_python" run_minimal_2d_pipeline.py --output-dir outputs
           )
       - uses: actions/upload-artifact@v7
         with:

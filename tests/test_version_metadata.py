@@ -116,13 +116,20 @@ def test_source_distribution_manifest_includes_release_metadata():
         "LICENSE",
         "SASAbs.py",
         "saxs_mpl_style.py",
+        "saxs_gui_help.py",
         ".github/workflows/ci.yml",
         ".github/workflows/release.yml",
     } <= included
+    assert "recursive-include assets *.md *.png *.svg *.txt" in manifest
+    pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    assert '"Pillow>=' in pyproject
 
 
 def test_release_smoke_isolated_from_checkout_source():
     workflow = (ROOT / ".github" / "workflows" / "release.yml").read_text(
+        encoding="utf-8"
+    )
+    ci_workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(
         encoding="utf-8"
     )
     example = (
@@ -133,7 +140,37 @@ def test_release_smoke_isolated_from_checkout_source():
     assert 'cd "$smoke_dir"' in workflow
     assert '"site-packages" not in module_path.parts' in workflow
     assert 'python scripts/validate_release_metadata.py --tag "$GITHUB_REF_NAME"' in workflow
+    assert "$RUNNER_TEMP/saxsabs-release-smoke" in workflow
+    assert ".release-smoke" not in workflow
+    for wf in (workflow, ci_workflow):
+        assert "import saxs_gui_help" in wf
+        assert '"$smoke_workbench" --version' in wf
+        assert "run_minimal_2d_pipeline.py --output-dir outputs" in wf
+    for lint_target in ("saxs_gui_help.py", "saxsabs_workbench.py", "saxsabs_workbench.pyw", "examples"):
+        assert lint_target in workflow
     assert "sys.path.insert" not in example
+
+
+def test_api_docs_cover_batch_cli_fluorescence_options():
+    from saxsabs.cli import build_parser
+
+    api_doc = (ROOT / "docs" / "api.md").read_text(encoding="utf-8")
+    parser = build_parser()
+    subcommands = next(
+        action.choices
+        for action in parser._actions
+        if hasattr(action, "choices") and isinstance(action.choices, dict)
+    )
+    for command_name in ("calibrate-1d-batch", "calibrate-2d-batch"):
+        subparser = subcommands[command_name]
+        options = [
+            opt
+            for action in subparser._actions
+            for opt in action.option_strings
+            if opt.startswith("--") and opt != "--help"
+        ]
+        missing = [opt for opt in options if opt not in api_doc]
+        assert missing == [], f"{command_name} CLI options missing from docs/api.md: {missing}"
 
 
 def test_ci_runs_for_submission_branch_and_manual_dispatch():

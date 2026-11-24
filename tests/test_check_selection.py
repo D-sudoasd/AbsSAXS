@@ -1,6 +1,5 @@
 """Validation routing should cost one diff, not a source/test inventory."""
 
-import importlib.util
 import json
 import os
 import shutil
@@ -11,12 +10,10 @@ from pathlib import Path
 import pytest
 import yaml
 
+from conftest import load_repo_script
+
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "select_checks.py"
-SPEC = importlib.util.spec_from_file_location("select_checks", SCRIPT)
-if SPEC is None or SPEC.loader is None:
-    raise ImportError(f"cannot load check selector from {SCRIPT}")
-checks = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(checks)
+checks = load_repo_script("select_checks.py")
 
 
 def _git(root, *args):
@@ -41,12 +38,18 @@ def selector_text():
     [
         ("AGENTS.md", False, 0, False, False),
         ("docs/agent-workflow.md", False, 0, False, False),
+        ("assets/readme/overview-prompt.txt", False, 0, False, False),
         ("README.md", False, 2, False, True),
         ("src/saxsabs/cli.py", False, 3, False, True),
         ("src/saxsabs/workbench_launcher.py", False, 1, False, True),
+        ("scripts/benchmark_bl19b2.py", False, 1, False, False),
+        ("scripts/check_workbench_ui.py", False, 2, False, False),
         ("scripts/check_submission_readiness.py", False, 2, False, False),
         ("paper/fig_workflow.svg", False, 0, True, False),
         ("tests/test_parsers.py", False, 1, False, False),
+        ("saxs_gui_help.py", True, 1, False, True),
+        ("src/saxsabs/workbench_help_text.py", True, 1, False, True),
+        ("examples/minimal_2d/run_minimal_2d_pipeline.py", True, 1, False, True),
         ("src/saxsabs/io/parsers.py", True, 1, False, True),
         ("src/saxsabs/core/calibration.py", True, 1, False, True),
         ("tests/conftest.py", True, 1, False, True),
@@ -68,6 +71,34 @@ def test_common_task_routes(path, full, test_count, paper, package, monkeypatch)
     assert len(plan["matrix"]["include"]) == (12 if full else 3)
     if full:
         assert plan["tests"] == ["tests"]
+
+
+def test_full_lint_covers_all_shipped_and_unmapped_python_files():
+    expected = {
+        "SASAbs.py",
+        "saxs_mpl_style.py",
+        "saxs_gui_help.py",
+        "saxsabs_workbench.py",
+        "saxsabs_workbench.pyw",
+        "src",
+        "tests",
+        "paper",
+        "scripts",
+        "examples",
+    }
+    assert expected <= set(checks.FULL_LINT)
+    for path in (
+        "saxs_gui_help.py",
+        "examples/minimal_2d/run_minimal_2d_pipeline.py",
+        "new_top_level_tool.py",
+    ):
+        plan = checks.select_checks([path])
+        assert plan["full"] is True
+        lint_set = set(plan["lint"])
+        assert (
+            path in lint_set
+            or any(path.startswith(f"{entry}/") for entry in lint_set)
+        ), f"full-suite lint dropped changed Python file {path}: {plan['lint']}"
 
 
 def test_plan_unions_related_tests_and_normalizes_paths():

@@ -23,7 +23,10 @@ jobs:
       - name: Verify tag and release metadata
         run: python scripts/validate_release_metadata.py --tag "$GITHUB_REF_NAME"
       - name: Ruff
-        run: ruff check SASAbs.py saxs_mpl_style.py src tests paper/*.py scripts/*.py
+        run: >-
+          ruff check SASAbs.py saxs_mpl_style.py saxs_gui_help.py
+          saxsabs_workbench.py saxsabs_workbench.pyw
+          src tests paper scripts examples
       - name: Pytest
         run: pytest -q --tb=short
 
@@ -43,24 +46,28 @@ jobs:
           python -m twine check dist/*
       - name: Clean-install wheel and run smoke checks
         run: |
-          python -m venv .release-smoke
-          .release-smoke/bin/python -m pip install --upgrade pip
+          smoke_venv="$RUNNER_TEMP/saxsabs-release-smoke"
+          python -m venv "$smoke_venv"
+          smoke_python="$smoke_venv/bin/python"
+          smoke_cli="$smoke_venv/bin/saxsabs"
+          smoke_workbench="$smoke_venv/bin/saxsabs-workbench"
+          "$smoke_python" -m pip install --upgrade pip
           wheel="$(find dist -maxdepth 1 -name '*.whl' -print -quit)"
           test -n "$wheel"
-          .release-smoke/bin/python -m pip install "${wheel}[gui,bl19b2,hdf5]"
+          "$smoke_python" -m pip install "${wheel}[gui,bl19b2,hdf5]"
           smoke_dir="$(mktemp -d)"
           cp examples/minimal_2d/run_minimal_2d_pipeline.py "$smoke_dir/"
           cp examples/minimal_2d/synthetic_detector_image.csv "$smoke_dir/"
           cp examples/minimal_2d/synthetic_geometry.json "$smoke_dir/"
-          smoke_python="$PWD/.release-smoke/bin/python"
-          smoke_cli="$PWD/.release-smoke/bin/saxsabs"
           (
           cd "$smoke_dir"
           "$smoke_cli" --version
+          "$smoke_workbench" --version
           "$smoke_python" - <<'PY'
           from pathlib import Path
 
           import SASAbs
+          import saxs_gui_help
           import saxs_mpl_style
           import saxsabs
 
@@ -73,7 +80,7 @@ jobs:
               raise SystemExit(
                   "Workbench did not load the packaged plot-style module"
               )
-          for module in (SASAbs, saxs_mpl_style, saxsabs):
+          for module in (SASAbs, saxs_mpl_style, saxs_gui_help, saxsabs):
               module_path = Path(module.__file__).resolve()
               if "site-packages" not in module_path.parts:
                   raise SystemExit(

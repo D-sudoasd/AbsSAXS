@@ -14,7 +14,7 @@ include saxsabs_workbench.pyw
 include Start_SAXSAbs_Workbench.bat
 include .github/workflows/ci.yml
 include .github/workflows/release.yml
-recursive-include assets *.md *.png *.svg
+recursive-include assets *.md *.png *.svg *.txt
 recursive-include docs *.json *.md
 recursive-include examples *.csv *.json *.md *.py *.yml
 recursive-include paper *.bib *.md *.pdf *.png *.py *.svg

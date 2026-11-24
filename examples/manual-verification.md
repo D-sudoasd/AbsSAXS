@@ -260,7 +260,8 @@ applicable:
 - all FabIO readers pass OS-level handle audits on every Windows workstation
   (unit tests now cover the shared copy-and-close helper; a full desktop
   handle audit remains a local check);
-- a cancellable background JobController keeps long jobs off the Tk UI thread.
+- there is no cancellable background JobController; long GUI jobs run on the
+  Tk event thread (prefer headless workflows for unattended or large campaigns).
 
 ## Notes
 

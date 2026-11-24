@@ -74,8 +74,19 @@ def _dated_changelog_release(changelog: str, version: str) -> date:
     return parsed
 
 
+def _package_version(root: Path) -> str:
+    init_path = root / "src" / "saxsabs" / "__init__.py"
+    if not init_path.is_file():
+        raise ReleaseMetadataError("src/saxsabs/__init__.py is missing")
+    text = init_path.read_text(encoding="utf-8")
+    match = re.search(r'(?m)^__version__\s*=\s*(["\'])([^"\']+)\1\s*$', text)
+    if match is None:
+        raise ReleaseMetadataError("src/saxsabs/__init__.py is missing __version__")
+    return match.group(2)
+
+
 def validate_release_metadata(root: Path, tag: str) -> tuple[str, date]:
-    """Validate tag, changelog, CFF, CodeMeta, Zenodo, and paper identity."""
+    """Validate tag, package __version__, changelog, CFF, CodeMeta, Zenodo, and paper identity."""
     pyproject = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
     try:
         version = pyproject["project"]["version"]
@@ -83,6 +94,10 @@ def validate_release_metadata(root: Path, tag: str) -> tuple[str, date]:
         raise ReleaseMetadataError("pyproject.toml is missing project.version") from exc
     if not isinstance(version, str) or not version.strip():
         raise ReleaseMetadataError("pyproject.toml project.version is not a non-empty string")
+    if _package_version(root) != version:
+        raise ReleaseMetadataError(
+            "src/saxsabs/__init__.py __version__ does not match project.version"
+        )
 
     expected_tag = f"v{version}"
     if tag != expected_tag:

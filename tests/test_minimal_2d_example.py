@@ -34,3 +34,25 @@ def test_minimal_2d_example_uses_deterministic_raw_frame_golden(tmp_path: Path):
     xml_text = (output / "absolute_profile.xml").read_text(encoding="utf-8")
     assert "1/cm" in xml_text
 
+
+def test_minimal_2d_example_runs_from_fresh_checkout_without_pythonpath(tmp_path: Path):
+    repo = Path(__file__).resolve().parents[1]
+    script = repo / "examples" / "minimal_2d" / "run_minimal_2d_pipeline.py"
+    output = tmp_path / "outputs_no_pythonpath"
+    env = os.environ.copy()
+    env.pop("PYTHONPATH", None)
+
+    completed = subprocess.run(
+        [sys.executable, str(script), "--output-dir", str(output)],
+        cwd=tmp_path,
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    summary = json.loads((output / "summary.json").read_text(encoding="utf-8"))
+    assert summary["k_relative_error"] < 0.005
+    assert summary["sample_max_relative_error"] < 0.01
+

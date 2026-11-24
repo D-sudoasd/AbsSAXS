@@ -304,6 +304,10 @@ saxsabs calibrate-1d-batch (--profile <path>|--k-factor <val>) --inputs <paths..
                            --output-dir <dir> [--thickness-cm <cm>|--thickness-already-applied]
                            [--intensity-state relative] [--buffer <path>] [--buffer-alpha <val>]
                            [--buffer-alpha-uncertainty <val>] [--fluorescence-method <method>]
+                           [--fluorescence-f0 <cm^-1>] [--fluorescence-f0-uncertainty <value>]
+                           [--fluorescence-beta <value>] [--fluorescence-beta-uncertainty <value>]
+                           [--fluorescence-qmin <Å^-1>] [--fluorescence-qmax <Å^-1>]
+                           [--fluorescence <path>]
                            [--formats csv,tsv,cansas_xml,nxcansas_h5] [--workers <n>]
                            [--resume|--overwrite]
 saxsabs calibrate-2d-batch --profile <path> --inputs <paths...> --output-dir <dir>
@@ -313,7 +317,9 @@ saxsabs calibrate-2d-batch --profile <path> --inputs <paths...> --output-dir <di
                            [--export-2d] [--no-export-1d]
                            [--formats csv,tsv,cansas_xml,nxcansas_h5]
                            [--cal2d-dtype float32|float64] [--cal2d-apply-flat]
-                           [--fluorescence-method <method>] [--workers <n>]
+                           [--fluorescence-method <method>] [--fluorescence-f0 <cm^-1>]
+                           [--fluorescence-beta <value>] [--fluorescence-qmin <Å^-1>]
+                           [--fluorescence-qmax <Å^-1>] [--workers <n>]
                            [--resume|--overwrite]
 ```
 

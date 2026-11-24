@@ -1,22 +1,10 @@
 from __future__ import annotations
 
-import importlib.util
-from pathlib import Path
-
 import pytest
 
+from conftest import load_repo_script
 
-def _load_checker():
-    script = Path(__file__).resolve().parents[1] / "scripts" / "check_public_candidate.py"
-    spec = importlib.util.spec_from_file_location("check_public_candidate", script)
-    if spec is None or spec.loader is None:
-        raise ImportError(f"cannot load public candidate checker from {script}")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-checker = _load_checker()
+checker = load_repo_script("check_public_candidate.py")
 COMMIT = "a" * 40
 RUN_URL = "https://github.com/D-sudoasd/AbsSAXS/actions/runs/12345"
 

@@ -18,6 +18,11 @@ import sys
 from datetime import date, datetime
 from pathlib import Path
 
+try:
+    import tomllib
+except ModuleNotFoundError:  # pragma: no cover - exercised by Python 3.10
+    import tomli as tomllib
+
 
 ROOT = Path(__file__).resolve().parents[1]
 PAPER = ROOT / "paper" / "paper.md"
@@ -72,13 +77,52 @@ def current_date() -> date:
 
 
 def project_version() -> str:
-    match = re.search(
-        r'(?ms)^\[project\]\s*$.*?^version\s*=\s*"([^"]+)"\s*$',
-        read(ROOT / "pyproject.toml"),
-    )
-    if not match:
-        raise ValueError("pyproject.toml has no [project] version")
-    return match.group(1)
+    pyproject = tomllib.loads(read(ROOT / "pyproject.toml"))
+    try:
+        version = pyproject["project"]["version"]
+    except KeyError as exc:
+        raise ValueError("pyproject.toml has no [project] version") from exc
+    if not isinstance(version, str) or not version.strip():
+        raise ValueError("pyproject.toml [project] version must be a non-empty string")
+    return version.strip()
+
+
+def package_version() -> str | None:
+    init_path = ROOT / "src" / "saxsabs" / "__init__.py"
+    if not init_path.is_file():
+        return None
+    match = re.search(r'(?m)^__version__\s*=\s*(["\'])([^"\']+)\1\s*$', read(init_path))
+    return match.group(2) if match else None
+
+
+def _yaml_scalar(text: str, key: str) -> str | None:
+    match = re.search(rf"(?m)^{re.escape(key)}:\s*(.+?)\s*$", text)
+    if match is None:
+        return None
+    value = match.group(1).strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
+        value = value[1:-1]
+    return value or None
+
+
+def _strip_fenced_code_blocks(markdown: str) -> str:
+    """Return markdown with CommonMark/GFM fenced code blocks removed."""
+    kept: list[str] = []
+    fence_char = ""
+    fence_len = 0
+    for line in markdown.splitlines():
+        if not fence_char:
+            match = re.match(r"^[ ]{0,3}(`{3,}|~{3,})(.*)$", line)
+            if match and not (match.group(1)[0] == "`" and "`" in match.group(2)):
+                fence_char = match.group(1)[0]
+                fence_len = len(match.group(1))
+                continue
+            kept.append(line)
+        else:
+            if re.match(rf"^[ ]{{0,3}}{re.escape(fence_char)}{{{fence_len},}}\s*$", line):
+                fence_char = ""
+                fence_len = 0
+    return "\n".join(kept)
 
 
 def citation_keys(markdown: str) -> set[str]:
@@ -92,27 +136,43 @@ def bibliography_keys(bibtex: str) -> set[str]:
 
 
 def local_readme_targets(markdown: str) -> set[str]:
+    cleaned = _strip_fenced_code_blocks(markdown)
     targets = set(
-        re.findall(r"(?<!!)\[[^\]]+\]\(([^)]+)\)", markdown)
-        + re.findall(r"!\[[^\]]*\]\(([^)]+)\)", markdown)
-        + re.findall(r'<(?:a\s+href|img\s+src)="([^"]+)"', markdown)
+        re.findall(r"(?<!!)\[[^\]]+\]\(([^)]+)\)", cleaned)
+        + re.findall(r"!\[[^\]]*\]\(([^)]+)\)", cleaned)
+        + re.findall(r'<(?:a\s+href|img\s+src)="([^"]+)"', cleaned)
     )
     return {
-        target.split("#", 1)[0]
+        target.strip().split()[0].split("#", 1)[0]
         for target in targets
-        if target
-        and not target.startswith(("http://", "https://", "mailto:", "#"))
+        if target.strip()
+        and not target.strip().startswith(("http://", "https://", "mailto:", "#"))
     }
 
 
+def local_paper_images(markdown: str) -> set[str]:
+    cleaned = _strip_fenced_code_blocks(markdown)
+    targets = (
+        re.findall(r"!\[[^\]]*\]\(([^)]+)\)", cleaned)
+        + re.findall(r'<img\b[^>]*\bsrc="([^"]+)"', cleaned)
+    )
+    result: set[str] = set()
+    for raw in targets:
+        target = raw.strip().split()[0].split("#", 1)[0]
+        if target and not target.startswith(("http://", "https://", "data:", "#")):
+            result.add(target)
+    return result
+
+
 def markdown_heading_anchors(markdown: str) -> set[str]:
+    cleaned = _strip_fenced_code_blocks(markdown)
     anchors: set[str] = set()
     counts: dict[str, int] = {}
-    for heading in re.findall(r"(?m)^#{1,6}\s+(.+?)\s*$", markdown):
-        slug = heading.strip().lower()
+    for heading in re.findall(r"(?m)^#{1,6}\s+(.+?)\s*$", cleaned):
+        slug = re.sub(r"\s+#+\s*$", "", heading.strip()).lower()
         slug = re.sub(r"<[^>]+>", "", slug)
         slug = re.sub(r"[^\w\- ]", "", slug, flags=re.UNICODE)
-        slug = re.sub(r"[\s-]+", "-", slug).strip("-")
+        slug = re.sub(r"\s", "-", slug)
         if not slug:
             continue
         occurrence = counts.get(slug, 0)
@@ -122,9 +182,10 @@ def markdown_heading_anchors(markdown: str) -> set[str]:
 
 
 def local_readme_anchors(markdown: str) -> set[str]:
+    cleaned = _strip_fenced_code_blocks(markdown)
     targets = set(
-        re.findall(r"(?<!!)\[[^\]]+\]\((#[^)]+)\)", markdown)
-        + re.findall(r'<a\s+href="(#[^"]+)"', markdown)
+        re.findall(r"(?<!!)\[[^\]]+\]\((#[^)]+)\)", cleaned)
+        + re.findall(r'<a\s+href="(#[^"]+)"', cleaned)
     )
     return {target[1:] for target in targets}
 
@@ -172,7 +233,7 @@ def paper_word_count() -> int:
     except subprocess.CalledProcessError as exc:
         raise RuntimeError(f"pandoc failed: {exc.stderr.strip()}") from exc
 
-    body = completed.stdout.split("References", 1)[0]
+    body = re.split(r"(?m)^References\s*$", completed.stdout, maxsplit=1)[0]
     body = re.sub(r"\[Author input required.*?\]", "", body, flags=re.DOTALL)
     return len(re.findall(r"[A-Za-z0-9][A-Za-z0-9'./+^-]*", body))
 
@@ -187,7 +248,7 @@ def main() -> int:
     parser.add_argument(
         "--as-of",
         type=date.fromisoformat,
-        default=date.today(),
+        default=None,
         metavar="YYYY-MM-DD",
         help="date used for deterministic eligibility checks; defaults to today",
     )
@@ -198,6 +259,7 @@ def main() -> int:
     )
     args = parser.parse_args()
     runtime_date = current_date()
+    as_of = args.as_of if args.as_of is not None else runtime_date
 
     failures: list[str] = []
     paper = read(PAPER)
@@ -209,14 +271,14 @@ def main() -> int:
     else:
         front_matter = front_matter_match.group(1)
 
-    if args.as_of < EARLIEST_SUBMISSION_DATE:
+    if as_of < EARLIEST_SUBMISSION_DATE:
         failures.append(
-            f"submission date {args.as_of.isoformat()} is before the conservative "
+            f"submission date {as_of.isoformat()} is before the conservative "
             f"eligibility date {EARLIEST_SUBMISSION_DATE.isoformat()}"
         )
-    if not args.allow_author_placeholders and args.as_of > runtime_date:
+    if not args.allow_author_placeholders and as_of > runtime_date:
         failures.append(
-            f"strict mode cannot use future submission date {args.as_of.isoformat()}; "
+            f"strict mode cannot use future submission date {as_of.isoformat()}; "
             f"runtime date is {runtime_date.isoformat()}"
         )
 
@@ -243,10 +305,10 @@ def main() -> int:
         except ValueError:
             failures.append("paper date must use the JOSS format 'D Month YYYY'")
             paper_date = None
-    if paper_date is not None and paper_date != args.as_of:
+    if paper_date is not None and paper_date != as_of:
         failures.append(
             f"paper date {paper_date.isoformat()} does not match submission date "
-            f"{args.as_of.isoformat()}"
+            f"{as_of.isoformat()}"
         )
 
     corresponding_count = len(
@@ -277,51 +339,57 @@ def main() -> int:
             failures.append("strict mode requires --manual-confirmations JSON")
         else:
             try:
-                confirmations = json.loads(args.manual_confirmations.read_text(encoding="utf-8"))
+                loaded_confirmations = json.loads(
+                    args.manual_confirmations.read_text(encoding="utf-8")
+                )
             except (OSError, json.JSONDecodeError) as exc:
                 failures.append(f"cannot read manual confirmations: {exc}")
             else:
-                boolean_fields = (
-                    "public_history_confirmed",
-                    "repository_identity_confirmed",
-                    "research_use_confirmed",
-                    "authorship_confirmed",
-                    "ai_disclosure_confirmed",
-                    "funding_and_coi_confirmed",
-                )
-                for field in boolean_fields:
-                    if confirmations.get(field) is not True:
-                        failures.append(f"manual confirmation is not true: {field}")
-                ci_run_url = str(confirmations.get("ci_run_url", ""))
-                if not re.fullmatch(
-                    re.escape(CANONICAL_REPOSITORY) + r"/actions/runs/\d+", ci_run_url
-                ):
-                    failures.append(
-                        "manual confirmations contain no valid Actions run URL for the "
-                        "canonical repository"
+                if not isinstance(loaded_confirmations, dict):
+                    failures.append("manual confirmations JSON must contain an object")
+                else:
+                    confirmations = loaded_confirmations
+                    boolean_fields = (
+                        "public_history_confirmed",
+                        "repository_identity_confirmed",
+                        "research_use_confirmed",
+                        "authorship_confirmed",
+                        "ai_disclosure_confirmed",
+                        "funding_and_coi_confirmed",
                     )
-                confirmed_branch = str(confirmations.get("submitted_branch", "")).strip()
-                if confirmed_branch not in {"main", "joss-submission"}:
-                    failures.append(
-                        "manual confirmations contain no valid submitted branch"
-                    )
-                submitted_commit = str(confirmations.get("submitted_commit", ""))
-                if not re.fullmatch(r"[0-9a-fA-F]{40}", submitted_commit):
-                    failures.append("manual confirmations contain no 40-character commit SHA")
-                if confirmations.get("confirmed_on") != args.as_of.isoformat():
-                    failures.append("manual confirmations date does not match --as-of")
-                evidence_reference = str(
-                    confirmations.get("research_evidence_reference", "")
-                ).strip()
-                if not evidence_reference or evidence_reference.lower() in {
-                    "todo",
-                    "tbd",
-                    "none",
-                    "n/a",
-                }:
-                    failures.append(
-                        "manual confirmations contain no research-evidence reference"
-                    )
+                    for field in boolean_fields:
+                        if confirmations.get(field) is not True:
+                            failures.append(f"manual confirmation is not true: {field}")
+                    ci_run_url = str(confirmations.get("ci_run_url", ""))
+                    if not re.fullmatch(
+                        re.escape(CANONICAL_REPOSITORY) + r"/actions/runs/\d+", ci_run_url
+                    ):
+                        failures.append(
+                            "manual confirmations contain no valid Actions run URL for the "
+                            "canonical repository"
+                        )
+                    confirmed_branch = str(confirmations.get("submitted_branch", "")).strip()
+                    if confirmed_branch not in {"main", "joss-submission"}:
+                        failures.append(
+                            "manual confirmations contain no valid submitted branch"
+                        )
+                    submitted_commit = str(confirmations.get("submitted_commit", ""))
+                    if not re.fullmatch(r"[0-9a-fA-F]{40}", submitted_commit):
+                        failures.append("manual confirmations contain no 40-character commit SHA")
+                    if confirmations.get("confirmed_on") != as_of.isoformat():
+                        failures.append("manual confirmations date does not match --as-of")
+                    evidence_reference = str(
+                        confirmations.get("research_evidence_reference", "")
+                    ).strip()
+                    if not evidence_reference or evidence_reference.lower() in {
+                        "todo",
+                        "tbd",
+                        "none",
+                        "n/a",
+                    }:
+                        failures.append(
+                            "manual confirmations contain no research-evidence reference"
+                        )
 
     if re.search(r"(?i)\b(TODO|TBD|FIXME)\b", paper):
         failures.append("paper contains TODO/TBD/FIXME text")
@@ -344,24 +412,25 @@ def main() -> int:
     citation_text = read(ROOT / "CITATION.cff")
     codemeta = json.loads(read(ROOT / "codemeta.json"))
     zenodo = json.loads(read(ROOT / ".zenodo.json"))
+    pkg_version = package_version()
+    if pkg_version is None:
+        failures.append("src/saxsabs/__init__.py has no __version__")
     versions = {
         "pyproject": version,
-        "citation": re.search(r'(?m)^version: "([^"]+)"$', citation_text),
+        "package": pkg_version,
+        "citation": _yaml_scalar(citation_text, "version"),
         "codemeta": codemeta["version"],
         "zenodo": zenodo["version"],
     }
-    citation_match = versions["citation"]
-    if citation_match is None:
+    if versions["citation"] is None:
         failures.append("CITATION.cff has no version")
-    else:
-        versions["citation"] = citation_match.group(1)
     if any(value != version for value in versions.values()):
         failures.append(f"version metadata disagree: {versions}")
 
     canonical = CANONICAL_REPOSITORY
-    if f'repository-code: "{canonical}"' not in citation_text:
+    if _yaml_scalar(citation_text, "repository-code") != canonical:
         failures.append("CITATION.cff does not use the canonical repository")
-    if f'url: "{canonical}"' not in citation_text:
+    if _yaml_scalar(citation_text, "url") != canonical:
         failures.append("CITATION.cff URL does not identify the candidate repository")
     if "10.5281/zenodo.19687103" in citation_text:
         failures.append("CITATION.cff presents the concept DOI as an unreleased version DOI")
@@ -399,12 +468,14 @@ def main() -> int:
         ROOT / "CODE_OF_CONDUCT.md",
         ROOT / "docs" / "api.md",
         ROOT / "paper" / "paper.bib",
-        ROOT / "paper" / "fig_workflow.png",
-        ROOT / "paper" / "fig_gui.png",
     )
     for path in required_files:
         if not path.is_file() or path.stat().st_size == 0:
             failures.append(f"missing or empty required file: {path.relative_to(ROOT)}")
+    for image_target in sorted(local_paper_images(paper)):
+        image_path = PAPER.parent / image_target
+        if not image_path.is_file() or image_path.stat().st_size == 0:
+            failures.append(f"missing or empty paper image: {image_target}")
 
     generated = generated_directories(ROOT)
     if generated:
@@ -454,7 +525,7 @@ def main() -> int:
     status = "PASS" if not failures else "FAIL"
     print(f"mechanical_readiness={status}")
     print(f"version={version}")
-    print(f"as_of={args.as_of.isoformat()}")
+    print(f"as_of={as_of.isoformat()}")
     print(f"earliest_submission_date={EARLIEST_SUBMISSION_DATE.isoformat()}")
     print(f"paper_body_words={words}")
     print(f"author_placeholders={placeholder_count}")
