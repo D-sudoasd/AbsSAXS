@@ -368,8 +368,52 @@ def apply_figure_preset(fig: Figure, preset: str = "publication") -> Figure:
     fig.set_dpi(p.dpi)
     fig.set_facecolor("white")
     for ax in fig.get_axes():
+        is_colorbar = (
+            getattr(ax, "_colorbar", None) is not None or ax.get_label() == "<colorbar>"
+        )
+        if is_colorbar:
+            ax.set_facecolor("white")
+            for spine in ax.spines.values():
+                spine.set_visible(True)
+                spine.set_linewidth(p.axes_linewidth)
+                spine.set_edgecolor("#334155")
+            ax.tick_params(
+                axis="both",
+                which="major",
+                labelsize=p.tick_size,
+                width=p.axes_linewidth,
+                length=3.2,
+                colors="#334155",
+            )
+            ax.title.set_fontsize(p.label_size + 0.5)
+            ax.title.set_color("#142133")
+            ax.xaxis.label.set_fontsize(p.label_size)
+            ax.xaxis.label.set_color("#142133")
+            ax.yaxis.label.set_fontsize(p.label_size)
+            ax.yaxis.label.set_color("#142133")
+            for text in ax.texts:
+                text.set_color("#142133")
+            continue
+
+        if not ax.axison:
+            ax.set_facecolor("white")
+            for patch in ax.patches:
+                if getattr(patch, "_saxs_placeholder_role", None) == "card":
+                    patch.set_facecolor("#f6f9fc")
+                    patch.set_edgecolor("#cbd5e1")
+            for text in ax.texts:
+                role = getattr(text, "_saxs_placeholder_role", None)
+                text.set_color("#566880" if role == "body" else "#142133")
+            continue
+
+        has_image = bool(ax.images)
+        saved_limits = (ax.get_xlim(), ax.get_ylim()) if has_image else None
         ax.set_facecolor("white")
         style_axes(ax, preset=preset)
+        if saved_limits is not None:
+            ax.margins(0.0)
+            ax.set_xlim(saved_limits[0])
+            ax.set_ylim(saved_limits[1])
         legend = ax.get_legend()
         if legend is not None:
             legend.set_frame_on(False)

@@ -639,16 +639,6 @@ _EXTRA_PAIRS = {
         "explicitly as Å⁻¹, nm⁻¹ or m⁻¹; a 2θ or χ axis is not accepted.",
         "Lupolen 或自定义标准的已知强度曲线（cm⁻¹）；q 单位须明确为 Å⁻¹、nm⁻¹ 或 m⁻¹，不接受角度轴。",
     ),
-    "tip_t1_qmin": (
-        "Lower edge of the calibration fit in Å⁻¹; use only the overlap with the "
-        "standard's valid reference range.",
-        "标定拟合的 q 下限（Å⁻¹）；只使用测量与标准有效参考范围的重叠部分。",
-    ),
-    "tip_t1_qmax": (
-        "Upper edge of the calibration fit in Å⁻¹; it must lie within the valid "
-        "overlap and exceed the lower edge.",
-        "标定拟合的 q 上限（Å⁻¹）；须处于有效重叠范围内并大于下限。",
-    ),
     "tip_t2_buffer_enable": (
         "Multiply the background term by α before subtraction. This scales the selected "
         "2D background; it does not load a separate absolute buffer curve.",
@@ -825,12 +815,6 @@ _EXTRA_PAIRS = {
     "tip_help_text": (
         "Read the operating steps and parameter explanations; scroll to continue.",
         "这里是操作步骤和参数说明，向下滚动可继续阅读。",
-    ),
-    "tip_help_topic": ("Select a help topic to display its explanation.", "选择帮助主题并显示说明。"),
-    "tip_fluo_enable": (
-        "Enable fluorescence subtraction after absolute scaling; provide the selected "
-        "method's intensity, window or measured curve first.",
-        "启用绝对强度换算后的荧光扣除；须先提供所选方法需要的强度、区间或实测曲线。",
     ),
     "tip_fluo_status": (
         "Shows whether fluorescence correction is configured; Dry Check validates "

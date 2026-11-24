@@ -3793,3 +3793,538 @@ def test_workbench_load_optional_array_refuses_pickled_npy(tmp_path):
 
     with pytest.raises(ValueError):
         app.load_optional_array(str(path), "Mask")
+
+
+def test_water_selection_polarization_sync_tab3_grid_and_lib_i18n_real_tk():
+    import tkinter as tk
+
+    module = _load_workbench_module()
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        pytest.skip("Tk display unavailable")
+    root.withdraw()
+    try:
+        app = module.SAXSAbsWorkbenchApp(root, language="en")
+
+        # Bug #1: selecting Water must pack t1_water_row cleanly without TclError.
+        app.t1_std_combo.set(app.tr("opt_std_water"))
+        app._on_std_type_changed()
+        assert app.t1_std_type.get() == "Water_20C"
+        assert app.t1_water_row.winfo_manager() == "pack"
+        assert app.t1_ref_row["frame"].winfo_manager() == ""
+
+        app.t1_std_combo.set(app.tr("opt_std_custom"))
+        app._on_std_type_changed()
+        assert app.t1_std_type.get() == "Custom"
+        assert app.t1_water_row.winfo_manager() == ""
+        assert app.t1_ref_row["frame"].winfo_manager() == "pack"
+
+        app.t1_std_combo.set(app.tr("opt_std_srm3600"))
+        app._on_std_type_changed()
+        assert app.t1_std_type.get() == "SRM3600"
+        assert app.t1_water_row.winfo_manager() == ""
+        assert app.t1_ref_row["frame"].winfo_manager() == ""
+
+        # Bug #8: Tab 1 and Tab 2 polarization entries stay synchronized via shared variable.
+        assert len(app._pol_entries) == 2
+        assert all(str(e.cget("state")) == "disabled" for e in app._pol_entries)
+        app.global_vars["polarization_enabled"].set(True)
+        assert all(str(e.cget("state")) == "normal" for e in app._pol_entries)
+        app.global_vars["polarization_enabled"].set(False)
+        assert all(str(e.cget("state")) == "disabled" for e in app._pol_entries)
+
+        # Bug #3: All 5 Tab 3 cards occupy disjoint grid cells.
+        card_map = {key: widget for widget, key in app._i18n_widgets}
+        occupied = {}
+        for key in (
+            "lf_t3_global",
+            "lf_t3_execution",
+            "lf_t3_raw_params",
+            "lf_t3_buffer",
+            "lf_t3_fluo",
+        ):
+            info = card_map[key].grid_info()
+            assert info, key
+            for r in range(int(info["row"]), int(info["row"]) + int(info.get("rowspan", 1))):
+                for c in range(
+                    int(info["column"]), int(info["column"]) + int(info.get("columnspan", 1))
+                ):
+                    assert (r, c) not in occupied, (occupied[(r, c)], key, (r, c))
+                    occupied[(r, c)] = key
+
+        # Bug #14: Reference library info labels refresh when toggling UI language.
+        bg_en = app.t2_bg_lib_info.get()
+        dark_en = app.t2_dark_lib_info.get()
+        app.toggle_language()
+        assert app.t2_bg_lib_info.get() != bg_en
+        assert app.t2_dark_lib_info.get() != dark_en
+    finally:
+        root.destroy()
+
+
+def test_load_calibration_record_syncs_water_temperature_rows_and_polarization(tmp_path):
+    module = _load_workbench_module()
+    app = _record_app(module)
+    for name in ("geom.poni", "std.tif", "bg.tif", "dark.tif"):
+        (tmp_path / name).write_bytes(name.encode("utf-8"))
+
+    ref_identity = builtin_reference_identity("Water_20C", water_temperature_C=27.5)
+    ctx = CalibrationContext(
+        formula_version=module.WORKBENCH_FORMULA_VERSION,
+        monitor_mode="rate",
+        poni_sha256=sha256_file(tmp_path / "geom.poni"),
+        mask_sha256=None,
+        flat_sha256=None,
+        correct_solid_angle=True,
+        polarization_factor=0.9,
+        standard_key="Water_20C",
+        standard_thickness_cm=0.2,
+        water_temperature_C=27.5,
+        standard_data_sha256=sha256_file(tmp_path / "std.tif"),
+        background_data_sha256=(sha256_file(tmp_path / "bg.tif"),),
+        dark_data_sha256=(sha256_file(tmp_path / "dark.tif"),),
+        standard_monitor=10.0,
+        standard_transmission=0.5,
+        standard_exposure_s=1.0,
+        background_monitors=(10.0,),
+        background_transmissions=(1.0,),
+        background_exposure_s=(1.0,),
+        dark_exposure_s=(1.0,),
+        q_window=(0.01, 0.2),
+        reference_model_id=ref_identity.model_id,
+        reference_model_version=ref_identity.model_version,
+        reference_canonical_sha256=ref_identity.canonical_sha256,
+        background_scale_alpha=1.0,
+        background_composition_rule="arithmetic_mean_of_normalized_backgrounds",
+        integration_unit="q_A^-1",
+        integration_method="pyFAI.integrate1d",
+        integration_npt=1000,
+        integration_engine_version="test-pyfai",
+        robust_estimator="median_with_mad_rejection",
+        robust_mad_multiplier=3.0,
+        robust_positive_floor=1e-9,
+        robust_min_points=3,
+        robust_zero_mad_relative_tolerance=1e-12,
+    )
+    record_path = tmp_path / "water_record.json"
+    app.save_calibration_record(
+        record_path,
+        k_factor=2.5,
+        calibration_context=ctx,
+        calibration_uncertainty=app.build_calibration_uncertainty_payload(0.01, None, None, None),
+        poni_path=tmp_path / "geom.poni",
+        mask_path=None,
+        flat_path=None,
+        standard_data_path=tmp_path / "std.tif",
+        background_data_paths=(tmp_path / "bg.tif",),
+        dark_data_paths=(tmp_path / "dark.tif",),
+    )
+
+    packed = []
+
+    class RowStub:
+        def __init__(self, name):
+            self.name = name
+
+        def pack_forget(self):
+            packed.append(("forget", self.name))
+
+        def pack(self, **_kwargs):
+            packed.append(("pack", self.name))
+
+    class EntryStub:
+        def __init__(self):
+            self.state = "disabled"
+
+        def winfo_exists(self):
+            return True
+
+        def configure(self, **kwargs):
+            if "state" in kwargs:
+                self.state = kwargs["state"]
+
+    app.t1_std_type = _Var("SRM3600")
+    app.t1_std_combo = _Var("SRM 3600")
+    app._t1_std_option_map = {"SRM 3600": "SRM3600", "Water": "Water_20C"}
+    app.t1_water_temp = _Var(20.0)
+    app.t1_params = {"std_thk": _Var(1.055)}
+    app.t1_water_row = RowStub("water")
+    app.t1_ref_row = {"frame": RowStub("ref")}
+    pol_entry_t1 = EntryStub()
+    pol_entry_t2 = EntryStub()
+    app._pol_entries = [pol_entry_t1, pol_entry_t2]
+
+    app.load_calibration_record(record_path)
+
+    assert app.t1_std_type.get() == "Water_20C"
+    assert app.t1_water_temp.get() == pytest.approx(27.5)
+    assert app.t1_params["std_thk"].get() == pytest.approx(2.0)
+    assert ("pack", "water") in packed
+    assert ("pack", "ref") not in packed
+    assert pol_entry_t1.state == "normal"
+    assert pol_entry_t2.state == "normal"
+
+
+def test_malformed_tk_numeric_vars_and_bad_t2_alpha_fail_closed(tmp_path):
+    import tkinter as tk
+
+    module = _load_workbench_module()
+
+    class BrokenTkVar:
+        def get(self):
+            raise tk.TclError('expected floating-point number but got ""')
+
+    app = module.SAXSAbsWorkbenchApp.__new__(module.SAXSAbsWorkbenchApp)
+    app.t2_polarization_enabled = _Var(True)
+    app.t2_polarization = BrokenTkVar()
+    with pytest.raises(ValueError, match="Polarization factor"):
+        app.resolve_t2_polarization()
+
+    app.t3_buffer_enabled = _Var(True)
+    app.t3_buffer_path = _Var(str(tmp_path / "buf.dat"))
+    app.t3_alpha = BrokenTkVar()
+    with pytest.raises(ValueError, match="alpha"):
+        app.prepare_external_buffer(
+            pipeline_mode="scaled",
+            calibration_context=object(),
+            k_factor=2.5,
+        )
+
+    app.t3_fluo_enabled = _Var(True)
+    app.t3_fluo_method = _Var("constant")
+    app.t3_fluo_beta = BrokenTkVar()
+    app.t3_fluo_f0 = _Var("0.1")
+    with pytest.raises(ValueError, match="beta"):
+        app.prepare_workbench_fluorescence(
+            source="t3",
+            pipeline_mode="scaled",
+            calibration_context=object(),
+            k_factor=2.5,
+        )
+
+    # dry_run catches tk.TclError, invalid t2_alpha, and NaN radial_chi q limits as BLOCKED.
+    sample = tmp_path / "sample.tif"
+    sample.write_bytes(b"img")
+    recorded = {}
+
+    app = module.SAXSAbsWorkbenchApp.__new__(module.SAXSAbsWorkbenchApp)
+    app.language = "en"
+    app.t2_files = [str(sample)]
+    app.t2_calc_mode = _Var("fixed")
+    app.t2_mode_full = _Var(False)
+    app.t2_mode_sector = _Var(False)
+    app.t2_mode_chi = _Var(True)
+    app.t2_rad_qmin = _Var(float("nan"))
+    app.t2_rad_qmax = _Var(0.2)
+    app.t2_resume_enabled = _Var(False)
+    app.t2_output_format = _Var("tsv")
+    app.t2_fluo_enabled = _Var(False)
+    app.t2_alpha_enabled = _Var(True)
+    app.t2_alpha = _Var(-1.0)
+    app.t2_workers = BrokenTkVar()
+    app.t2_mu = _Var("")
+    app.t2_fixed_thk = BrokenTkVar()
+    app.t2_ref_mode = _Var("fixed")
+    app.t2_strict_instrument = _Var(True)
+    app.t2_instr_tol_pct = BrokenTkVar()
+    app.t2_mask_path = _Var("")
+    app.t2_flat_path = _Var("")
+    app.t2_apply_solid_angle = _Var(True)
+    app.t2_polarization_enabled = _Var(True)
+    app.t2_polarization = BrokenTkVar()
+    app.t2_error_model = _Var("azimuthal")
+    app.t2_export_cal2d = _Var(False)
+    app.global_vars = {
+        "k_factor": BrokenTkVar(),
+        "monitor_mode": _Var("rate"),
+        "poni_path": _Var(""),
+        "bg_path": _Var(""),
+        "dark_path": _Var(""),
+    }
+    app.parse_header = lambda _fp: (1.0, 10.0, 0.5)
+    app.log = lambda _msg: None
+    app._record_workbench_preflight = lambda tab, gate: recorded.update(tab=tab, level=gate.level)
+    app._register_native_widget = lambda _w: None
+    app._get_ui_font = lambda *_a, **_kw: ("TkDefaultFont", 9)
+
+    class DummyText:
+        def __init__(self, *_a, **_kw):
+            self.buf = []
+
+        def pack(self, **_kw):
+            pass
+
+        def index(self, _pos):
+            return "1.0"
+
+        def insert(self, _pos, text):
+            self.buf.append(text)
+
+        def tag_add(self, *_a):
+            pass
+
+    captured_text = {}
+
+    def fake_text(*args, **kwargs):
+        widget = DummyText(*args, **kwargs)
+        captured_text["widget"] = widget
+        return widget
+
+    class DummyTop:
+        def __init__(self, *_a, **_kw):
+            pass
+
+        def title(self, _t):
+            pass
+
+    app.root = object()
+    original_top, original_text = module.tk.Toplevel, module.tk.Text
+    module.tk.Toplevel = DummyTop
+    module.tk.Text = fake_text
+    try:
+        app.dry_run()
+    finally:
+        module.tk.Toplevel = original_top
+        module.tk.Text = original_text
+
+    assert recorded == {"tab": "t2", "level": "BLOCKED"}
+    report_body = "".join(captured_text["widget"].buf)
+    assert "Background scaling factor alpha invalid" in report_body
+    assert "Instrument consistency tolerance invalid" in report_body
+    assert app.tr("warn_texture_q_invalid") in report_body
+
+
+def test_parse_header_return_timestamp_does_not_mutate_instance_attribute(tmp_path):
+    module = _load_workbench_module()
+    app = module.SAXSAbsWorkbenchApp.__new__(module.SAXSAbsWorkbenchApp)
+    frame = tmp_path / "sample.tif"
+    frame.write_bytes(b"header")
+
+    exp, mon, trans, ts = app.parse_header(
+        str(frame),
+        header_dict={
+            "ExposureTime": "2.0",
+            "Monitor": "100.0",
+            "Transmission": "0.5",
+            "Date": "2026-05-01T10:15:30",
+        },
+        return_timestamp=True,
+    )
+
+    assert exp == pytest.approx(2.0)
+    assert mon == pytest.approx(100.0)
+    assert trans == pytest.approx(0.5)
+    assert ts is not None
+    assert not hasattr(app, "_last_parsed_header_ts")
+
+
+def test_build_composite_bg_net_metadata_single_read_and_wide_q_custom_plus_water_calibration(
+    tmp_path, monkeypatch
+):
+    module = _load_workbench_module()
+
+    # 1) Single-read metadata mode in build_composite_bg_net
+    bg_path = tmp_path / "bg.tif"
+    bg_path.write_bytes(b"bg-bytes")
+    read_calls = []
+
+    def fake_load_bg(path):
+        read_calls.append(str(path))
+        return SimpleNamespace(
+            data=np.array([[22.0]], dtype=np.float64),
+            header={"ExposureTime": "10.0", "Monitor": "2.0", "Transmission": "1.0"},
+        )
+
+    app_bg = module.SAXSAbsWorkbenchApp.__new__(module.SAXSAbsWorkbenchApp)
+    monkeypatch.setattr(module, "_workbench_load_detector_image", fake_load_bg)
+    bg_net, norms, used, records = app_bg.build_composite_bg_net(
+        [str(bg_path)],
+        np.array([[2.0]], dtype=np.float64),
+        "rate",
+        (1.0, 1.0, 1.0),
+        dark_exposure_s=1.0,
+        ref_shape=(1, 1),
+        return_metadata=True,
+    )
+    assert len(read_calls) == 1
+    assert used == [str(bg_path)]
+    assert norms == [20.0]
+    np.testing.assert_allclose(bg_net, [[0.1]])
+    assert len(records) == 1
+    assert records[0]["sha256"] == sha256_file(bg_path)
+    assert records[0]["exposure_s"] == pytest.approx(10.0)
+    assert records[0]["monitor"] == pytest.approx(2.0)
+
+    # 2) Full calibration with Water_20C (zero-MAD constant signal) and wide-q Custom (> 0.2 A^-1)
+    for name in ("std.tif", "bg_cal.tif", "dark_cal.tif", "geom.poni"):
+        (tmp_path / name).write_bytes(name.encode("utf-8"))
+    ref_curve = tmp_path / "custom_wide_q.dat"
+    q_wide = np.linspace(0.25, 0.80, 12)
+    i_wide = np.linspace(12.0, 4.0, 12)
+    ref_curve.write_text(
+        "# q_A^-1 I_abs_cm^-1\n"
+        + "\n".join(f"{qv:.6f}\t{iv:.6f}" for qv, iv in zip(q_wide, i_wide))
+        + "\n",
+        encoding="utf-8",
+    )
+
+    def _run_cal(std_key: str, q_meas: np.ndarray, i_meas: np.ndarray, *, thk_mm: float):
+        app = _record_app(module)
+        app.language = "en"
+        app.t1_std_type = _Var(std_key)
+        app.t1_water_temp = _Var(20.0)
+        app.t1_std_ref_path = _Var(str(ref_curve) if std_key == "Custom" else "")
+        app.t1_files = {
+            "std": _Var(str(tmp_path / "std.tif")),
+            "bg": _Var(str(tmp_path / "bg_cal.tif")),
+            "dark": _Var(str(tmp_path / "dark_cal.tif")),
+            "poni": _Var(str(tmp_path / "geom.poni")),
+        }
+        app.t1_params = {
+            "std_exp": _Var(1.0),
+            "std_i0": _Var(10.0),
+            "std_t": _Var(0.5),
+            "std_thk": _Var(thk_mm),
+            "bg_exp": _Var(1.0),
+            "bg_i0": _Var(10.0),
+            "bg_t": _Var(1.0),
+        }
+        app.global_vars["monitor_mode"].set("rate")
+        app.global_vars["apply_solid_angle"].set(True)
+        app.global_vars["poni_path"].set(str(tmp_path / "geom.poni"))
+        app.global_vars["bg_path"] = _Var(str(tmp_path / "bg_cal.tif"))
+        app.global_vars["dark_path"] = _Var(str(tmp_path / "dark_cal.tif"))
+        app.report = lambda _msg: None
+        app.show_error = lambda title, body: (_ for _ in ()).throw(AssertionError(f"{title}: {body}"))
+        app.ax1 = SimpleNamespace(
+            clear=lambda: None,
+            axvspan=lambda *_a, **_kw: None,
+            loglog=lambda *_a, **_kw: None,
+            axhline=lambda *_a, **_kw: None,
+            set_title=lambda *_a, **_kw: None,
+        )
+        app.fig1 = object()
+        app.canvas1 = SimpleNamespace(draw=lambda: None)
+        app._style_axis_for_publication = lambda *_a, **_kw: None
+        app._ui_colors = {}
+        app._update_calibration_kpis = lambda **_kw: None
+
+        def fake_load_img(path, **_kwargs):
+            p = Path(path).name
+            if p == "dark_cal.tif":
+                return SimpleNamespace(data=np.zeros((4, 4)), header={"ExposureTime": "1.0"})
+            if p == "bg_cal.tif":
+                return SimpleNamespace(
+                    data=np.zeros((4, 4)),
+                    header={"ExposureTime": "5.0", "Monitor": "7.0", "Transmission": "1.0"},
+                )
+            return SimpleNamespace(data=np.ones((4, 4)) * 10.0, header={})
+
+        monkeypatch.setattr(module, "_workbench_load_detector_image", fake_load_img)
+        monkeypatch.setattr(
+            module,
+            "_workbench_load_detector_header",
+            lambda _path: {"ExposureTime": "1.0"},
+        )
+        monkeypatch.setattr(
+            module.pyFAI,
+            "load",
+            lambda _p: SimpleNamespace(
+                integrate1d=lambda *_a, **_kw: SimpleNamespace(
+                    radial=q_meas,
+                    intensity=i_meas,
+                    sigma=np.full_like(i_meas, 0.01),
+                    method="test",
+                )
+            ),
+        )
+        monkeypatch.setattr(module.saxs_mpl_style, "style_canvas_for_theme", lambda *_a, **_kw: None)
+        app.run_calibration()
+        return app
+
+    # Water calibration with flat intensity => K = water_dsdw(20) / (i_meas / 0.1) = 4.0
+    from saxsabs.constants import water_dsdw
+
+    q_w = np.linspace(0.01, 0.20, 20)
+    i_w = np.full_like(q_w, water_dsdw(20.0) / 4.0 * 0.1)
+    robust_calls = []
+    real_est = module.estimate_k_factor_robust
+
+    def spy_est(*args, **kwargs):
+        robust_calls.append(kwargs)
+        return real_est(*args, **kwargs)
+
+    monkeypatch.setattr(module, "estimate_k_factor_robust", spy_est)
+    app_water = _run_cal("Water_20C", q_w, i_w, thk_mm=1.0)
+    assert len(robust_calls) == 1
+    assert app_water.calibration_k_value == pytest.approx(4.0, rel=1e-9)
+    hist_df = __import__("pandas").read_csv(app_water._last_k_history_path)
+    # BG header had exp=5.0, monitor=7.0 -> actual norm_bg = 35.0 (not UI fallback 10.0)
+    assert float(hist_df.iloc[-1]["BG_Norm"]) == pytest.approx(35.0)
+
+    # Custom wide-q calibration (entirely above 0.2 A^-1)
+    app_custom = _run_cal("Custom", q_wide, i_wide / 3.0 * 0.2, thk_mm=2.0)
+    assert app_custom.calibration_k_value == pytest.approx(3.0, rel=1e-9)
+    assert app_custom.calibration_context.q_window == pytest.approx((0.25, 0.80))
+
+
+def test_mu_tool_restores_poni_energy_on_elam_switch_and_prunes_widgets_on_destroy():
+    import tkinter as tk
+    from tkinter import ttk
+
+    module = _load_workbench_module()
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        pytest.skip("Tk display unavailable")
+    root.withdraw()
+    try:
+        app = module.SAXSAbsWorkbenchApp(root, language="en")
+        app._current_mu_poni_snapshot = lambda: {
+            "poni_path": "fake.poni",
+            "poni_sha256": "0" * 64,
+            "wavelength_m": 1e-10,
+            "wavelength_A": 1.0,
+            "energy_kev": 12.3984,
+            "error": None,
+        }
+        before_scroll_frames = len(app._scroll_frames)
+        before_scroll_canvases = len(app._scroll_canvases)
+        before_native = len(app._native_widgets)
+
+        app.open_mu_tool()
+        root.update_idletasks()
+        dialogs = [w for w in root.winfo_children() if isinstance(w, tk.Toplevel)]
+        assert dialogs
+        dialog = dialogs[-1]
+
+        # Walk dialog to find source combobox and energy entry.
+        def walk(w):
+            for c in w.winfo_children():
+                yield c
+                yield from walk(c)
+
+        combos = [w for w in walk(dialog) if isinstance(w, ttk.Combobox)]
+        entries = [w for w in walk(dialog) if type(w) is ttk.Entry]
+        cb_source = combos[0]
+        e_energy = entries[0]
+        assert float(e_energy.get()) == pytest.approx(30.0)
+
+        # Switching to Elam must restore the PONI initial energy (12.3984 keV), not stay at 30.0.
+        cb_source.set(app.tr("opt_mu_source_elam"))
+        cb_source.event_generate("<<ComboboxSelected>>")
+        root.update_idletasks()
+        assert float(e_energy.get()) == pytest.approx(12.3984, abs=1e-4)
+
+        assert len(app._scroll_frames) == before_scroll_frames + 1
+        assert len(app._native_widgets) == before_native + 1
+
+        # Closing dialog must prune its scroll frame, canvas, and native Text widget.
+        dialog.destroy()
+        root.update_idletasks()
+        assert len(app._scroll_frames) == before_scroll_frames
+        assert len(app._scroll_canvases) == before_scroll_canvases
+        assert len(app._native_widgets) == before_native
+    finally:
+        root.destroy()

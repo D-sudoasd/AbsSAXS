@@ -19,7 +19,7 @@ VARIABLE_HELP = {
     "t1_std_ref_path": "tip_t1_std_ref_file",
     "t2_alpha_enabled": "tip_t2_buffer_enable",
     "t2_alpha": "tip_t2_alpha",
-    "t2_fluo_enabled": "tip_fluo_enable",
+    "t2_fluo_enabled": "tip_t2_fluo_enable",
     "t2_fluo_status": "tip_fluo_status",
     "t3_wavelength_a": "tip_t3_wavelength",
     "t3_sample_exp": "tip_t3_sample_exp",
@@ -33,7 +33,7 @@ VARIABLE_HELP = {
     "t3_alpha": "tip_t3_alpha",
     "t3_alpha_uncertainty": "tip_t3_alpha_uncertainty",
     "t3_buffer_status": "tip_t3_buffer_status",
-    "t3_fluo_enabled": "tip_fluo_enable",
+    "t3_fluo_enabled": "tip_t3_fluo_enable",
     "t3_fluo_status": "tip_fluo_status",
 }
 
@@ -56,8 +56,9 @@ CONTROL_HELP = {
     "lbl_t1_std_ref_file": "tip_t1_std_ref_file",
     "cb_t2_buffer_enable": "tip_t2_buffer_enable",
     "lbl_t2_alpha": "tip_t2_alpha",
-    "cb_t2_fluo_enable": "tip_fluo_enable",
-    "cb_t3_fluo_enable": "tip_fluo_enable",
+    "cb_t2_fluo_enable": "tip_t2_fluo_enable",
+    "cb_t3_fluo_enable": "tip_t3_fluo_enable",
+    "lbl_t3_i0_semantic": "tip_t3_i0_semantic",
     "cb_t3_buffer_enable": "tip_t3_buffer_enable",
     "lbl_t3_buffer_file": "tip_t3_buffer_file",
     "lbl_t3_alpha": "tip_t3_alpha",
@@ -89,6 +90,7 @@ TOOLBAR_HELP = {
     "Pan": "tip_plot_pan",
     "Zoom": "tip_plot_zoom",
     "Subplots": "tip_plot_subplots",
+    "Customize": "tip_plot_customize",
     "Save": "tip_plot_save",
 }
 
@@ -440,10 +442,17 @@ class HelpController:
 
     def refresh(self):
         self._pending = None
-        self._dropdown_callbacks = {
-            path: commands for path, commands in self._dropdown_callbacks.items()
-            if int(self.root.tk.call("winfo", "exists", path))
-        }
+        alive_callbacks = {}
+        for path, commands in self._dropdown_callbacks.items():
+            if int(self.root.tk.call("winfo", "exists", path)):
+                alive_callbacks[path] = commands
+                continue
+            for cmd in commands:
+                try:
+                    self.root.deletecommand(cmd)
+                except tk.TclError:
+                    pass
+        self._dropdown_callbacks = alive_callbacks
         registered = dict(getattr(self.app, "_i18n_widgets", []))
         variables = {
             str(getattr(self.app, attr)): key
@@ -481,7 +490,9 @@ class HelpController:
                     target = getattr(entries[0], "_saxs_context_tooltip", None)
                     if target is not None:
                         tip.detail_resolver = lambda tip=tip, target=target: (
-                            HELP_TEXT[self.app.language][tip.help_key] + "\n" + target._get_text()
+                            HELP_TEXT.get(self.app.language, HELP_TEXT["en"])[tip.help_key]
+                            + "\n"
+                            + target._get_text()
                         )
         self._configure_notebook()
 
@@ -500,7 +511,7 @@ class HelpController:
             index = notebook._saxs_hover_tab
             if index is None:
                 index = notebook.index("current")
-            return HELP_TEXT[self.app.language][keys[index]]
+            return HELP_TEXT.get(self.app.language, HELP_TEXT["en"])[keys[index]]
 
         def motion(event):
             try:

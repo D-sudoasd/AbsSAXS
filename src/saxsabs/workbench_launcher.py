@@ -8,13 +8,18 @@ import importlib.util
 import inspect
 import logging
 import os
+import sys
 import tempfile
 import traceback
 from collections.abc import Callable
 from pathlib import Path
 
-import tkinter as tk
-from tkinter import messagebox
+try:
+    import tkinter as tk
+    from tkinter import messagebox
+except ModuleNotFoundError:
+    tk = None
+    messagebox = None
 
 from . import __version__
 
@@ -100,6 +105,11 @@ def _require_gui_dependencies() -> None:
             "Missing GUI optional dependencies: "
             f"{missing_list}. Install them with `pip install saxsabs[gui]`."
         )
+    if tk is None:
+        raise RuntimeError(
+            "Missing Tk GUI runtime (`tkinter`). Install Python's Tk support "
+            "(for example `python3-tk` on Linux) to launch the desktop workbench."
+        )
 
 
 def _load_legacy_module():
@@ -108,7 +118,12 @@ def _load_legacy_module():
     if spec is None or spec.loader is None:
         raise RuntimeError(f"Cannot load application module: {app_source}")
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    sys.modules[spec.name] = module
+    try:
+        spec.loader.exec_module(module)
+    except Exception:
+        sys.modules.pop(spec.name, None)
+        raise
     return module
 
 
@@ -138,6 +153,8 @@ def _create_app(app_cls: type, root: tk.Tk, language: str):
 
 
 def _show_launch_error(error_path: Path | None) -> None:
+    if tk is None or messagebox is None:
+        return
     if error_path is None:
         details = "No writable user or temporary log directory was available."
     else:
@@ -201,7 +218,14 @@ def main(argv: list[str] | None = None) -> None:
     app = _create_app(app_cls, root, args.lang)
     if args.session:
         _LOGGER.info("Applying session: %s", args.session)
-        root.after(80, lambda: app.apply_session(args.session))
+
+        def _apply_session_safely() -> None:
+            try:
+                app.apply_session(args.session)
+            except Exception:
+                _LOGGER.exception("Failed to apply startup session: %s", args.session)
+
+        root.after(80, _apply_session_safely)
     root.mainloop()
 
 

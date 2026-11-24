@@ -230,6 +230,14 @@ def _check(report, name, action):
         report["checks"].append({"name": name, "passed": True})
 
 
+def _optional_sv_ttk():
+    try:
+        import sv_ttk
+    except ModuleNotFoundError:
+        return None
+    return sv_ttk
+
+
 def _check_page_layout(app, page_name):
     _require_visible(app.btn_lang)
     _require_visible(app.btn_theme)
@@ -242,6 +250,39 @@ def _check_page_layout(app, page_name):
         for child in getattr(app, f"{prefix}_run_button").master.winfo_children():
             _require_visible(child)
         _require_visible(app._workflow_status_labels[prefix])
+        if page_name == "tab3":
+            tab3_card_keys = (
+                "lf_t3_global",
+                "lf_t3_execution",
+                "lf_t3_raw_params",
+                "lf_t3_buffer",
+                "lf_t3_fluo",
+            )
+            occupied: dict[tuple[int, int], str] = {}
+            rects: list[tuple[str, tuple[int, int, int, int]]] = []
+            for card_key in tab3_card_keys:
+                card = _i18n_widget(app, card_key)
+                info = card.grid_info()
+                assert info, f"Tab 3 card {card_key} is not managed by grid."
+                row = int(info["row"])
+                col = int(info["column"])
+                rspan = int(info.get("rowspan", 1))
+                cspan = int(info.get("columnspan", 1))
+                for r in range(row, row + rspan):
+                    for c in range(col, col + cspan):
+                        assert (r, c) not in occupied, (
+                            f"Tab 3 cards {occupied[(r, c)]} and {card_key} overlap at "
+                            f"grid cell ({r}, {c})."
+                        )
+                        occupied[(r, c)] = card_key
+                rects.append((card_key, _widget_rectangle(card)))
+            for i, (k1, r1) in enumerate(rects):
+                for k2, r2 in rects[i + 1:]:
+                    overlap_x = min(r1[2], r2[2]) - max(r1[0], r2[0])
+                    overlap_y = min(r1[3], r2[3]) - max(r1[1], r2[1])
+                    assert not (overlap_x > 2 and overlap_y > 2), (
+                        f"Tab 3 cards {k1} {r1} and {k2} {r2} visually overlap."
+                    )
         for key in (f"{prefix}_add_btn", f"{prefix}_clear_btn"):
             control = _i18n_widget(app, key)
             canvas = next(canvas for canvas in app._scroll_canvases
@@ -318,7 +359,7 @@ def _check_popdown_wheel(app, root):
 
 
 def _check_preflight_interactions(app, root):
-    import sv_ttk
+    sv_ttk = _optional_sv_ttk()
 
     messages = []
     # Route modal diagnostics to the report so a blocked fixture cannot hang.
@@ -352,12 +393,18 @@ def _check_preflight_interactions(app, root):
                       for tab in approvals}
     for _ in range(2):
         previous_language = app.language
-        previous_theme = sv_ttk.get_theme()
+        previous_theme = sv_ttk.get_theme() if sv_ttk is not None else None
         app.btn_lang.invoke()
-        app.btn_theme.invoke()
+        if sv_ttk is not None:
+            app.btn_theme.invoke()
+        else:
+            assert app.btn_theme.instate(["disabled"]), (
+                "Theme button must be disabled when optional sv_ttk is absent."
+            )
         _settle(root)
         assert app.language != previous_language, "Language button did not change language."
-        assert sv_ttk.get_theme() != previous_theme, "Theme button did not change theme."
+        if sv_ttk is not None:
+            assert sv_ttk.get_theme() != previous_theme, "Theme button did not change theme."
         for tab, approval in approvals.items():
             assert getattr(app, f"{tab}_preflight_approval") is approval
             assert getattr(app, f"_{tab}_preflight_config")() == configurations[tab]
@@ -492,7 +539,9 @@ def _check_synthetic_run(app, module, root, output, report):
 
 def _verify_app(args, report):
     import tkinter as tk
-    import sv_ttk
+
+    sv_ttk = _optional_sv_ttk()
+    report["sv_ttk_available"] = sv_ttk is not None
 
     source_hash = hashlib.sha256(args.source.read_bytes()).hexdigest()
     report["source"] = str(args.source.resolve())
@@ -548,7 +597,15 @@ def _verify_app(args, report):
             ("1280x800",) if args.baseline_only else args.sizes
         )
         languages = ("en",) if args.baseline_only else args.languages
-        themes = ("light",) if args.baseline_only else args.themes
+        if args.baseline_only:
+            themes = ("light",)
+        elif sv_ttk is None:
+            themes = ("light",)
+            skipped = [theme for theme in args.themes if theme != "light"]
+            if skipped:
+                report["skipped_themes"] = skipped
+        else:
+            themes = args.themes
         pages = ("tab1", "tab2", "tab3") if args.baseline_only else (
             *args.pages,
         )
@@ -558,7 +615,7 @@ def _verify_app(args, report):
                 if app.language != language:
                     app.btn_lang.invoke()
                 for theme in themes:
-                    if sv_ttk.get_theme() != theme:
+                    if sv_ttk is not None and sv_ttk.get_theme() != theme:
                         app.btn_theme.invoke()
                     for name in pages:
                         app.nb.select(getattr(app, name))

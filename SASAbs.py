@@ -31,7 +31,32 @@ import concurrent.futures
 import threading
 import uuid
 from types import SimpleNamespace
-from saxs_gui_help import ContextToolTip, apply_help_text, install_context_help
+
+_SRC_DIR = Path(__file__).resolve().parent / "src"
+if _SRC_DIR.exists() and str(_SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(_SRC_DIR))
+
+try:
+    from saxs_gui_help import ContextToolTip, apply_help_text, install_context_help
+except ImportError:
+    _help_path = Path(__file__).resolve().parent / "saxs_gui_help.py"
+    if not _help_path.is_file():
+        raise
+    import importlib.util as _help_importlib_util
+
+    _help_spec = _help_importlib_util.spec_from_file_location("saxs_gui_help", _help_path)
+    if _help_spec is None or _help_spec.loader is None:
+        raise ImportError(f"Cannot load GUI help module: {_help_path}")
+    _help_module = _help_importlib_util.module_from_spec(_help_spec)
+    sys.modules[_help_spec.name] = _help_module
+    try:
+        _help_spec.loader.exec_module(_help_module)
+    except Exception:
+        sys.modules.pop(_help_spec.name, None)
+        raise
+    ContextToolTip = _help_module.ContextToolTip
+    apply_help_text = _help_module.apply_help_text
+    install_context_help = _help_module.install_context_help
 
 APP_NAME = "SAXSAbs Workbench"
 
@@ -1532,10 +1557,6 @@ except Exception:
 
         saxs_mpl_style = _SaxsMplStyleFallback()
 
-_SRC_DIR = Path(__file__).resolve().parent / "src"
-if _SRC_DIR.exists() and str(_SRC_DIR) not in sys.path:
-    sys.path.insert(0, str(_SRC_DIR))
-
 try:
     from saxsabs.core.calibration import estimate_k_factor_robust
 except Exception:
@@ -2118,6 +2139,8 @@ class SAXSAbsWorkbenchApp:
         self._card_frames = []
         self._step_badges = {}
         self._kpi_vars = {}
+        self._auxiliary_figures = []
+        self._pol_entries = []
 
         # === Top Brand Header Bar ===
         self._header_shell = ttk.Frame(self.root, style="Header.TFrame", padding=(14, 10, 14, 10))
@@ -2230,6 +2253,9 @@ class SAXSAbsWorkbenchApp:
         self.global_vars["k_factor"].trace_add("write", self._refresh_calibration_summary)
         self.global_vars["monitor_mode"].trace_add("write", self._refresh_status_telemetry)
         self.global_vars["bg_path"].trace_add("write", self._refresh_bg_display_summary)
+        self.global_vars["polarization_enabled"].trace_add(
+            "write", self._sync_polarization_entries
+        )
         self.calibration_context = None
         self.calibration_record_provenance_complete = None
         self.calibration_record_source_files_verified = None
@@ -2490,6 +2516,7 @@ class SAXSAbsWorkbenchApp:
         self.refresh_ui_language()
 
     def refresh_ui_language(self):
+        self._prune_dead_widgets()
         self.root.title(self.tr("app_title"))
         if hasattr(self, "lbl_header_title"):
             self.lbl_header_title.configure(text=self.tr("header_title"))
@@ -2561,6 +2588,14 @@ class SAXSAbsWorkbenchApp:
         self._refresh_calibration_summary()
         self._refresh_status_telemetry()
         self._refresh_bg_display_summary()
+        if hasattr(self, "t2_bg_lib_info"):
+            self.t2_bg_lib_info.set(
+                self.tr("var_bg_lib").format(n=len(getattr(self, "t2_bg_candidates", [])))
+            )
+        if hasattr(self, "t2_dark_lib_info"):
+            self.t2_dark_lib_info.set(
+                self.tr("var_dark_lib").format(n=len(getattr(self, "t2_dark_candidates", [])))
+            )
         for tab, state in getattr(self, "_workflow_display_states", {}).copy().items():
             self._update_workflow_display(tab, state)
         self._refresh_step_indicators()
@@ -3014,6 +3049,8 @@ class SAXSAbsWorkbenchApp:
         )
         self.global_vars["polarization_enabled"].set(context.polarization_factor is not None)
         self.global_vars["polarization_factor"].set(context.polarization_factor or 0.0)
+        if hasattr(self, "_sync_polarization_entries"):
+            self._sync_polarization_entries()
         if hasattr(self, "t1_std_type"):
             self.t1_std_type.set(context.standard_key)
         if hasattr(self, "t1_std_combo") and hasattr(self, "_t1_std_option_map"):
@@ -3027,6 +3064,10 @@ class SAXSAbsWorkbenchApp:
             )
             if label is not None:
                 self.t1_std_combo.set(label)
+        if hasattr(self, "_sync_t1_standard_rows"):
+            self._sync_t1_standard_rows(context.standard_key)
+        if context.water_temperature_C is not None and hasattr(self, "t1_water_temp"):
+            self.t1_water_temp.set(float(context.water_temperature_C))
         if hasattr(self, "t1_params") and "std_thk" in self.t1_params:
             self.t1_params["std_thk"].set(context.standard_thickness_cm * 10.0)
         entry = getattr(self, "t1_std_thk_entry", None)
@@ -3060,12 +3101,14 @@ class SAXSAbsWorkbenchApp:
         *,
         dark_exposure_s,
         ref_shape=None,
+        return_metadata=False,
     ):
         if normalize_detector_frame is None or validate_blank_transmission is None:
             raise RuntimeError("shared detector reduction support is unavailable")
         nets = []
         norms = []
         used_paths = []
+        records = []
         dark = np.asarray(d_dark, dtype=np.float64)
 
         for bg_path in bg_paths:
@@ -3092,11 +3135,24 @@ class SAXSAbsWorkbenchApp:
             nets.append(normalized.image)
             norms.append(normalized.normalization_factor)
             used_paths.append(str(bg_path))
+            if return_metadata:
+                records.append(
+                    {
+                        "path": str(bg_path),
+                        "sha256": self._optional_file_sha256(bg_path),
+                        "exposure_s": float(exp_use),
+                        "monitor": float(mon_use),
+                        "transmission": float(trans_use),
+                        "normalization_factor": float(normalized.normalization_factor),
+                    }
+                )
 
         if not nets:
             raise ValueError("未提供可用背景图像。")
 
         bg_net = np.nanmean(np.stack(nets, axis=0), axis=0)
+        if return_metadata:
+            return bg_net, norms, used_paths, records
         return bg_net, norms, used_paths
 
     def _localize_runtime_text(self, msg):
@@ -3553,10 +3609,121 @@ class SAXSAbsWorkbenchApp:
             except Exception:
                 pass
 
+    @staticmethod
+    def _widget_alive(widget):
+        if widget is None:
+            return False
+        try:
+            return bool(widget.winfo_exists())
+        except Exception:
+            return False
+
+    def _prune_dead_widgets(self):
+        """Drop destroyed Tk widgets/figures from long-lived registries."""
+        if hasattr(self, "_native_widgets"):
+            self._native_widgets = [
+                w for w in self._native_widgets if self._widget_alive(w)
+            ]
+        if hasattr(self, "_scroll_canvases"):
+            self._scroll_canvases = [
+                c for c in self._scroll_canvases if self._widget_alive(c)
+            ]
+        if hasattr(self, "_scroll_frames"):
+            self._scroll_frames = [
+                (c, inner)
+                for c, inner in self._scroll_frames
+                if self._widget_alive(c) and self._widget_alive(inner)
+            ]
+        if hasattr(self, "_tooltips"):
+            self._tooltips = [
+                tt
+                for tt in self._tooltips
+                if self._widget_alive(getattr(tt, "widget", None))
+            ]
+        if hasattr(self, "_i18n_tooltips"):
+            self._i18n_tooltips = [
+                (tt, key)
+                for tt, key in self._i18n_tooltips
+                if self._widget_alive(getattr(tt, "widget", None))
+            ]
+        if hasattr(self, "_i18n_widgets"):
+            self._i18n_widgets = [
+                (w, key) for w, key in self._i18n_widgets if self._widget_alive(w)
+            ]
+        if hasattr(self, "_i18n_hints"):
+            self._i18n_hints = [
+                (lbl, key) for lbl, key in self._i18n_hints if self._widget_alive(lbl)
+            ]
+        if hasattr(self, "_output_format_combos"):
+            self._output_format_combos = [
+                item
+                for item in self._output_format_combos
+                if self._widget_alive(item[0])
+            ]
+        if hasattr(self, "_disclosure_widgets"):
+            self._disclosure_widgets = [
+                item
+                for item in self._disclosure_widgets
+                if self._widget_alive(item[0])
+            ]
+        if hasattr(self, "_pol_entries"):
+            self._pol_entries = [
+                e for e in self._pol_entries if self._widget_alive(e)
+            ]
+        if hasattr(self, "_auxiliary_figures"):
+            self._auxiliary_figures = [
+                (owner, fig)
+                for owner, fig in self._auxiliary_figures
+                if self._widget_alive(owner)
+            ]
+
+    def _track_auxiliary_figure(self, owner, fig):
+        """Apply current live theme to a dialog figure and re-theme until closed."""
+        if not hasattr(self, "_auxiliary_figures"):
+            self._auxiliary_figures = []
+        self._auxiliary_figures.append((owner, fig))
+        if hasattr(saxs_mpl_style, "style_canvas_for_theme"):
+            saxs_mpl_style.style_canvas_for_theme(
+                fig,
+                self._ui_colors,
+                is_dark=bool(getattr(self, "_is_dark_theme", False)),
+            )
+        if hasattr(owner, "bind"):
+            owner.bind(
+                "<Destroy>",
+                lambda event, target=owner: (
+                    self._prune_dead_widgets() if event.widget is target else None
+                ),
+                add="+",
+            )
+
+    def _sync_polarization_entries(self, *_args):
+        """Keep Tab 1 and Tab 2 polarization factor entries synchronized with the shared flag."""
+        enabled_var = getattr(self, "global_vars", {}).get("polarization_enabled")
+        enabled = bool(enabled_var.get()) if enabled_var is not None else False
+        state = "normal" if enabled else "disabled"
+        alive = []
+        for entry in getattr(self, "_pol_entries", []):
+            if self._widget_alive(entry):
+                try:
+                    entry.configure(state=state)
+                except Exception:
+                    pass
+                alive.append(entry)
+        self._pol_entries = alive
+
     def _register_native_widget(self, widget):
         """Track a tk.Text or tk.Listbox so its colours follow the theme."""
         self._native_widgets.append(widget)
         self._apply_native_colors(widget)
+        if hasattr(widget, "bind"):
+            widget.bind(
+                "<Destroy>",
+                lambda event, target=widget: (
+                    self._prune_dead_widgets() if event.widget is target else None
+                ),
+                add="+",
+            )
 
 
     def _apply_native_colors(self, widget):
@@ -3640,7 +3807,7 @@ class SAXSAbsWorkbenchApp:
                 child.configure(**config)
                 if getattr(child, "_image_file", None) and hasattr(widget, "_set_image_for_button"):
                     widget._set_image_for_button(child)
-        self._native_widgets = [w for w in self._native_widgets if w.winfo_exists()]
+        self._prune_dead_widgets()
         for widget in self._native_widgets:
             self._apply_native_colors(widget)
             if isinstance(widget, tk.Text):
@@ -3653,7 +3820,6 @@ class SAXSAbsWorkbenchApp:
                                  ("help_h2", "accent"),
                                  ("help_muted", "muted")):
                     widget.tag_configure(tag, foreground=colors[key])
-        self._scroll_canvases = [c for c in self._scroll_canvases if c.winfo_exists()]
         for canvas in self._scroll_canvases:
             canvas.configure(bg=colors["background"])
         # Existing plot artists need their own colors changed; rcParams affect only new artists.
@@ -3663,10 +3829,15 @@ class SAXSAbsWorkbenchApp:
                                     "axes.labelcolor": colors["text"],
                                     "xtick.color": colors["muted"],
                                     "ytick.color": colors["muted"]})
+        figures_to_theme = []
         for attr in ("fig1", "fig", "fig_preview"):
             figure = getattr(self, attr, None)
-            if figure is None:
-                continue
+            if figure is not None:
+                figures_to_theme.append(figure)
+        for _owner, figure in getattr(self, "_auxiliary_figures", []):
+            if figure is not None and figure not in figures_to_theme:
+                figures_to_theme.append(figure)
+        for figure in figures_to_theme:
             if hasattr(saxs_mpl_style, "style_canvas_for_theme"):
                 saxs_mpl_style.style_canvas_for_theme(figure, colors, is_dark=is_dark)
             else:
@@ -3678,7 +3849,11 @@ class SAXSAbsWorkbenchApp:
                         spine.set_color(colors["border"])
                     for text in [axes.title, axes.xaxis.label, axes.yaxis.label, *axes.texts]:
                         text.set_color(colors["text"])
-            figure.canvas.draw_idle()
+            if getattr(figure, "canvas", None) is not None:
+                try:
+                    figure.canvas.draw_idle()
+                except Exception:
+                    pass
         for tab, state in getattr(self, "_workflow_display_states", {}).copy().items():
             self._update_workflow_display(tab, state)
         self._refresh_step_indicators()
@@ -3706,12 +3881,19 @@ class SAXSAbsWorkbenchApp:
         # every time the pointer crosses a child control.
         self._scroll_canvases.append(canvas)
         self._scroll_frames.append((canvas, inner))
+        canvas.bind(
+            "<Destroy>",
+            lambda event, target=canvas: (
+                self._prune_dead_widgets() if event.widget is target else None
+            ),
+            add="+",
+        )
         return inner
 
     def _scroll_owner(self, widget):
         while widget is not None:
             for canvas, inner in self._scroll_frames:
-                if widget is inner or widget is canvas:
+                if (widget is inner or widget is canvas) and self._widget_alive(canvas):
                     return canvas, inner
             widget = getattr(widget, "master", None)
         return None
@@ -3753,8 +3935,16 @@ class SAXSAbsWorkbenchApp:
             canvas.yview_moveto(canvas.yview()[0] + offset / inner.winfo_height())
 
     def _wrap_label(self, label):
-        label.bind("<Configure>",
-                   lambda event: label.configure(wraplength=max(80, event.width)), add="+")
+        last_wrap = [None]
+
+        def _on_configure(event):
+            target = max(80, int(event.width) - 8)
+            if last_wrap[0] is not None and abs(target - last_wrap[0]) <= 2:
+                return
+            last_wrap[0] = target
+            label.configure(wraplength=target)
+
+        label.bind("<Configure>", _on_configure, add="+")
 
     def _responsive_cards(self, container, placements):
         """Preserve card order while switching paired settings to one column."""
@@ -4220,7 +4410,7 @@ class SAXSAbsWorkbenchApp:
 
         raise ValueError(f"未知 I0 归一化模式: {mode}")
 
-    def parse_header(self, filepath, header_dict=None):
+    def parse_header(self, filepath, header_dict=None, *, return_timestamp=False):
         meta = {}
 
         def add_meta(k, v):
@@ -4310,14 +4500,18 @@ class SAXSAbsWorkbenchApp:
                 pass
 
         # --- Prefer the core parser (deduplicates key-matching logic + better T handling) ---
+        parsed_ts = None
+        if return_timestamp:
+            try:
+                from saxsabs.io.parsers import extract_acquisition_timestamp as _ext_ts
+                parsed_ts = _ext_ts(meta)
+            except Exception:
+                parsed_ts = None
         if _core_parse_header_values is not None:
             try:
                 c_exp, c_mon, c_trans = _core_parse_header_values(meta)
-                try:
-                    from saxsabs.io.parsers import extract_acquisition_timestamp as _ext_ts
-                    self._last_parsed_header_ts = _ext_ts(meta)
-                except Exception:
-                    self._last_parsed_header_ts = None
+                if return_timestamp:
+                    return c_exp, c_mon, c_trans, parsed_ts
                 return c_exp, c_mon, c_trans
             except Exception:
                 pass
@@ -4339,6 +4533,8 @@ class SAXSAbsWorkbenchApp:
                 exp /= 1_000_000.0
 
         trans = self._normalize_transmission(trans, raw=trans_raw, key=trans_key)
+        if return_timestamp:
+            return exp, mon, trans, parsed_ts
         return exp, mon, trans
 
     def normalize_header_dict(self, header_dict):
@@ -5014,6 +5210,7 @@ class SAXSAbsWorkbenchApp:
         uncertainty_metadata=None,
         thickness_cm=None,
         thickness_source=None,
+        k_factor=None,
     ):
         # Origin-friendly text table: first row is column names, tab-separated.
         out_path = Path(out_path)
@@ -5038,6 +5235,7 @@ class SAXSAbsWorkbenchApp:
             calibration_context,
             corrections_applied=corrections_applied,
             extra_corrections=extra_corrections,
+            k_factor=k_factor,
             thickness_cm=thickness_cm,
             thickness_source=thickness_source,
         )
@@ -5300,7 +5498,10 @@ class SAXSAbsWorkbenchApp:
         if not enabled:
             return False, None
 
-        pol = float(self.t2_polarization.get())
+        try:
+            pol = float(self.t2_polarization.get())
+        except (tk.TclError, TypeError, ValueError) as exc:
+            raise ValueError("Polarization factor must be in [-1, 1].") from exc
         if not np.isfinite(pol) or pol < -1.0 or pol > 1.0:
             raise ValueError("Polarization factor must be in [-1, 1].")
         return True, pol
@@ -5426,6 +5627,7 @@ class SAXSAbsWorkbenchApp:
             self.on_load_std_t1,
             compact=True,
         )
+        self.t1_std_row = row_std
         self.add_tooltip(row_std["entry"], "tip_t1_std_entry")
 
         row_bg = self.add_file_row(
@@ -5546,13 +5748,9 @@ class SAXSAbsWorkbenchApp:
         )
         e_pol_t1.pack(side="left")
 
-        def _sync_t1_pol_entry_state():
-            e_pol_t1.configure(
-                state="normal" if self.global_vars["polarization_enabled"].get() else "disabled"
-            )
-
-        cb_pol_t1.configure(command=_sync_t1_pol_entry_state)
-        _sync_t1_pol_entry_state()
+        self._pol_entries.append(e_pol_t1)
+        cb_pol_t1.configure(command=self._sync_polarization_entries)
+        self._sync_polarization_entries()
 
         self.add_tooltip(e_std_exp, "tip_t1_std_exp")
         self.add_tooltip(e_std_i0, "tip_t1_std_i0")
@@ -6081,11 +6279,9 @@ class SAXSAbsWorkbenchApp:
         e_pol = ttk.Entry(c4_row1, textvariable=self.t2_polarization, width=6)
         e_pol.pack(side="left")
 
-        def _sync_pol_entry_state():
-            e_pol.configure(state="normal" if self.t2_polarization_enabled.get() else "disabled")
-
-        cb_pol.configure(command=_sync_pol_entry_state)
-        _sync_pol_entry_state()
+        self._pol_entries.append(e_pol)
+        cb_pol.configure(command=self._sync_polarization_entries)
+        self._sync_polarization_entries()
 
         row_mask = self.add_file_row(c4, "lbl_t2_mask", self.t2_mask_path, "*.tif *.tiff *.edf *.npy")
         row_flat = self.add_file_row(c4, "lbl_t2_flat", self.t2_flat_path, "*.tif *.tiff *.edf *.npy")
@@ -6571,7 +6767,11 @@ class SAXSAbsWorkbenchApp:
         lbl_i0_3 = ttk.Label(c1_grid, text=self.tr("lbl_t3_i0_semantic"), style="Hint.TLabel")
         lbl_i0_3.grid(row=8, column=0, sticky="e", padx=(0, 6), pady=2)
         self._register_i18n_widget(lbl_i0_3, "lbl_t3_i0_semantic")
-        ttk.Label(c1_grid, textvariable=self.global_vars["monitor_mode"], style="Hint.TLabel").grid(row=8, column=1, sticky="w")
+        lbl_i0_3_val = ttk.Label(
+            c1_grid, textvariable=self.global_vars["monitor_mode"], style="Hint.TLabel"
+        )
+        lbl_i0_3_val.grid(row=8, column=1, sticky="w")
+        self.add_tooltip(lbl_i0_3_val, "tip_t3_i0_semantic")
 
         self.add_tooltip(e_k, "tip_t3_k")
         self.add_tooltip(rb_scaled, "tip_t3_scaled")
@@ -6926,7 +7126,16 @@ class SAXSAbsWorkbenchApp:
 
         disable_raw_controls(c3)
         self._collapse_section(c3)
-        self._responsive_cards(top, [(c1, 0, 0, 1), (c2, 0, 1, 1), (c3, 1, 0, 2)])
+        self._responsive_cards(
+            top,
+            [
+                (c1, 0, 0, 1),
+                (c2, 0, 1, 1),
+                (c3, 1, 0, 1),
+                (buf_frame, 1, 1, 1),
+                (fluo_frame, 2, 0, 2),
+            ],
+        )
         self.refresh_external_1d_status()
 
     def add_external_1d_files(self):
@@ -6957,9 +7166,12 @@ class SAXSAbsWorkbenchApp:
         if hasattr(self, "t3_out_hint"):
             custom_root = self.t3_output_root.get().strip() if hasattr(self, "t3_output_root") else ""
             if custom_root:
+                root_path = Path(custom_root)
+                abs_dir = root_path / "processed_external_1d_abs"
+                rep_dir = root_path / "processed_external_1d_reports"
+                rep_label = "Reports" if self.language == "en" else "报告"
                 self.t3_out_hint.set(
-                    f"{self.tr('out_write_prefix')}: {custom_root}\\processed_external_1d_abs "
-                    f"(报告: {custom_root}\\processed_external_1d_reports)"
+                    f"{self.tr('out_write_prefix')}: {abs_dir} ({rep_label}: {rep_dir})"
                 )
             else:
                 self.t3_out_hint.set(f"{self.tr('out_auto_prefix')}: processed_external_1d_abs")
@@ -7501,7 +7713,10 @@ class SAXSAbsWorkbenchApp:
             path_text = str(self.t3_buffer_path.get()).strip()
             if not path_text:
                 raise ValueError("已启用 Buffer 扣除，但未选择 Buffer 曲线。")
-            alpha = float(self.t3_alpha.get())
+            try:
+                alpha = float(self.t3_alpha.get())
+            except (tk.TclError, TypeError, ValueError) as exc:
+                raise ValueError("Buffer scaling factor alpha must be finite and > 0") from exc
             if not np.isfinite(alpha) or alpha <= 0:
                 raise ValueError("Buffer scaling factor alpha must be finite and > 0")
             alpha_uncertainty_var = getattr(self, "t3_alpha_uncertainty", None)
@@ -7692,11 +7907,17 @@ class SAXSAbsWorkbenchApp:
                 raise ValueError(
                     "Fluorescence method must be constant, high_q_mean, high_q_median, or measured"
                 )
-            beta = float(getattr(self, f"{source}_fluo_beta").get())
+            try:
+                beta = float(getattr(self, f"{source}_fluo_beta").get())
+            except (tk.TclError, TypeError, ValueError) as exc:
+                raise ValueError("Fluorescence beta must be finite and > 0") from exc
             if not np.isfinite(beta) or beta <= 0:
                 raise ValueError("Fluorescence beta must be finite and > 0")
-            f0_text = str(getattr(self, f"{source}_fluo_f0").get()).strip()
-            f0 = float(f0_text) if f0_text else None
+            try:
+                f0_text = str(getattr(self, f"{source}_fluo_f0").get()).strip()
+                f0 = float(f0_text) if f0_text else None
+            except (tk.TclError, TypeError, ValueError) as exc:
+                raise ValueError("Fluorescence F0 must be numeric") from exc
             if method == "constant" and (
                 f0 is None or not np.isfinite(f0) or f0 < 0
             ):
@@ -8672,7 +8893,7 @@ class SAXSAbsWorkbenchApp:
                 calibration_context=active_calibration_context,
                 k_factor=k,
             )
-        except (OSError, RuntimeError, TypeError, ValueError) as exc:
+        except (OSError, RuntimeError, TypeError, ValueError, tk.TclError) as exc:
             buffer_gate_error = str(exc)
             warnings.append(buffer_gate_error)
 
@@ -8683,7 +8904,7 @@ class SAXSAbsWorkbenchApp:
                 calibration_context=active_calibration_context,
                 k_factor=k,
             )
-        except (OSError, RuntimeError, TypeError, ValueError) as exc:
+        except (OSError, RuntimeError, TypeError, ValueError, tk.TclError) as exc:
             fluorescence_gate_error = str(exc)
             warnings.append(fluorescence_gate_error)
 
@@ -9480,7 +9701,7 @@ class SAXSAbsWorkbenchApp:
 
         help_text = """
 ==============================
-BL19B2 SAXS Workstation 使用帮助
+SAXSAbs Workbench 使用帮助
 ==============================
 
 [一] 程序做什么
@@ -9551,7 +9772,7 @@ Step 3. 如果你已在外部软件完成积分（可选）
    单位 cm^-1。当前仅作逐帧 Beer-Lambert 诊断，不进入 Tab2 正式固定厚度输出。
 
 5) Polarization
-   范围 [-1, 1]。不确定时先用 0。
+   默认关闭（OFF）。仅当已知光束偏振因子（范围 [-1, 1]）时勾选启用，且 Tab1 标定与 Tab2 批处理必须一致。
 
 6) 扇区角度（Tab2 azimuth_range）
    程序使用 pyFAI chi 定义：
@@ -9601,17 +9822,16 @@ Q4：Origin 导入不方便？
 A4：
   - 当前输出是表头+制表符格式（TSV风格），列名包含坐标、I_abs、Error，直接按列导入。
 
-Q5：pyFAI 导出的 1D 文件能直接读出 exp/I0/T 吗？
+Q5：pyFAI 等外部软件导出的 1D 文件可以直接在 Tab3 做原始计数校正吗？
 A5：
-  - 多数情况下只能稳定读出 X/I/(可选Error) 列。
-  - exp/I0/T 是否可读，取决于文件注释头是否写入了这些字段。
-  - 程序会尝试从注释头读取；若读不到，请提供 metadata CSV 或固定参数。
+  - 不可以。Tab3 正式流程仅接受已完成暗场、背景、曝光/I0 与透过率归一化的 relative 1D 曲线，
+    且文件头须明确标明坐标单位、相对强度状态及标定来源信息。
+  - 原始计数 1D 校正控件保持禁用；如需从原始探测器图像重做完整校正，请使用 Tab2 或重积分校正 2D 包。
 
-Q6：metadata.csv 从哪来？
+Q6：Tab2 生成的 metadata CSV 和 Tab3 的关系是什么？
 A6：
-  - 推荐直接使用 Tab2 输出目录（默认样品目录，或你设置的自定义输出根目录）`processed_robust_reports` 中自动生成的：
-    `metadata_for_tab3_*.csv` 或 `metadata.csv`。
-  - 也可在 Tab3 点“由 Tab2 报告生成 metadata”，从 `batch_report_*.csv` 一键生成。
+  - Tab2 输出目录 `processed_robust_reports` 中的 `batch_report_*.csv` 与 `metadata_for_tab3_*.csv`
+    主要用于批处理审计与溯源归档；Tab3 的旧版 raw-1D metadata 面板当前保持禁用。
 
 Q7：Tab2 扇区角度不确定怎么办？
 A7：
@@ -9663,14 +9883,28 @@ A7：
 1) 先用 3~5 个样品试跑，确认流程正确再全量跑。
 2) 正式输出不使用仅按文件存在性跳过的旧版断点续跑；中断后请重新预检查。
 3) 每批次保留 run_meta 与 batch_report，方便追溯与审稿说明。
-
-（帮助页版本：v2，适配 Tab2->Tab3 直连 metadata 流程）
 """
 
         help_text_zh = help_text.strip() + "\n"
+        self.help_text_widget = txt
+        self.help_text_content_zh = help_text_zh
+        self.help_text_content = self._help_text_en() if self.language == "en" else help_text_zh
+        self._populate_styled_help_text(txt, self.help_text_content)
 
-        if self.language == "en":
-            help_text = """
+        def copy_help():
+            self.root.clipboard_clear()
+            self.root.clipboard_append(self.help_text_content)
+            self.root.update()
+            self.show_info("msg_help_title", self.tr("msg_help_copied"))
+
+        btn_copy = ttk.Button(bar, text=self.tr("help_copy_btn"), command=copy_help, style="Secondary.TButton")
+        self._register_i18n_widget(btn_copy, "help_copy_btn")
+        btn_copy.pack(side="right")
+        self.add_tooltip(btn_copy, "help_copy_tooltip")
+
+    @staticmethod
+    def _help_text_en():
+        return """
 ==============================
 SAXSAbs Workbench User Guide
 ==============================
@@ -9701,23 +9935,7 @@ SAXSAbs Workbench User Guide
 - Tab3: processed_external_1d_abs and external1d_report/meta
 
 For advanced details, keep the Chinese help mode or refer to repository docs.
-"""
-
-        self.help_text_widget = txt
-        self.help_text_content_zh = help_text_zh
-        self.help_text_content = help_text.strip() + "\n"
-        self._populate_styled_help_text(txt, self.help_text_content)
-
-        def copy_help():
-            self.root.clipboard_clear()
-            self.root.clipboard_append(self.help_text_content)
-            self.root.update()
-            self.show_info("msg_help_title", self.tr("msg_help_copied"))
-
-        btn_copy = ttk.Button(bar, text=self.tr("help_copy_btn"), command=copy_help, style="Secondary.TButton")
-        self._register_i18n_widget(btn_copy, "help_copy_btn")
-        btn_copy.pack(side="right")
-        self.add_tooltip(btn_copy, "help_copy_tooltip")
+""".strip() + "\n"
 
     def _populate_styled_help_text(self, txt, content):
         txt.config(state="normal")
@@ -9750,38 +9968,7 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
         if txt is None:
             return
         if self.language == "en":
-            content = """
-==============================
-SAXSAbs Workbench User Guide
-==============================
-
-[1] What this program does
-1. Tab1: estimate K factor using a standard sample (GC recommended).
-2. Tab2: batch-process 2D images into absolute-intensity 1D outputs with error columns.
-3. Tab3: convert external 1D relative intensities into absolute intensities.
-4. Export reports for reproducibility and audit.
-
-[2] Minimal first-use workflow
-1) Run Tab1 calibration with Std/BG/Dark/poni.
-2) Verify Time/I0/T and monitor mode (rate or integrated).
-3) Run robust K calibration and check Points Used, Std Dev, and Q overlap.
-4) Go to Tab2, enter fixed thickness, and run dry-check before full output.
-5) Use Tab3 only to scale an already reduced relative 1D profile.
-
-[3] Critical checks before batch runs
-- K factor is valid and recent.
-- BG/Dark/poni are from compatible conditions.
-- Transmission T must satisfy 0 < T <= 1.
-- Dry-check reports no critical warnings.
-- Monitor mode matches beamline data semantics.
-
-[4] Outputs
-- Tab1: saxsabs_calibration_outputs/calibration_check_<run_id>.csv and k_factor_history.csv
-- Tab2: processed_robust_* and batch_report/metadata/run_meta
-- Tab3: processed_external_1d_abs and external1d_report/meta
-
-For advanced details, keep the Chinese help mode or refer to repository docs.
-""".strip() + "\n"
+            content = self._help_text_en()
         else:
             content = getattr(self, "help_text_content_zh", "")
         self._populate_styled_help_text(txt, content)
@@ -9840,13 +10027,14 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
                 monitor_mode=monitor_mode,
             )
             norm_std = std_frame.normalization_factor
-            bg_net, bg_norms, bg_used_paths = self.build_composite_bg_net(
+            bg_net, bg_norms, bg_used_paths, bg_records = self.build_composite_bg_net(
                 bg_paths=bg_paths,
                 d_dark=d_dark,
                 monitor_mode=monitor_mode,
                 fallback_triplet=(p["bg_exp"], p["bg_i0"], p["bg_t"]),
                 dark_exposure_s=dark_exposure_s,
                 ref_shape=d_std.shape,
+                return_metadata=True,
             )
             norm_bg = float(np.nanmedian(np.asarray(bg_norms, dtype=np.float64)))
             
@@ -9912,37 +10100,78 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
             k_coverage_factor = None
 
             if is_water:
-                # Water: flat signal — use median in q_window
+                # Water: flat signal — route through the shared robust estimator on the
+                # measured q grid in [0.01, 0.2] so zero-MAD tolerance and outlier rejection
+                # match all other calibration standards.
                 q_lo_w, q_hi_w = 0.01, 0.2
-                win_mask = (q >= q_lo_w) & (q <= q_hi_w) & np.isfinite(i_net_vol) & (i_net_vol > 1e-9)
-                if win_mask.sum() < 3:
-                    raise ValueError("q 窗口内测量信号不足，无法用水标准标定。")
-                water_dsdw_val = float(i_ref[0])  # flat value
-                ratios = water_dsdw_val / np.asarray(i_net_vol[win_mask], dtype=np.float64)
-                ratios = ratios[np.isfinite(ratios) & (ratios > 0)]
-                if ratios.size < 3:
-                    raise ValueError("水标准有效比值点数不足，无法稳健估计 K。")
-                r_med = float(np.nanmedian(ratios))
-                r_mad = float(np.nanmedian(np.abs(ratios - r_med)))
-                ratios_used = ratios
-                if np.isfinite(r_mad) and r_mad > 0:
-                    robust_sigma = 1.4826 * r_mad
-                    inlier = np.abs(ratios - r_med) <= 3.0 * robust_sigma
-                    if int(np.sum(inlier)) >= 3:
-                        ratios_used = ratios[inlier]
-                k_val = float(np.nanmedian(ratios_used))
-                k_std = float(np.nanstd(ratios_used))
-                k_statistical_u = float(
-                    np.sqrt(np.pi / 2.0) * k_std / np.sqrt(ratios_used.size)
+                water_dsdw_val = float(i_ref[0])
+                q_water_ref = np.unique(
+                    q[np.isfinite(q) & (q >= q_lo_w) & (q <= q_hi_w) & (q > 0)]
                 )
-                q_min = float(q[win_mask][0])
-                q_max = float(q[win_mask][-1])
-                points_total = int(win_mask.sum())
+                if q_water_ref.size < 3:
+                    raise ValueError("q 窗口内测量信号不足，无法用水标准标定。")
+                i_water_ref = np.full_like(q_water_ref, water_dsdw_val, dtype=np.float64)
+                if estimate_k_factor_robust is not None:
+                    k_res = estimate_k_factor_robust(
+                        q_meas=q,
+                        i_meas_per_cm=i_net_vol,
+                        q_ref=q_water_ref,
+                        i_ref=i_water_ref,
+                        q_window=(q_lo_w, q_hi_w),
+                        positive_floor=1e-9,
+                        min_points=3,
+                        standard_thickness_cm=thk_cm,
+                    )
+                    k_val = float(k_res.k_factor)
+                    k_std = float(k_res.k_std)
+                    k_statistical_u = float(k_res.k_statistical_standard_uncertainty)
+                    k_standard_u = k_res.k_standard_uncertainty
+                    k_expanded_u = k_res.k_expanded_uncertainty
+                    k_coverage_factor = k_res.coverage_factor
+                    q_min = float(k_res.q_min_overlap)
+                    q_max = float(k_res.q_max_overlap)
+                    ratios_used = np.asarray(k_res.ratios_used, dtype=np.float64)
+                    points_total = int(k_res.points_total)
+                else:
+                    win_mask = (
+                        (q >= q_lo_w)
+                        & (q <= q_hi_w)
+                        & np.isfinite(i_net_vol)
+                        & (i_net_vol > 1e-9)
+                    )
+                    if win_mask.sum() < 3:
+                        raise ValueError("q 窗口内测量信号不足，无法用水标准标定。")
+                    ratios = water_dsdw_val / np.asarray(i_net_vol[win_mask], dtype=np.float64)
+                    ratios = ratios[np.isfinite(ratios) & (ratios > 0)]
+                    if ratios.size < 3:
+                        raise ValueError("水标准有效比值点数不足，无法稳健估计 K。")
+                    r_med = float(np.nanmedian(ratios))
+                    r_mad = float(np.nanmedian(np.abs(ratios - r_med)))
+                    ratios_used = ratios
+                    if np.isfinite(r_mad) and r_mad > 0:
+                        robust_sigma = 1.4826 * r_mad
+                        inlier = np.abs(ratios - r_med) <= 3.0 * robust_sigma
+                        if int(np.sum(inlier)) >= 3:
+                            ratios_used = ratios[inlier]
+                    k_val = float(np.nanmedian(ratios_used))
+                    k_std = float(np.nanstd(ratios_used))
+                    k_statistical_u = float(
+                        np.sqrt(np.pi / 2.0) * k_std / np.sqrt(ratios_used.size)
+                    )
+                    q_min = float(q[win_mask][0])
+                    q_max = float(q[win_mask][-1])
+                    points_total = int(win_mask.sum())
             else:
-                # Normal q-I curve standard (SRM3600, Lupolen, Custom)
-                mask_w = (q_ref >= 0.01) & (q_ref <= 0.2)
-                q_ref_w = q_ref[mask_w] if mask_w.any() else q_ref
-                i_ref_w = i_ref[mask_w] if mask_w.any() else i_ref
+                # Normal q-I curve standard: restrict SRM3600 to its NIST certificate
+                # recommended window [0.01, 0.2] Å⁻¹, while allowing Custom/Lupolen
+                # curves to use their full measured overlap.
+                if std_key == "SRM3600":
+                    mask_w = (q_ref >= 0.01) & (q_ref <= 0.2)
+                    q_ref_w = q_ref[mask_w] if mask_w.any() else q_ref
+                    i_ref_w = i_ref[mask_w] if mask_w.any() else i_ref
+                else:
+                    q_ref_w = q_ref
+                    i_ref_w = i_ref
                 q_min = max(np.nanmin(q), np.nanmin(q_ref_w))
                 q_max = min(np.nanmax(q), np.nanmax(q_ref_w))
                 q_mask = (q_ref_w >= q_min) & (q_ref_w <= q_max)
@@ -9961,6 +10190,7 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
                         ),
                         "positive_floor": 1e-9,
                         "min_points": 3,
+                        "standard_thickness_cm": thk_cm,
                     }
                     if std_key != "SRM3600":
                         estimate_kwargs.update(q_ref=q_ref_used, i_ref=i_ref_used)
@@ -10005,22 +10235,10 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
             if CalibrationContext is None:
                 raise RuntimeError("CalibrationContext support is unavailable")
 
-            bg_hashes = []
-            bg_monitors = []
-            bg_transmissions = []
-            bg_exposures = []
-            for bg_path in bg_used_paths:
-                bg_header = _workbench_load_detector_header(bg_path)
-                bg_exp, bg_mon, bg_trans = self.parse_header(
-                    bg_path, header_dict=bg_header
-                )
-                bg_exp_use = bg_exp if bg_exp is not None else p["bg_exp"]
-                bg_mon_use = bg_mon if bg_mon is not None else p["bg_i0"]
-                bg_trans_use = bg_trans if bg_trans is not None else p["bg_t"]
-                bg_hashes.append(self._optional_file_sha256(bg_path))
-                bg_exposures.append(float(bg_exp_use))
-                bg_monitors.append(float(bg_mon_use))
-                bg_transmissions.append(float(bg_trans_use))
+            bg_hashes = [rec["sha256"] for rec in bg_records]
+            bg_exposures = [float(rec["exposure_s"]) for rec in bg_records]
+            bg_monitors = [float(rec["monitor"]) for rec in bg_records]
+            bg_transmissions = [float(rec["transmission"]) for rec in bg_records]
 
             reference_curve_sha256 = None
             water_temperature_c = None
@@ -10239,14 +10457,19 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
             }:
                 raise ValueError("calibration check readback context fingerprint mismatch")
             context_path = calibration_output_dir / f"calibration_context_{run_id}.json"
-            context_path.write_text(
-                json.dumps(calibration_context.to_dict(), indent=2, ensure_ascii=False),
-                encoding="utf-8",
+            context_json = json.dumps(
+                calibration_context.to_dict(), indent=2, ensure_ascii=False
             )
+            context_path.write_text(context_json, encoding="utf-8")
             context_readback = json.loads(context_path.read_text(encoding="utf-8"))
             if not isinstance(context_readback, dict):
                 raise ValueError("calibration context readback is not an object")
-            if context_readback != calibration_context.to_dict():
+            if context_readback != json.loads(context_json):
+                raise ValueError("calibration context readback mismatch")
+            if (
+                hasattr(CalibrationContext, "from_dict")
+                and CalibrationContext.from_dict(context_readback) != calibration_context
+            ):
                 raise ValueError("calibration context readback mismatch")
             record_path = calibration_output_dir / f"calibration_record_{run_id}.json"
             self.save_calibration_record(
@@ -10297,6 +10520,7 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
                 calibration_context_path=context_path,
                 calibration_record_path=record_path,
                 calibration_uncertainty=calibration_uncertainty,
+                bg_norm=norm_bg,
             )
             # Commit the newly calibrated state only after every scientific
             # artifact has been written, read back, and the history transaction
@@ -10400,6 +10624,7 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
         calibration_context_path=None,
         calibration_record_path=None,
         calibration_uncertainty=None,
+        bg_norm=None,
     ):
         if output_dir is None:
             output_dir = self.get_calibration_output_dir(files.get("std", ""))
@@ -10414,12 +10639,15 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
             params.get("std_t", np.nan),
             monitor_mode,
         )
-        bg_norm = self.compute_norm_factor(
-            params.get("bg_exp", np.nan),
-            params.get("bg_i0", np.nan),
-            1.0,
-            monitor_mode,
-        )
+        if bg_norm is None:
+            bg_norm = self.compute_norm_factor(
+                params.get("bg_exp", np.nan),
+                params.get("bg_i0", np.nan),
+                1.0,
+                monitor_mode,
+            )
+        else:
+            bg_norm = float(bg_norm)
         uncertainty = calibration_uncertainty or {}
 
         def history_optional_number(key):
@@ -10540,10 +10768,7 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
             grid=True,
         )
         ax.set_title("K-Factor Drift Monitor")
-        if hasattr(saxs_mpl_style, "style_canvas_for_theme"):
-            saxs_mpl_style.style_canvas_for_theme(
-                fig, self._ui_colors, is_dark=bool(getattr(self, "_is_dark_theme", False))
-            )
+        self._track_auxiliary_figure(top, fig)
         self._add_figure_export_bar(upper, lambda: fig, "saxsabs_k_history")
 
         canvas = FigureCanvasTkAgg(fig, master=upper)
@@ -10810,6 +11035,31 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
         cal2d_mask = ""
         status = "失败"
         reason = ""
+        fluo_audit = self.external_fluorescence_audit_payload(
+            context.get("fluorescence") or self.disabled_fluorescence_payload()
+        )
+        fluorescence_applied = False
+        fluorescence_f0_applied = None
+        profile_error_semantics = "statistical_only"
+        combined_uncertainty_status = "unknown"
+
+        def _record_fluo_audit(fluo_meta):
+            nonlocal fluorescence_applied, fluorescence_f0_applied
+            nonlocal profile_error_semantics, combined_uncertainty_status
+            if not fluo_meta:
+                return
+            fluorescence_applied = True
+            if "fluorescence_f0" in fluo_meta:
+                try:
+                    fluorescence_f0_applied = float(fluo_meta["fluorescence_f0"])
+                except (TypeError, ValueError):
+                    pass
+            if fluo_meta.get("uncertainty_type") == "combined_standard":
+                profile_error_semantics = "combined_standard_fluorescence"
+                combined_uncertainty_status = "combined_standard"
+            else:
+                profile_error_semantics = "statistical_only_unknown_fluorescence"
+                combined_uncertainty_status = "unknown"
 
         try:
             fluorescence_payload = context.get("fluorescence") or {}
@@ -11023,6 +11273,13 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
             mode_success = 0
             mode_skip = 0
             scale_factor = context["k_factor"] / thk_cm
+            thickness_source = (
+                "tab2_fixed_thickness_input"
+                if str(context.get("calc_mode", "")).strip().lower() == "fixed"
+                else "tab2_beer_lambert_diagnostic"
+            )
+            calibration_context_obj = context.get("calibration_context_obj")
+            k_factor_val = context.get("k_factor")
             cal2d_success = 0
             cal2d_skip = 0
             if context.get("export_cal2d"):
@@ -11211,10 +11468,15 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
                             "Q_A^-1",
                             output_format=output_format,
                             run_policy=run_policy,
+                            calibration_context=calibration_context_obj,
                             extra_corrections=extra_corrections,
                             combined_uncertainty=combined_uncertainty,
                             uncertainty_metadata=fluo_meta,
+                            thickness_cm=thk_cm,
+                            thickness_source=thickness_source,
+                            k_factor=k_factor_val,
                         )
+                        _record_fluo_audit(fluo_meta)
                         outputs.append(f"{mode}:{written_path.name}")
                         mode_stats[mode]["ok"] += 1
                         mode_success += 1
@@ -11306,10 +11568,15 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
                                         "Q_A^-1",
                                         output_format=output_format,
                                         run_policy=run_policy,
+                                        calibration_context=calibration_context_obj,
                                         extra_corrections=extra_corrections,
                                         combined_uncertainty=combined_uncertainty,
                                         uncertainty_metadata=fluo_meta,
+                                        thickness_cm=thk_cm,
+                                        thickness_source=thickness_source,
+                                        k_factor=k_factor_val,
                                     )
+                                    _record_fluo_audit(fluo_meta)
                                     written_disp = (
                                         f"{written_path.parent.name}/{written_path.name}"
                                         if multi_sector
@@ -11365,10 +11632,15 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
                                         "Q_A^-1",
                                         output_format=output_format,
                                         run_policy=run_policy,
+                                        calibration_context=calibration_context_obj,
                                         extra_corrections=extra_corrections,
                                         combined_uncertainty=combined_uncertainty,
                                         uncertainty_metadata=fluo_meta,
+                                        thickness_cm=thk_cm,
+                                        thickness_source=thickness_source,
+                                        k_factor=k_factor_val,
                                     )
+                                    _record_fluo_audit(fluo_meta)
                                     outputs.append(f"1d_sector_sum:{written_path.name}")
                                     mode_stats[mode]["ok"] += 1
                                     mode_success += 1
@@ -11416,6 +11688,10 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
                             "Chi_deg",
                             output_format=output_format,
                             run_policy=run_policy,
+                            calibration_context=calibration_context_obj,
+                            thickness_cm=thk_cm,
+                            thickness_source=thickness_source,
+                            k_factor=k_factor_val,
                         )
                         outputs.append(f"{mode}:{written_path.name}")
                         mode_stats[mode]["ok"] += 1
@@ -11476,6 +11752,7 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
             "Thickness_Method": context.get("calc_mode", ""),
             "Norm_s": norm_s,
             "BG_Norm": bg_norm_used,
+            "BG_Alpha": float(context.get("bg_alpha", 1.0)),
             "BG_Used": bg_path_used,
             "Dark_Used": dark_path_used,
             "BG_Score": bg_score,
@@ -11483,8 +11760,27 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
             "BG_Reject_Reason": bg_reject_reason,
             "Dark_Reject_Reason": dark_reject_reason,
             "ModesSelected": ",".join(context["selected_modes"]),
-            "ProfileErrorSemantics": "statistical_only",
-            "CombinedStandardUncertaintyStatus": "unknown",
+            "FluorescenceEnabled": fluo_audit["enabled"],
+            "FluorescenceApplied": fluorescence_applied,
+            "FluorescenceMethod": fluo_audit["method"] or "",
+            "FluorescenceF0": (
+                fluorescence_f0_applied
+                if fluorescence_f0_applied is not None
+                else (
+                    fluo_audit["f0"]
+                    if fluo_audit["f0"] is not None
+                    else np.nan
+                )
+            ),
+            "FluorescenceBeta": (
+                fluo_audit["beta"]
+                if fluo_audit["beta"] is not None
+                else np.nan
+            ),
+            "FluorescencePath": fluo_audit["path"],
+            "FluorescenceSHA256": fluo_audit["sha256"] or "",
+            "ProfileErrorSemantics": profile_error_semantics,
+            "CombinedStandardUncertaintyStatus": combined_uncertainty_status,
             "Outputs": " | ".join(outputs),
             "OutputDir": str(context.get("save_dirs", {}).get("1d_full", "")) if "1d_full" in context.get("selected_modes", []) else "",
             "Cal2D_Status": cal2d_status,
@@ -11664,8 +11960,20 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
                 if len(sector_specs) > 6:
                     sec_brief += "; ..."
                 self.log(f"[配置] 扇区列表({len(sector_specs)}): {sec_brief}")
-            if "radial_chi" in selected_modes and self.t2_rad_qmin.get() >= self.t2_rad_qmax.get():
-                raise ValueError("织构 q 范围无效：qmin 必须 < qmax。")
+            radial_qmin = None
+            radial_qmax = None
+            if "radial_chi" in selected_modes:
+                try:
+                    radial_qmin = float(self.t2_rad_qmin.get())
+                    radial_qmax = float(self.t2_rad_qmax.get())
+                except (tk.TclError, TypeError, ValueError) as exc:
+                    raise ValueError("织构 q 范围无效：qmin 必须 < qmax。") from exc
+                if not (
+                    np.isfinite(radial_qmin)
+                    and np.isfinite(radial_qmax)
+                    and radial_qmin < radial_qmax
+                ):
+                    raise ValueError("织构 q 范围无效：qmin 必须 < qmax。")
 
             references = self.prepare_batch_references(
                 ref_mode=ref_mode,
@@ -11711,13 +12019,26 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
                                 f"SampleMed={med_sample_norm:.6g})，请检查 BG 的 "
                                 "Time/I0/T、I0 语义或头字段映射。"
                             )
-            if self.t2_strict_instrument.get():
-                tol_pct = self.t2_instr_tol_pct.get()
+            strict_instrument = bool(self.t2_strict_instrument.get())
+            if strict_instrument:
+                try:
+                    tol_pct = float(self.t2_instr_tol_pct.get())
+                except (tk.TclError, TypeError, ValueError) as exc:
+                    raise ValueError("仪器一致性容差必须为非负有限数。") from exc
+                if not np.isfinite(tol_pct) or tol_pct < 0:
+                    raise ValueError("仪器一致性容差必须为非负有限数。")
                 issues = self.check_instrument_consistency(files, poni_path=poni, tol_pct=tol_pct)
                 if issues:
                     preview = "\n".join(issues[:10])
                     tail = "\n..." if len(issues) > 10 else ""
                     raise ValueError(f"仪器一致性检查失败（前10项）:\n{preview}{tail}")
+            else:
+                try:
+                    tol_pct = float(self.t2_instr_tol_pct.get())
+                    if not np.isfinite(tol_pct):
+                        tol_pct = None
+                except (tk.TclError, TypeError, ValueError):
+                    tol_pct = None
 
             mask_arr = self.load_optional_array(self.t2_mask_path.get().strip(), "Mask")
             if mask_arr is not None:
@@ -11811,6 +12132,29 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
                 )
             self.log(f"[配置] Existing-output 策略: {run_policy.mode} (resume={resume}, overwrite={overwrite})")
 
+            bg_alpha_enabled = bool(
+                getattr(self, "t2_alpha_enabled", None).get()
+                if getattr(self, "t2_alpha_enabled", None) is not None
+                else False
+            )
+            if bg_alpha_enabled:
+                try:
+                    bg_alpha = float(self.t2_alpha.get())
+                except (tk.TclError, TypeError, ValueError) as exc:
+                    raise ValueError("Background scaling factor alpha must be finite and > 0.") from exc
+                if not np.isfinite(bg_alpha) or bg_alpha <= 0:
+                    raise ValueError("Background scaling factor alpha must be finite and > 0.")
+            else:
+                bg_alpha = 1.0
+            fluorescence_info = self.prepare_workbench_fluorescence(
+                source="t2",
+                pipeline_mode="scaled",
+                calibration_context=active_calibration_context,
+                k_factor=k,
+                require_scaled_pipeline=False,
+            )
+            fluorescence_audit = self.external_fluorescence_audit_payload(fluorescence_info)
+
             context = {
                 "selected_modes": selected_modes,
                 "save_dirs": save_dirs,
@@ -11844,25 +12188,20 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
                 "sector_save_combined": sector_save_combined,
                 "sector_save_dirs": sector_save_dirs,
                 "sector_combined_dir": sector_combined_dir,
-                "qmin": float(self.t2_rad_qmin.get()),
-                "qmax": float(self.t2_rad_qmax.get()),
+                "qmin": radial_qmin,
+                "qmax": radial_qmax,
                 "overwrite": overwrite,
                 "resume": resume,
                 "run_policy": run_policy,
-                "bg_alpha": float(self.t2_alpha.get()) if self.t2_alpha_enabled.get() else 1.0,
-                "fluorescence": self.prepare_workbench_fluorescence(
-                    source="t2",
-                    pipeline_mode="scaled",
-                    calibration_context=active_calibration_context,
-                    k_factor=float(self.global_vars["k_factor"].get()),
-                    require_scaled_pipeline=False,
-                ),
+                "bg_alpha": bg_alpha,
+                "fluorescence": fluorescence_info,
                 "output_format": output_format,
                 "export_cal2d": export_cal2d,
                 "cal2d_root": cal2d_root,
                 "cal2d_dtype": cal2d_dtype,
                 "cal2d_apply_flat": bool(self.t2_cal2d_apply_flat.get()) if hasattr(self, "t2_cal2d_apply_flat") else True,
                 "flat_path": self.t2_flat_path.get().strip(),
+                "calibration_context_obj": active_calibration_context,
                 "calibration_context": active_calibration_context.to_dict(),
                 "calibration_context_fingerprint": active_calibration_context.fingerprint(),
                 "calibration_record_path": str(
@@ -12005,7 +12344,8 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
                             else None
                         ),
                         "fixed_thk_cm": fixed_thk_cm if self.t2_calc_mode.get() == "fixed" else None,
-                        "alpha": float(self.t2_alpha.get()) if self.t2_alpha_enabled.get() else 1.0,
+                        "alpha": bg_alpha,
+                        "fluorescence": fluorescence_audit,
                         "output_format": output_format,
                         "export_calibrated_2d": export_cal2d,
                         "calibrated_2d_dtype": cal2d_dtype if export_cal2d else None,
@@ -12024,15 +12364,15 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
                         "sector_specs": sector_specs,
                         "sector_save_each": sector_save_each,
                         "sector_save_combined": sector_save_combined,
-                        "qmin_radial_chi": float(self.t2_rad_qmin.get()) if "radial_chi" in selected_modes else None,
-                        "qmax_radial_chi": float(self.t2_rad_qmax.get()) if "radial_chi" in selected_modes else None,
+                        "qmin_radial_chi": radial_qmin,
+                        "qmax_radial_chi": radial_qmax,
                     },
                     "execution": {
                         "workers": workers,
                         "resume": resume,
                         "overwrite": overwrite,
-                        "strict_instrument": self.t2_strict_instrument.get(),
-                        "tolerance_pct": self.t2_instr_tol_pct.get(),
+                        "strict_instrument": strict_instrument,
+                        "tolerance_pct": tol_pct,
                     },
                     "output": {
                         "root": str(out_root),
@@ -12094,8 +12434,12 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
                 "monitor_mode": monitor_mode,
                 "norm_formula": self.monitor_norm_formula(monitor_mode),
                 "calc_mode": self.t2_calc_mode.get(),
-                "mu_cm^-1": mu,
+                "mu_cm^-1": mu if self.t2_calc_mode.get() == "auto" else None,
+                "mu_used_in_thickness_model": self.t2_calc_mode.get() == "auto",
                 "fixed_thickness_mm": self.t2_fixed_thk.get(),
+                "bg_alpha_enabled": bg_alpha_enabled,
+                "bg_alpha": bg_alpha,
+                "fluorescence": fluorescence_audit,
                 "reference_mode": ref_mode,
                 "fixed_bg_path": references["fixed_bg_path"],
                 "fixed_dark_path": references["fixed_dark_path"],
@@ -12111,8 +12455,8 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
                 "resume_enabled": resume,
                 "overwrite": overwrite,
                 "existing_output_policy": run_policy.mode,
-                "strict_instrument": bool(self.t2_strict_instrument.get()),
-                "instrument_tol_pct": float(self.t2_instr_tol_pct.get()),
+                "strict_instrument": strict_instrument,
+                "instrument_tol_pct": tol_pct,
                 "sector_specs": sector_specs,
                 "sector_save_each": sector_save_each,
                 "sector_save_combined": sector_save_combined,
@@ -12250,11 +12594,13 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
             uniq = len(dict.fromkeys(getattr(self, "t2_files", [])))
             base = self._fmt_queue_info(total, uniq)
             groups = getattr(self, "t2_groups", None) or []
-            if groups and len(groups) > 1:
+            if groups:
                 n_g = len(groups)
-                base = f"{base} | {n_g} 机时分组"
-            elif groups and len(groups) == 1:
-                base = f"{base} | 1 机时分组"
+                if self.language == "en":
+                    grp_label = "session group" if n_g == 1 else "session groups"
+                    base = f"{base} | {n_g} {grp_label}"
+                else:
+                    base = f"{base} | {n_g} 机时分组"
             self.t2_queue_info.set(base)
 
         if hasattr(self, "t2_out_hint_var"):
@@ -12277,9 +12623,17 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
                 if "1d_sector" in modes:
                     try:
                         n_sec = len(self.get_t2_sector_specs())
-                        sec_note = f"（扇区数={n_sec}）"
+                        sec_note = (
+                            f" (sectors={n_sec})"
+                            if self.language == "en"
+                            else f"（扇区数={n_sec}）"
+                        )
                     except Exception:
-                        sec_note = "（扇区配置待确认）"
+                        sec_note = (
+                            " (check sector config)"
+                            if self.language == "en"
+                            else "（扇区配置待确认）"
+                        )
                 custom_root = self.t2_output_root.get().strip() if hasattr(self, "t2_output_root") else ""
                 if custom_root:
                     self.t2_out_hint_var.set(
@@ -12806,7 +13160,7 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
                     polarization_factor if polarization_applied else None
                 ),
             )
-        except (OSError, RuntimeError, TypeError, ValueError) as exc:
+        except (OSError, RuntimeError, TypeError, ValueError, tk.TclError) as exc:
             calibration_gate_error = str(exc)
             warnings.append(calibration_gate_error)
         try:
@@ -12822,13 +13176,26 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
                 k_factor=fluorescence_k,
                 require_scaled_pipeline=False,
             )
-        except (OSError, RuntimeError, TypeError, ValueError) as exc:
+        except (OSError, RuntimeError, TypeError, ValueError, tk.TclError) as exc:
             formal_config_errors.append(f"Fluorescence configuration invalid: {exc}")
             warnings.append(f"Fluorescence configuration invalid: {exc}")
+        alpha_enabled_var = getattr(self, "t2_alpha_enabled", None)
+        if alpha_enabled_var is not None and bool(alpha_enabled_var.get()):
+            try:
+                alpha_val = float(self.t2_alpha.get())
+                if not np.isfinite(alpha_val) or alpha_val <= 0:
+                    raise ValueError("Background scaling factor alpha must be finite and > 0.")
+            except (TypeError, ValueError, tk.TclError) as exc:
+                alpha_err = f"Background scaling factor alpha invalid: {exc}"
+                formal_config_errors.append(alpha_err)
+                warnings.append(alpha_err)
         worker_gate_error = None
+        workers_display = "?"
         try:
-            self.validate_batch_workers(self.t2_workers.get())
-        except (TypeError, ValueError) as exc:
+            workers_val = self.t2_workers.get()
+            workers_display = str(workers_val)
+            self.validate_batch_workers(workers_val)
+        except (TypeError, ValueError, tk.TclError) as exc:
             worker_gate_error = str(exc)
             warnings.append(worker_gate_error)
         try:
@@ -12838,7 +13205,7 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
                 fixed_thickness_mm=self.t2_fixed_thk.get(),
             )
             thickness_config_error = ""
-        except (TypeError, ValueError) as exc:
+        except (TypeError, ValueError, tk.TclError) as exc:
             thickness_config = {
                 "mode": mode,
                 "mu_cm_inv": None,
@@ -12864,7 +13231,7 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
                     monitor_mode=monitor_mode,
                 )
                 bg_norm = float(fixed_reference["fixed_bg_norm"])
-            except (OSError, RuntimeError, TypeError, ValueError) as exc:
+            except (OSError, RuntimeError, TypeError, ValueError, tk.TclError) as exc:
                 formal_config_errors.append(
                     f"Fixed BG/Dark reference validation failed: {exc}"
                 )
@@ -12879,7 +13246,7 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
                     1.0,
                     monitor_mode,
                 )
-            except (TypeError, ValueError) as exc:
+            except (TypeError, ValueError, tk.TclError) as exc:
                 formal_config_errors.append(f"BG normalization invalid: {exc}")
                 warnings.append(f"BG normalization invalid: {exc}")
 
@@ -12903,21 +13270,35 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
                 sector_parse_error = self.tr("warn_sector_angle_invalid").format(e=e)
                 formal_config_errors.append(sector_parse_error)
                 warnings.append(sector_parse_error)
-        if "radial_chi" in selected_modes and self.t2_rad_qmin.get() >= self.t2_rad_qmax.get():
-            radial_q_error = self.tr("warn_texture_q_invalid")
-            formal_config_errors.append(radial_q_error)
-            warnings.append(radial_q_error)
+        if "radial_chi" in selected_modes:
+            try:
+                qmin_val = float(self.t2_rad_qmin.get())
+                qmax_val = float(self.t2_rad_qmax.get())
+                if not (np.isfinite(qmin_val) and np.isfinite(qmax_val) and qmin_val < qmax_val):
+                    raise ValueError(self.tr("warn_texture_q_invalid"))
+            except (TypeError, ValueError, tk.TclError):
+                radial_q_error = self.tr("warn_texture_q_invalid")
+                formal_config_errors.append(radial_q_error)
+                warnings.append(radial_q_error)
         if self.t2_ref_mode.get() == "auto":
             if not self.t2_bg_candidates:
                 warnings.append(self.tr("warn_auto_bg_empty"))
             if not self.t2_dark_candidates:
                 warnings.append(self.tr("warn_auto_dark_empty"))
         if self.t2_strict_instrument.get():
-            inst_issues = self.check_instrument_consistency(
-                files,
-                poni_path=self.global_vars["poni_path"].get(),
-                tol_pct=self.t2_instr_tol_pct.get(),
-            )
+            try:
+                tol_pct_val = float(self.t2_instr_tol_pct.get())
+                if not np.isfinite(tol_pct_val) or tol_pct_val < 0:
+                    raise ValueError("Instrument tolerance must be finite and >= 0.")
+                inst_issues = self.check_instrument_consistency(
+                    files,
+                    poni_path=self.global_vars["poni_path"].get(),
+                    tol_pct=tol_pct_val,
+                )
+            except (TypeError, ValueError, tk.TclError) as exc:
+                tol_err = f"Instrument consistency tolerance invalid: {exc}"
+                formal_config_errors.append(tol_err)
+                warnings.append(tol_err)
             if inst_issues:
                 warnings.append(self.tr("warn_inst_issues").format(n=len(inst_issues)))
                 # Strict instrument mismatches are deterministic run blockers;
@@ -13101,7 +13482,7 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
                 txt.insert(tk.END, f"{self.tr('pre_sector_list')} {sec_short}\n")
         txt.insert(tk.END, f"{self.tr('pre_ref_mode')} {self.t2_ref_mode.get()}\n")
         txt.insert(tk.END, f"{self.tr('pre_error_model')} {self.t2_error_model.get()}\n")
-        txt.insert(tk.END, f"{self.tr('pre_workers')} {self.t2_workers.get()}\n")
+        txt.insert(tk.END, f"{self.tr('pre_workers')} {workers_display}\n")
         txt.insert(tk.END, "-"*80 + "\n")
         if warnings:
             txt.insert(tk.END, f"{self.tr('pre_warning_header')}\n")
@@ -13296,6 +13677,7 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
 
             cb = fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04)
             saxs_mpl_style.style_colorbar(cb, preset="raw_inspection", label="Intensity (clipped)")
+            self._track_auxiliary_figure(top, fig)
 
             self._add_figure_export_bar(top, lambda: fig, "saxsabs_iq_preview")
             canvas = FigureCanvasTkAgg(fig, master=top)
@@ -13352,7 +13734,7 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
                     linewidths=1.2,
                 )
                 if contours is not None:
-                    ax.clabel(contours, inline=True, fontsize=8, fmt=lambda v: f"{v:.3g} A^-1")
+                    ax.clabel(contours, inline=True, fontsize=8, fmt="%.3g A^-1")
             except Exception:
                 pass
 
@@ -13367,6 +13749,7 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
 
             cb = fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04)
             saxs_mpl_style.style_colorbar(cb, preset="raw_inspection", label="Intensity (clipped)")
+            self._track_auxiliary_figure(top, fig)
 
             self._add_figure_export_bar(top, lambda: fig, "saxsabs_ichi_preview")
             canvas = FigureCanvasTkAgg(fig, master=top)
@@ -13463,10 +13846,16 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
         # Capture detector geometry independently from editable diagnostic
         # fields.  It is refreshed again at calculation and export time.
         poni_energy = self._current_mu_poni_snapshot()
+        poni_initial_energy_kev = None
         if poni_energy["energy_kev"] is not None and poni_energy["error"] is None:
             e_keV = float(poni_energy["energy_kev"])
-            energy_var.set(round(e_keV, 4))
+            poni_initial_energy_kev = round(e_keV, 4)
+            energy_var.set(poni_initial_energy_kev)
             wl_var.set(round(HC_KEV_A / e_keV, 4))
+        last_elam_energy_kev = {
+            "value": poni_initial_energy_kev if poni_initial_energy_kev is not None else 30.0
+        }
+        active_source_code = {"value": "nist30"}
 
         # --- Material preset ---
         frm_mat = ttk.LabelFrame(content, text=self.tr("lbl_mu_preset"))
@@ -13515,6 +13904,14 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
 
         def _on_source_changed(*_args):
             source_code = source_choices[source_var.get()]
+            if active_source_code["value"] == "elam" and source_code != "elam":
+                try:
+                    current_e = float(energy_var.get())
+                    if np.isfinite(current_e) and current_e > 0:
+                        last_elam_energy_kev["value"] = round(current_e, 4)
+                except Exception:
+                    pass
+            active_source_code["value"] = source_code
             if source_code == "nist30":
                 energy_var.set(30.0)
                 wl_var.set(round(HC_KEV_A / 30.0, 4))
@@ -13523,6 +13920,9 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
                 e_rho.configure(state="disabled")
                 cb_porosity.configure(state="normal")
             else:
+                elam_e = float(last_elam_energy_kev["value"])
+                energy_var.set(round(elam_e, 4))
+                wl_var.set(round(HC_KEV_A / elam_e, 4))
                 e_energy.configure(state="normal")
                 e_wl.configure(state="normal")
                 e_rho.configure(state="normal")
@@ -13604,6 +14004,14 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
                 widget.configure(state="normal")
 
         def do_calc():
+            try:
+                focused = top.focus_get()
+            except Exception:
+                focused = None
+            if focused is e_wl:
+                _sync_energy()
+            elif focused is e_energy:
+                _sync_wl()
             _invalidate_mu_result(show_message=False)
             try:
                 current_poni = self._current_mu_poni_snapshot()
@@ -13956,6 +14364,31 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
         e.grid(row=r, column=c, padx=3, pady=3, sticky="ew")
         return e
 
+    def _sync_t1_standard_rows(self, key):
+        """Show/hide conditional Water temperature or reference-curve rows without TclError."""
+        water_row = getattr(self, "t1_water_row", None)
+        ref_row = getattr(self, "t1_ref_row", None)
+        ref_frame = ref_row["frame"] if isinstance(ref_row, dict) else None
+        std_row = getattr(self, "t1_std_row", None)
+        std_frame = std_row["frame"] if isinstance(std_row, dict) else None
+        anchor_kwargs = {}
+        if std_frame is not None:
+            try:
+                if std_frame.winfo_manager() == "pack":
+                    anchor_kwargs["before"] = std_frame
+            except Exception:
+                pass
+
+        if water_row is not None:
+            water_row.pack_forget()
+        if ref_frame is not None:
+            ref_frame.pack_forget()
+
+        if key == "Water_20C" and water_row is not None:
+            water_row.pack(fill="x", pady=1, **anchor_kwargs)
+        elif key in ("Lupolen", "Custom") and ref_frame is not None:
+            ref_frame.pack(fill="x", pady=1, **anchor_kwargs)
+
     def _on_std_type_changed(self, event=None):
         """Show/hide water temp and ref-curve rows based on standard selection."""
         sel_text = self.t1_std_combo.get()
@@ -13976,16 +14409,7 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
             except Exception:
                 pass
 
-        # Hide both conditional rows first
-        self.t1_water_row.pack_forget()
-        self.t1_ref_row["frame"].pack_forget()
-
-        if key == "Water_20C":
-            # Show water temperature entry, hide standard file row
-            self.t1_water_row.pack(fill="x", pady=1, before=self.t1_ref_row["frame"])
-        elif key in ("Lupolen", "Custom"):
-            # Show reference curve file row
-            self.t1_ref_row["frame"].pack(fill="x", pady=1)
+        self._sync_t1_standard_rows(key)
 
     def _get_std_reference_data(self):
         """Return (q_ref, i_ref) based on the current standard selection.
@@ -14102,10 +14526,8 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
                 # Pass a small adapter that uses our existing parse_header + mtime
                 def _ts_extractor(p):
                     try:
-                        self._last_parsed_header_ts = None
-                        self.parse_header(p)
-                        # parse_header stores _last_parsed_header_ts for the current file.
-                        return getattr(self, "_last_parsed_header_ts", None)
+                        _, _, _, ts = self.parse_header(p, return_timestamp=True)
+                        return ts
                     except Exception:
                         return None
 
@@ -14332,8 +14754,14 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
         if pol_enabled:
             try:
                 pol_factor = float(self.global_vars["polarization_factor"].get())
-            except Exception:
-                pol_factor = None
+            except (tk.TclError, TypeError, ValueError) as exc:
+                raise ValueError(
+                    "Polarization factor must be finite and in [-1, 1] when enabled."
+                ) from exc
+            if not math.isfinite(pol_factor) or not (-1.0 <= pol_factor <= 1.0):
+                raise ValueError(
+                    "Polarization factor must be finite and in [-1, 1] when enabled."
+                )
 
         ui_prefs = {
             "t2_mode_full": bool(self.t2_mode_full.get()) if hasattr(self, "t2_mode_full") else True,
@@ -14485,6 +14913,15 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
             if label is not None:
                 self.t1_std_combo.set(label)
                 self._on_std_type_changed()
+        if (
+            std_key != "SRM3600"
+            and payload.get("standard_thickness_cm") is not None
+            and hasattr(self, "t1_params")
+            and "std_thk" in self.t1_params
+        ):
+            thk_cm_val = float(payload["standard_thickness_cm"])
+            if math.isfinite(thk_cm_val) and thk_cm_val > 0:
+                self.t1_params["std_thk"].set(thk_cm_val * 10.0)
         if payload.get("water_temperature_C") is not None and hasattr(self, "t1_water_temp"):
             temp_val = float(payload["water_temperature_C"])
             if math.isfinite(temp_val):
@@ -14511,10 +14948,17 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
             ("dark", "dark_path", "dark_path"),
         ):
             raw = _extract_profile_path(short_key, flat_key)
-            if raw:
-                resolved = self._resolve_session_path(profile_dir, raw)
-                if Path(resolved).is_file():
-                    self.global_vars[var_key].set(resolved)
+            if not raw:
+                continue
+            if var_key == "bg_path" and ";" in str(raw):
+                parts = [p.strip() for p in str(raw).split(";") if p.strip()]
+                resolved_parts = [self._resolve_session_path(profile_dir, p) for p in parts]
+                if resolved_parts and all(Path(p).is_file() for p in resolved_parts):
+                    self.global_vars[var_key].set(";".join(resolved_parts))
+                continue
+            resolved = self._resolve_session_path(profile_dir, raw)
+            if Path(resolved).is_file():
+                self.global_vars[var_key].set(resolved)
         std_raw = _extract_profile_path("standard", "standard_path")
         if std_raw and hasattr(self, "t1_files"):
             resolved_std = self._resolve_session_path(profile_dir, std_raw)
@@ -14831,7 +15275,31 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
             for key, value in candidate_values.items()
         }
 
-        def load_file_setting(key, variable, label, callback=None):
+        def load_file_setting(key, variable, label, callback=None, *, allow_multi=False):
+            raw_value = str(candidate_values.get(key) or "").strip()
+            if not raw_value:
+                return
+            if allow_multi and ";" in raw_value:
+                parts = [part.strip() for part in raw_value.split(";") if part.strip()]
+                resolved_paths = [Path(self._resolve_session_path(session_dir, p)) for p in parts]
+                missing = [str(p) for p in resolved_paths if not p.is_file()]
+                if missing:
+                    try:
+                        variable.set("")
+                    except Exception:
+                        pass
+                    notes.append(f"{label} path not found: {missing[0]}")
+                    return
+                joined = ";".join(str(p) for p in resolved_paths)
+                variable.set(joined)
+                names = ", ".join(p.name for p in resolved_paths)
+                notes.append(f"{label} loaded from session: {names}")
+                if callback is not None and resolved_paths:
+                    try:
+                        callback(str(resolved_paths[0]))
+                    except Exception as exc:
+                        notes.append(f"Session callback load failed for {label}: {exc}")
+                return
             value = candidate_paths[key]
             if not value:
                 return
@@ -14851,14 +15319,14 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
                 except Exception as exc:
                     notes.append(f"Session callback load failed for {label}: {exc}")
 
-        for key, variable_key, label in (
-            ("poni", "poni_path", "PONI"),
-            ("bg", "bg_path", "Background"),
-            ("dark", "dark_path", "Dark"),
+        for key, variable_key, label, cb, multi in (
+            ("poni", "poni_path", "PONI", None, False),
+            ("bg", "bg_path", "Background", self.on_load_bg_t1, True),
+            ("dark", "dark_path", "Dark", None, False),
         ):
             variable = self.global_vars.get(variable_key)
             if variable is not None:
-                load_file_setting(key, variable, label)
+                load_file_setting(key, variable, label, callback=cb, allow_multi=multi)
         if hasattr(self, "t1_files") and "std" in self.t1_files:
             load_file_setting(
                 "std",
@@ -14890,7 +15358,7 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
         data_text = self._resolve_session_path(session_dir, data_value)
         if data_text:
             path = Path(data_text)
-            if path.is_file() and path.suffix.lower() in (".tif", ".tiff"):
+            if path.is_file() and path.suffix.lower() in (".tif", ".tiff", ".edf", ".cbf"):
                 if hasattr(self, "t1_files") and "std" in self.t1_files:
                     self.t1_files["std"].set(str(path))
                 try:
@@ -14899,7 +15367,9 @@ For advanced details, keep the Chinese help mode or refer to repository docs.
                     notes.append(f"Session callback load failed for data: {exc}")
                 notes.append(f"Std image loaded from session: {path.name}")
             elif path.is_file():
-                notes.append(f"Session data is not TIFF, skipped for Std: {path.name}")
+                notes.append(
+                    f"Session data is not a supported detector image, skipped for Std: {path.name}"
+                )
             else:
                 notes.append(f"Session data path not found: {path}")
 
