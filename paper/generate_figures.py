@@ -347,12 +347,12 @@ def make_kfactor_figure(output_dir: Path) -> None:
 
 
 def sync_readme_assets(output_dir: Path, readme_assets_dir: Path, *, include_demo: bool) -> None:
-    """Keep the README workflow and demo images aligned with their source figures."""
+    """Keep the README synthetic demo image aligned with its source figure."""
 
+    if not include_demo:
+        return
     readme_assets_dir.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(output_dir / "fig_workflow.svg", readme_assets_dir / "workflow.svg")
-    if include_demo:
-        shutil.copyfile(output_dir / "fig_kfactor_demo.png", readme_assets_dir / "kfactor-demo.png")
+    shutil.copyfile(output_dir / "fig_kfactor_demo.png", readme_assets_dir / "kfactor-demo.png")
 
 
 def main() -> None:
@@ -371,7 +371,7 @@ def main() -> None:
         "--readme-assets-dir",
         type=Path,
         default=Path(__file__).resolve().parents[1] / "assets" / "readme",
-        help="directory for the matching README SVG and optional demo PNG",
+        help="directory for the matching README demo PNG when --demo is set",
     )
     args = parser.parse_args()
     output_dir = args.output_dir.resolve()

@@ -381,3 +381,35 @@ def test_absolute_fluorescence_requires_unit_complete_ledger_and_no_prior_fluore
     }
     with pytest.raises(ValueError, match="absolute ledger is missing"):
         require_absolute_input_for_fluorescence_subtraction(guard_only)
+
+
+@pytest.mark.parametrize("bad_unit", ["cm^1", "cm+1", "cm 1", "1 cm", "1cm", "cm1", "cm"])
+def test_non_reciprocal_cm_units_are_not_classified_as_cm_inv(bad_unit):
+    from saxsabs.core.intensity_state import is_cm_inv_intensity_unit
+
+    assert is_cm_inv_intensity_unit(bad_unit) is False
+    assert assess_intensity_state({"i_col": "I", "intensity_unit": bad_unit}).state is IntensityState.AMBIGUOUS
+
+
+def test_none_top_level_unit_falls_back_to_nested_provenance_and_buffer_guard_enforced():
+    nested_unit_profile = {
+        "intensity_unit": None,
+        "operator_provenance": {
+            "intensity_state": "absolute_cm^-1",
+            "intensity_unit": "1/cm",
+            "corrections_applied": ["k", "thickness"],
+        },
+    }
+    assert assess_intensity_state(nested_unit_profile).state is IntensityState.ABSOLUTE_CM_INV
+    assert require_absolute_input_for_buffer_subtraction(nested_unit_profile).is_absolute
+    assert require_absolute_input_for_fluorescence_subtraction(nested_unit_profile).is_absolute
+
+    sample_missing = {
+        "intensity_unit": "1/cm",
+        "operator_provenance": {
+            "intensity_state": "absolute_cm^-1",
+            "corrections_applied": ["k"],
+        },
+    }
+    with pytest.raises(ValueError, match="sample: absolute sample ledger is missing"):
+        require_absolute_input_for_buffer_subtraction(sample_missing, profile_name="sample")

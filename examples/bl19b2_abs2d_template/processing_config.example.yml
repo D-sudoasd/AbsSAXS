@@ -57,7 +57,7 @@ assumptions:
   polarization_applied_in_image: false
 
 dry_run_command: >-
-  py -3.11 -m saxsabs.cli bl19b2-abs2d
+  python -m saxsabs.cli bl19b2-abs2d
   --dry-run
   --input-root "<input_root>"
   --pydidas-cali-yaml "<pydidas_cali_yaml>"
@@ -70,7 +70,7 @@ dry_run_command: >-
   --direct-beam "<references.direct_beam_provenance>"
 
 full_run_command: >-
-  py -3.11 -m saxsabs.cli bl19b2-abs2d
+  python -m saxsabs.cli bl19b2-abs2d
   --input-root "<input_root>"
   --pydidas-cali-yaml "<pydidas_cali_yaml>"
   --output-root "<output_root>"

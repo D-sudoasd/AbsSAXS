@@ -445,3 +445,46 @@ def test_builtin_nist_rejects_parallelism_tolerance_above_project_heuristic():
             NIST_SRM3600_DATA[:, 1],
             parallelism_relative_tolerance=0.1,
         )
+
+
+def test_estimate_k_factor_exact_source_check_is_symmetric_and_rejects_booleans():
+    q_m = np.array([0.01, 0.02, 0.03, 0.04, 0.05])
+    i_m = np.array([1.0, 1.0, 1.0, -0.5, 1.0])
+    out_minus = estimate_k_factor_robust(
+        q_m, i_m, q_ref=np.array([0.01, 0.02, 0.03 - 1e-16]), i_ref=np.ones(3), q_window=(0.005, 0.05)
+    )
+    out_plus = estimate_k_factor_robust(
+        q_m, i_m, q_ref=np.array([0.01, 0.02, 0.03 + 1e-16]), i_ref=np.ones(3), q_window=(0.005, 0.05)
+    )
+    assert out_minus.k_factor == pytest.approx(1.0)
+    assert out_plus.k_factor == pytest.approx(1.0)
+
+    q = np.array([0.01, 0.02, 0.03, 0.04])
+    for kwargs in (
+        {"positive_floor": True},
+        {"standard_thickness_cm": True},
+        {"parallelism_relative_tolerance": True},
+        {"coverage_factor": True},
+        {"q_window": (False, True)},
+    ):
+        with pytest.raises(ValueError):
+            estimate_k_factor_robust(q, np.ones(4), q_ref=q, i_ref=np.ones(4), **kwargs)
+
+
+def test_get_reference_data_honors_custom_flat_standard_and_water_doc(monkeypatch):
+    from saxsabs.constants import StandardReference
+
+    custom_flat = StandardReference(
+        name="Synthetic Flat Standard",
+        standard_type="secondary",
+        is_q_independent=True,
+        flat_value_cm_inv=0.042,
+    )
+    monkeypatch.setitem(STANDARD_REGISTRY, "FlatTest", custom_flat)
+    q_arr, i_arr = get_reference_data("FlatTest", q_range=(0.01, 0.1), n_points=5)
+    assert q_arr.size == 5
+    np.testing.assert_allclose(i_arr, 0.042)
+
+    with pytest.raises(ValueError, match="n_points"):
+        get_reference_data("Water_20C", n_points=True)
+    assert "constant-20 °C-density" in (water_dsdw.__doc__ or "")

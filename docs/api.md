@@ -241,6 +241,10 @@ if not gate.is_blocked:
 
 ```python
 read_external_1d_profile(path: str | Path) -> dict[str, Any]
+read_cansas1d_xml(path: str | Path) -> dict[str, Any]
+read_nxcansas_h5(path: str | Path) -> dict[str, Any]
+profile_intensity(profile: Mapping[str, Any]) -> np.ndarray
+profile_uncertainty(profile: Mapping[str, Any]) -> np.ndarray
 write_cansas1d_xml(path: str | Path, q: np.ndarray, i_abs: np.ndarray,
                    err: np.ndarray | None = None,
                    metadata: dict[str, Any] | None = None) -> Path
@@ -249,19 +253,27 @@ write_nxcansas_h5(path: str | Path, q: np.ndarray, i_abs: np.ndarray,
                   metadata: dict[str, Any] | None = None) -> Path
 ```
 
-`read_external_1d_profile` reads supported text/tabular profiles and routes XML
-and HDF5 extensions to canSAS/NXcanSAS readers. The returned mapping always
-includes `intensity` and `uncertainty`. It adds `i_abs`/`err_abs` only for
-assessed `absolute_cm^-1` profiles and `i_rel`/`err_rel` only for assessed
-`relative` profiles. Writers expect q in Å⁻¹ and stamp `1/cm` only when
-metadata declares `intensity_state=absolute_cm^-1` and an explicit cm⁻¹ unit.
-NXcanSAS writing requires the optional `h5py` dependency.
+All eight helpers above are exported directly from top-level `saxsabs` as well
+as `saxsabs.io`. `read_external_1d_profile` reads supported text/tabular
+profiles and routes XML and HDF5 extensions to `read_cansas1d_xml` and
+`read_nxcansas_h5`. The returned mapping always includes `intensity` and
+`uncertainty` (accessed safely via `profile_intensity` and
+`profile_uncertainty`). It adds `i_abs`/`err_abs` only for assessed
+`absolute_cm^-1` profiles and `i_rel`/`err_rel` only for assessed `relative`
+profiles. Writers expect q in Å⁻¹ and stamp `1/cm` only when metadata declares
+`intensity_state=absolute_cm^-1` and an explicit cm⁻¹ unit. NXcanSAS reading and
+writing require the optional `h5py` dependency.
 
 ```python
-from saxsabs.io import profile_intensity, read_external_1d_profile
+from saxsabs import profile_intensity, profile_uncertainty, read_external_1d_profile
 
 profile = read_external_1d_profile("examples/profile_example.csv")
-print(profile["x"], profile_intensity(profile), profile.get("intensity_state"))
+print(
+    profile["x"],
+    profile_intensity(profile),
+    profile_uncertainty(profile),
+    profile.get("intensity_state"),
+)
 ```
 
 Do not assume `i_rel` is present. Call `write_cansas1d_xml` or
@@ -273,6 +285,24 @@ declare `thickness` in `corrections_applied`, a finite positive
 `thickness_cm`, and a non-empty `thickness_source`. These provenance keys are
 preserved by the text, canSAS, and NXcanSAS paths so a downstream operation does
 not rely on a ledger marker alone.
+
+## Workflows (`saxsabs.workflows`)
+
+```python
+from saxsabs.workflows import (
+    BL19B2Abs2DConfig,
+    Integrate1DConfig,
+    run_bl19b2_abs2d,
+    run_bl19b2_integrate1d,
+)
+```
+
+`saxsabs.workflows` resolves these four BL19B2 workflow symbols lazily (PEP 562
+`__getattr__`), so importing `saxsabs.workflows` does not pull in optional
+detector or HDF5 libraries (`fabio`, `pyFAI`, `h5py`, `matplotlib`, `Pillow`,
+`tifffile`) until a workflow symbol is accessed. See the
+[BL19B2 batch runbook](bl19b2_abs2d_batch_runbook.md) for the full strict
+campaign contract.
 
 ## Command line
 
@@ -304,6 +334,10 @@ saxsabs calibrate-1d-batch (--profile <path>|--k-factor <val>) --inputs <paths..
                            --output-dir <dir> [--thickness-cm <cm>|--thickness-already-applied]
                            [--intensity-state relative] [--buffer <path>] [--buffer-alpha <val>]
                            [--buffer-alpha-uncertainty <val>] [--fluorescence-method <method>]
+                           [--fluorescence-f0 <cm^-1>] [--fluorescence-f0-uncertainty <value>]
+                           [--fluorescence-beta <value>] [--fluorescence-beta-uncertainty <value>]
+                           [--fluorescence-qmin <Å^-1>] [--fluorescence-qmax <Å^-1>]
+                           [--fluorescence <path>]
                            [--formats csv,tsv,cansas_xml,nxcansas_h5] [--workers <n>]
                            [--resume|--overwrite]
 saxsabs calibrate-2d-batch --profile <path> --inputs <paths...> --output-dir <dir>
@@ -313,7 +347,9 @@ saxsabs calibrate-2d-batch --profile <path> --inputs <paths...> --output-dir <di
                            [--export-2d] [--no-export-1d]
                            [--formats csv,tsv,cansas_xml,nxcansas_h5]
                            [--cal2d-dtype float32|float64] [--cal2d-apply-flat]
-                           [--fluorescence-method <method>] [--workers <n>]
+                           [--fluorescence-method <method>] [--fluorescence-f0 <cm^-1>]
+                           [--fluorescence-beta <value>] [--fluorescence-qmin <Å^-1>]
+                           [--fluorescence-qmax <Å^-1>] [--workers <n>]
                            [--resume|--overwrite]
 ```
 

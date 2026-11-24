@@ -8,7 +8,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from scripts import benchmark_bl19b2
+from conftest import load_repo_script
+
+benchmark_bl19b2 = load_repo_script("benchmark_bl19b2.py")
 
 
 def _sha256(path: Path) -> str:
@@ -225,3 +227,95 @@ def test_child_failure_produces_failed_evidence_and_nonzero_exit(
         "ModuleNotFoundError: intentional benchmark child import failure"
     )
     assert Path(report["stderr_log"]).is_file()
+
+
+def test_fast_exiting_child_no_such_process_still_waits_and_writes_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    import psutil
+
+    source_root = tmp_path / "source"
+    package = source_root / "src" / "saxsabs"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text(
+        "raise ModuleNotFoundError('fast child exit')\n",
+        encoding="utf-8",
+    )
+    input_root = tmp_path / "raw"
+    input_root.mkdir()
+    config_path = tmp_path / "config.json"
+    config_path.write_text(json.dumps({"input_root": str(input_root)}), encoding="utf-8")
+    evidence_dir = tmp_path / "evidence"
+    output_root = tmp_path / "new-output"
+
+    def raise_no_such_process(pid: int, interval: float = 0.05):
+        raise psutil.NoSuchProcess(pid)
+
+    monkeypatch.setattr(benchmark_bl19b2, "_ProcessSampler", raise_no_such_process)
+
+    return_code = benchmark_bl19b2.main(
+        [
+            "--source-root",
+            str(source_root),
+            "--config-json",
+            str(config_path),
+            "--output-root",
+            str(output_root),
+            "--evidence-dir",
+            str(evidence_dir),
+            "--scenario",
+            "fresh",
+        ]
+    )
+
+    assert return_code == 1
+    response = json.loads(capsys.readouterr().out)
+    report = json.loads(Path(response["report"]).read_text(encoding="utf-8"))
+    assert report["status"] == "failed"
+    assert report["resource_usage"] == {}
+    assert report["child_result"]["error"] == "ModuleNotFoundError: fast child exit"
+
+
+def test_parent_reads_config_json_once_without_toctou_rehash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    source_root = tmp_path / "source"
+    package = source_root / "src" / "saxsabs"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("raise RuntimeError('stop')\n", encoding="utf-8")
+    input_root = tmp_path / "raw"
+    input_root.mkdir()
+    config_path = tmp_path / "config.json"
+    config_path.write_text(json.dumps({"input_root": str(input_root)}), encoding="utf-8")
+    evidence_dir = tmp_path / "evidence"
+    output_root = tmp_path / "new-output"
+
+    reads = 0
+    original_read_bytes = Path.read_bytes
+
+    def counted_read_bytes(self: Path) -> bytes:
+        nonlocal reads
+        if self.resolve() == config_path.resolve():
+            reads += 1
+        return original_read_bytes(self)
+
+    monkeypatch.setattr(Path, "read_bytes", counted_read_bytes)
+
+    return_code = benchmark_bl19b2.main(
+        [
+            "--source-root",
+            str(source_root),
+            "--config-json",
+            str(config_path),
+            "--output-root",
+            str(output_root),
+            "--evidence-dir",
+            str(evidence_dir),
+            "--scenario",
+            "fresh",
+        ]
+    )
+
+    assert return_code == 1
+    assert reads == 1
+    assert json.loads(capsys.readouterr().out)["status"] == "failed"

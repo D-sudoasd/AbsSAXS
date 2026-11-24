@@ -18,6 +18,7 @@ from saxsabs.constants import (
     NIST_SRM3600_DATA,
     NIST_SRM3600_UNCERTAINTY,
 )
+from ._validation import is_bool_like
 
 SRM3600_CERTIFIED_THICKNESS_CM: float = 0.1055
 """Certified SRM 3600 thickness used to normalize a measured standard profile."""
@@ -208,18 +209,26 @@ def estimate_k_factor_robust(
     Raises:
         ValueError: On insufficient overlap, non-positive result, etc.
     """
-    if isinstance(min_points, (bool, np.bool_)) or not isinstance(
+    if is_bool_like(min_points) or not isinstance(
         min_points, (int, np.integer)
     ):
         raise ValueError("min_points must be an integer >= 3")
     min_points = int(min_points)
     if min_points < 3:
         raise ValueError("min_points must be an integer >= 3")
+    if is_bool_like(positive_floor):
+        raise ValueError("positive_floor must be finite and >= 0")
     positive_floor = float(positive_floor)
     if not np.isfinite(positive_floor) or positive_floor < 0:
         raise ValueError("positive_floor must be finite and >= 0")
     try:
-        q_lo, q_hi = (float(value) for value in q_window)
+        raw_lo, raw_hi = q_window
+    except (TypeError, ValueError) as exc:
+        raise ValueError("q_window must contain two finite increasing values") from exc
+    if is_bool_like(raw_lo) or is_bool_like(raw_hi):
+        raise ValueError("q_window must contain two finite increasing values")
+    try:
+        q_lo, q_hi = float(raw_lo), float(raw_hi)
     except (TypeError, ValueError) as exc:
         raise ValueError("q_window must contain two finite increasing values") from exc
     if not np.isfinite(q_lo) or not np.isfinite(q_hi) or q_lo >= q_hi:
@@ -243,11 +252,14 @@ def estimate_k_factor_robust(
         else:
             u_ref_all = np.asarray(i_ref_standard_uncertainty, dtype=np.float64)
 
-        effective_standard_thickness_cm = (
-            SRM3600_CERTIFIED_THICKNESS_CM
-            if standard_thickness_cm is None
-            else float(standard_thickness_cm)
-        )
+        if standard_thickness_cm is None:
+            effective_standard_thickness_cm = SRM3600_CERTIFIED_THICKNESS_CM
+        else:
+            if is_bool_like(standard_thickness_cm):
+                raise ValueError(
+                    "SRM 3600 standard_thickness_cm must equal the certified 0.1055 cm"
+                )
+            effective_standard_thickness_cm = float(standard_thickness_cm)
         if (
             not np.isfinite(effective_standard_thickness_cm)
             or not np.isclose(
@@ -267,6 +279,8 @@ def estimate_k_factor_robust(
                 "project_heuristic_from_max_srm3600_expanded_relative_uncertainty"
             )
         else:
+            if is_bool_like(parallelism_relative_tolerance):
+                raise ValueError("parallelism_relative_tolerance must be finite and >= 0")
             parallelism_tolerance = float(parallelism_relative_tolerance)
             parallelism_tolerance_source = "user_supplied_project_qc_limit"
             if parallelism_tolerance > _SRM3600_PROJECT_QC_RELATIVE_TOLERANCE:
@@ -284,19 +298,23 @@ def estimate_k_factor_robust(
             if i_ref_standard_uncertainty is None
             else np.asarray(i_ref_standard_uncertainty, dtype=np.float64)
         )
-        effective_standard_thickness_cm = (
-            None if standard_thickness_cm is None else float(standard_thickness_cm)
-        )
+        if standard_thickness_cm is None:
+            effective_standard_thickness_cm = None
+        else:
+            if is_bool_like(standard_thickness_cm):
+                raise ValueError("standard_thickness_cm must be finite and > 0")
+            effective_standard_thickness_cm = float(standard_thickness_cm)
         if effective_standard_thickness_cm is not None and (
             not np.isfinite(effective_standard_thickness_cm)
             or effective_standard_thickness_cm <= 0
         ):
             raise ValueError("standard_thickness_cm must be finite and > 0")
-        parallelism_tolerance = (
-            None
-            if parallelism_relative_tolerance is None
-            else float(parallelism_relative_tolerance)
-        )
+        if parallelism_relative_tolerance is None:
+            parallelism_tolerance = None
+        else:
+            if is_bool_like(parallelism_relative_tolerance):
+                raise ValueError("parallelism_relative_tolerance must be finite and >= 0")
+            parallelism_tolerance = float(parallelism_relative_tolerance)
         parallelism_tolerance_source = (
             None if parallelism_tolerance is None else "user_supplied_project_qc_limit"
         )
@@ -328,6 +346,8 @@ def estimate_k_factor_robust(
     if u_ref_all is not None:
         u_ref_all = u_ref_all[reference_order]
     if coverage_factor is not None:
+        if is_bool_like(coverage_factor):
+            raise ValueError("coverage_factor must be finite and > 0")
         coverage_factor = float(coverage_factor)
         if not np.isfinite(coverage_factor) or coverage_factor <= 0:
             raise ValueError("coverage_factor must be finite and > 0")
@@ -356,17 +376,29 @@ def estimate_k_factor_robust(
     # usable only when both bracketing measured endpoints pass the floor.  An
     # exact source point needs only that source value itself.
     raw_upper = np.searchsorted(q_m, q_ref_used, side="left")
-    exact_source = (raw_upper < q_m.size) & np.isclose(
-        q_m[np.clip(raw_upper, 0, q_m.size - 1)],
+    right_indices = np.clip(raw_upper, 0, q_m.size - 1)
+    left_indices = np.clip(raw_upper - 1, 0, q_m.size - 1)
+    exact_right = (raw_upper < q_m.size) & np.isclose(
+        q_m[right_indices],
         q_ref_used,
         rtol=0.0,
         atol=1e-14,
     )
+    exact_left = (raw_upper > 0) & np.isclose(
+        q_m[left_indices],
+        q_ref_used,
+        rtol=0.0,
+        atol=1e-14,
+    )
+    exact_source = exact_right | exact_left
     upper = np.clip(raw_upper, 1, q_m.size - 1)
     lower = upper - 1
-    exact_indices = np.clip(raw_upper, 0, q_m.size - 1)
+    exact_indices = np.where(exact_right, right_indices, left_indices)
     lower[exact_source] = exact_indices[exact_source]
     upper[exact_source] = exact_indices[exact_source]
+    if np.any(exact_source):
+        i_meas_interp = i_meas_interp.copy()
+        i_meas_interp[exact_source] = i_m[exact_indices[exact_source]]
     segment_valid = (
         np.isfinite(i_m[lower])
         & (i_m[lower] > positive_floor)

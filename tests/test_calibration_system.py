@@ -1135,3 +1135,630 @@ def test_preflight_2d_enforces_integrated_exposure_and_reference_headers_with_de
     )
     assert gate_dark.level == "BLOCKED"
     assert "dark header" in str(rep_dark[0]["error"])
+
+
+def test_declared_intensity_state_never_overrides_explicit_file_state(tmp_path: Path):
+    abs_minimal = tmp_path / "already_abs.csv"
+    abs_minimal.write_text(
+        "# intensity_state: absolute_cm^-1\nQ_A^-1,I\n0.01,100\n0.02,80\n0.05,50\n",
+        encoding="utf-8",
+    )
+    raw_minimal = tmp_path / "raw_counts.csv"
+    raw_minimal.write_text(
+        "# intensity_state: raw_counts\nQ_A^-1,I\n0.01,100\n0.02,80\n0.05,50\n",
+        encoding="utf-8",
+    )
+    ambig_explicit = tmp_path / "ambig_explicit.csv"
+    ambig_explicit.write_text(
+        "# intensity_state: ambiguous\nQ_A^-1,I\n0.01,10\n0.02,8\n0.05,5\n",
+        encoding="utf-8",
+    )
+    unlabeled = tmp_path / "unlabeled.csv"
+    unlabeled.write_text("Q_A^-1,I\n0.01,10\n0.02,8\n0.05,5\n", encoding="utf-8")
+
+    session = CalibrationSession(
+        CalibrationProfile(name="state_guard", k_factor=2.0, sample_thickness_cm=0.1)
+    )
+    gate, pre = session.preflight_1d(
+        [abs_minimal, raw_minimal, ambig_explicit, unlabeled],
+        declared_intensity_state="relative",
+    )
+    assert gate.is_blocked is True
+    assert pre[0]["status"] == "failed" and "conflicts" in str(pre[0]["error"])
+    assert pre[1]["status"] == "failed" and "conflicts" in str(pre[1]["error"])
+    assert pre[2]["status"] == "failed" and "conflicts" in str(pre[2]["error"])
+    assert pre[3]["status"] == "ok"
+
+    summary = session.calibrate_1d_batch(
+        [abs_minimal, raw_minimal, ambig_explicit, unlabeled],
+        tmp_path / "out",
+        declared_intensity_state="relative",
+        output_formats=("csv",),
+    )
+    assert summary.failed == 3
+    assert summary.succeeded == 1
+    assert "conflicts" in str(summary.items[0].error)
+    assert "conflicts" in str(summary.items[1].error)
+    assert "conflicts" in str(summary.items[2].error)
+
+
+def test_empty_path_guards_never_collapse_to_cwd_and_custom_2d_syncs_thickness(tmp_path: Path):
+    sess = CalibrationSession(CalibrationProfile(name="empty_guard", k_factor=2.0, sample_thickness_cm=0.1))
+    with pytest.raises(ValueError, match="standard_path, background_path, and dark_path are required"):
+        sess.calibrate_2d()
+    with pytest.raises(ValueError, match="poni_path is required"):
+        sess.calibrate_2d_batch([tmp_path / "s.tif"], tmp_path / "out")
+    with pytest.raises(ValueError, match="non-empty 'path'"):
+        pair_sample_references([{"path": ""}], [], [])
+
+    q_grid = np.array([0.01, 0.02, 0.05, 0.10, 0.15])
+    i_ref = np.array([30.0, 25.0, 20.0, 15.0, 10.0])
+    dark_p = tmp_path / "d.tif"
+    bg_p = tmp_path / "b.tif"
+    std_p = tmp_path / "s.tif"
+    for p in (dark_p, bg_p, std_p):
+        p.write_bytes(b"x")
+    dark = np.full((2, 5), 1.0)
+    bg = np.full((2, 5), 11.0)
+    std = np.tile((i_ref * 0.2 / 3.0 + 1.0) * 5.0 + 1.0, (2, 1))
+
+    def opener(p):
+        name = Path(p).name
+        if name == "d.tif":
+            return SimpleNamespace(data=dark, header={"Exposure_time": "1.0 s"})
+        if name == "b.tif":
+            return SimpleNamespace(data=bg, header={"Exposure_time": "1.0 s", "MON": "10", "ABS": "1.0"})
+        return SimpleNamespace(data=std, header={"Exposure_time": "1.0 s", "MON": "10", "ABS": "0.5"})
+
+    sess_custom = CalibrationSession(
+        CalibrationProfile(name="custom_2d", standard_key="Custom", standard_thickness_cm=None, npt=5)
+    )
+    res = sess_custom.calibrate_2d(
+        std_p,
+        bg_p,
+        dark_p,
+        standard_thickness_cm=0.2,
+        q_ref=q_grid,
+        i_ref=i_ref,
+        open_image_fn=opener,
+        integrator=_FakeRadialIntegrator(q_grid),
+    )
+    assert res.k_factor == pytest.approx(3.0, rel=1e-10)
+    assert sess_custom.profile.poni_path is None
+    assert sess_custom.profile.standard_thickness_cm == pytest.approx(0.2)
+
+
+def test_calibrate_2d_preserves_measured_blank_transmission_and_complete_provenance(tmp_path: Path):
+    tifffile = pytest.importorskip("tifffile")
+    q_grid = NIST_SRM3600_DATA[:20, 0]
+    i_ref = NIST_SRM3600_DATA[:20, 1]
+    poni = tmp_path / "det.poni"
+    poni.write_text("Distance: 1.0\n", encoding="utf-8")
+    dark_p = tmp_path / "d.tif"
+    bg_p = tmp_path / "b.tif"
+    std_p = tmp_path / "s.tif"
+    dark = np.full((2, 20), 1.0, dtype=np.float32)
+    bg = np.full((2, 20), 11.0, dtype=np.float32)
+    std = np.tile((i_ref * 0.1055 / 2.0 + 1.0) * 5.0 + 1.0, (2, 1)).astype(np.float32)
+    tifffile.imwrite(dark_p, dark, description="# Exposure_time 1.0 s\n")
+    tifffile.imwrite(bg_p, bg, description="# Exposure_time 1.0 s\n# MON = 10\n# ABS = 1.008\n")
+    tifffile.imwrite(std_p, std, description="# Exposure_time 1.0 s\n# MON = 10\n# ABS = 0.5\n")
+
+    sess = CalibrationSession(CalibrationProfile(name="prov2d", q_window=(0.008, 0.25), npt=20))
+    sess.calibrate_2d(std_p, bg_p, dark_p, poni, integrator=_FakeRadialIntegrator(q_grid))
+    ctx = sess.profile.calibration_context
+    assert ctx is not None
+    assert ctx.background_transmissions == pytest.approx((1.008,))
+    assert ctx.integration_method is not None
+    assert ctx.integration_engine_version is not None
+    assert ctx.provenance_missing_fields() == ()
+
+
+def test_profile_tamper_fail_closed_validation_and_cache_isolation(tmp_path: Path):
+    poni = tmp_path / "geom.poni"
+    poni.write_text("Distance: 1.0\n", encoding="utf-8")
+    profile = CalibrationProfile(
+        name="strict_profile",
+        k_factor=2.0,
+        poni_path=str(poni),
+        poni_sha256=sha256_file(poni),
+    )
+    payload = profile.to_dict()
+    payload["k_factor"] = 999.0
+    payload.pop("profile_fingerprint")
+    payload.pop("scientific_fingerprint")
+    with pytest.raises(ValueError, match="fingerprint"):
+        CalibrationProfile.from_dict(payload)
+
+    # Missing poni_path while poni_sha256 is declared must fail verify_files=True
+    orphan_hash = CalibrationProfile(name="orphan", poni_sha256="a" * 64)
+    orphan_file = orphan_hash.save(tmp_path / "orphan.json")
+    with pytest.raises(ValueError, match="poni_sha256"):
+        CalibrationProfile.load(orphan_file, verify_files=True)
+
+    # Validation errors must raise ValueError (not AssertionError), reject newlines/bools/stale hashes
+    for kw in ({"alpha": None}, {"q_window": None}, {"fluorescence_beta": None}):
+        with pytest.raises(ValueError):
+            CalibrationProfile(name="x", **kw)
+    with pytest.raises(ValueError, match="newline"):
+        CalibrationProfile(name="bad\n0.1,999")
+    with pytest.raises(ValueError, match="fluorescence method"):
+        CalibrationProfile(name="x", fluorescence_method="bogus")
+    with pytest.raises(ValueError, match="k_standard_uncertainty"):
+        CalibrationProfile(
+            name="x",
+            k_statistical_standard_uncertainty=0.5,
+            k_standard_uncertainty=0.1,
+        )
+    with pytest.raises(ValueError, match="k_factor"):
+        profile.with_calibration(k_factor=True)
+    recal = profile.with_calibration(k_factor=3.0, poni_path=str(tmp_path / "other.poni"))
+    assert recal.poni_sha256 is None
+    assert recal.created_at.endswith("+00:00")
+
+    # CalibrationAssetCache must not suffer id() reuse collisions or header mutation leaks
+    frame_file = tmp_path / "f.tif"
+    frame_file.write_bytes(b"data")
+    cache = CalibrationAssetCache()
+    for idx in range(20):
+        val = float(idx + 1)
+        loaded = cache.get_detector_image(
+            frame_file,
+            open_image_fn=lambda p, v=val: SimpleNamespace(
+                data=np.full((2, 2), v), header={"tag": v}
+            ),
+        )
+        assert loaded.data[0, 0] == pytest.approx(val)
+
+    def stable_opener(_p):
+        return SimpleNamespace(data=np.ones((2, 2)), header={"k": "orig"})
+
+    first = cache.get_detector_image(frame_file, open_image_fn=stable_opener)
+    first.header["k"] = "mutated"
+    second = cache.get_detector_image(frame_file, open_image_fn=stable_opener)
+    assert second.header["k"] == "orig"
+
+    # Shared integrator lock across two CalibrationSession instances sharing one cache
+    fake_ai = _FakeRadialIntegrator(np.array([0.01, 0.02, 0.03]))
+    s_a = CalibrationSession(CalibrationProfile(name="a", k_factor=1.0), cache=cache)
+    s_b = CalibrationSession(CalibrationProfile(name="b", k_factor=1.0), cache=cache)
+    assert s_a.cache.get_integrator_lock(fake_ai) is s_b.cache.get_integrator_lock(fake_ai)
+
+
+def test_multiformat_partial_resume_and_header_comment_sanitization(tmp_path: Path):
+    inp = tmp_path / "s.csv"
+    inp.write_text(
+        "# intensity_state: relative\nQ_A^-1,I_rel,Error\n0.01,10,0.1\n0.02,8,0.1\n0.05,5,0.1\n",
+        encoding="utf-8",
+    )
+    out_dir = tmp_path / "out"
+    sess = CalibrationSession(CalibrationProfile(name="resume_p", k_factor=2.0, sample_thickness_cm=0.1))
+    r1 = sess.calibrate_1d_batch([inp], out_dir, output_formats=("csv",))
+    assert r1.succeeded == 1
+    r2 = sess.calibrate_1d_batch(
+        [inp],
+        out_dir,
+        output_formats=("csv", "tsv"),
+        policy=RunPolicy(resume_enabled=True, overwrite_existing=False),
+    )
+    assert r2.succeeded == 1
+    assert r2.failed == 0
+    assert Path(r2.items[0].output_paths["csv"]).is_file()
+    assert Path(r2.items[0].output_paths["tsv"]).is_file()
+
+    # Multiline provenance values must never inject uncommented CSV data rows
+    from saxsabs.core.calibration_engine import _format_1d_table_bytes
+
+    table_text = _format_1d_table_bytes(
+        np.array([0.01, 0.02]),
+        np.array([1.0, 2.0]),
+        np.array([np.nan, np.nan]),
+        np.array([0.1, 0.1]),
+        delimiter=",",
+        provenance={"note": "line1\n0.99,999,0,0"},
+    ).decode("utf-8")
+    comment_lines = [ln for ln in table_text.splitlines() if not ln.startswith("Q_") and not ln.startswith("0.0")]
+    assert all(ln.startswith("# ") for ln in comment_lines)
+
+
+def test_thickness_mode_beer_lambert_preflight_and_blank_tolerance_forwarding(tmp_path: Path):
+    q_grid = np.array([0.01, 0.02, 0.05])
+    poni = tmp_path / "p.poni"
+    poni.write_text("Distance: 1.0\n", encoding="utf-8")
+    dark_p = tmp_path / "dark.tif"
+    bg1_p = tmp_path / "bg1.tif"
+    bg2_p = tmp_path / "bg2.tif"
+    s_p = tmp_path / "sample.tif"
+    for p in (dark_p, bg1_p, bg2_p, s_p):
+        p.write_bytes(b"stub")
+
+    def make_opener(sample_t: float):
+        def _open(path):
+            name = Path(path).name
+            if name == "dark.tif":
+                return SimpleNamespace(data=np.full((2, 3), 1.0), header={"Exposure_time": "1.0 s", "MON": "10"})
+            if name == "bg1.tif":
+                return SimpleNamespace(data=np.full((2, 3), 11.0), header={"Exposure_time": "1.0 s", "MON": "10", "ABS": "0.96"})
+            if name == "bg2.tif":
+                return SimpleNamespace(data=np.full((2, 3), 11.0), header={"Exposure_time": "1.0 s", "MON": "10", "ABS": "0.97"})
+            return SimpleNamespace(data=np.full((2, 3), 51.0), header={"Exposure_time": "1.0 s", "MON": "10", "ABS": str(sample_t)})
+        return _open
+
+    profile = CalibrationProfile(
+        name="bl_mode",
+        k_factor=2.0,
+        thickness_mode="beer_lambert",
+        sample_thickness_cm=0.1,
+        mu_cm_inv=20.0,
+        poni_path=str(poni),
+        background_path=str(bg2_p),
+        dark_path=str(dark_p),
+    )
+    sess = CalibrationSession(profile)
+    # 1) thickness_mode="beer_lambert" takes precedence over stale sample_thickness_cm
+    res = sess.calibrate_2d_batch(
+        [s_p],
+        tmp_path / "out_bl",
+        blank_transmission_tolerance=0.05,
+        open_image_fn=make_opener(0.5),
+        integrator=_FakeRadialIntegrator(q_grid),
+    )
+    assert res.succeeded == 1
+    assert res.items[0].thickness_cm == pytest.approx(-np.log(0.5) / 20.0)
+
+    # 2) preflight_2d catches ill-conditioned Beer-Lambert override & negative fixed thickness
+    fixed_sess = CalibrationSession(
+        CalibrationProfile(
+            name="fixed_p",
+            k_factor=2.0,
+            thickness_mode="fixed",
+            sample_thickness_cm=0.1,
+            poni_path=str(poni),
+            background_path=str(bg2_p),
+            dark_path=str(dark_p),
+        )
+    )
+    gate_ill, rep_ill = fixed_sess.preflight_2d(
+        [s_p], mu_cm_inv=20.0, blank_transmission_tolerance=0.05, open_image_fn=make_opener(0.9995)
+    )
+    assert gate_ill.level == "BLOCKED"
+    assert "ill-conditioned" in str(rep_ill[0]["error"])
+
+    gate_neg, rep_neg = fixed_sess.preflight_2d(
+        [s_p], sample_thickness_cm=-5.0, blank_transmission_tolerance=0.05, open_image_fn=make_opener(0.5)
+    )
+    assert gate_neg.level == "BLOCKED"
+    assert "sample_thickness_cm" in str(rep_neg[0]["error"])
+
+    # 3) Multi-reference pairing forwards caller's blank_transmission_tolerance=0.05
+    gate_tol, rep_tol = sess.preflight_2d(
+        [s_p],
+        backgrounds=[bg1_p, bg2_p],
+        darks=[dark_p],
+        blank_transmission_tolerance=0.05,
+        open_image_fn=make_opener(0.5),
+    )
+    assert gate_tol.level == "READY"
+    assert rep_tol[0]["status"] == "ok"
+
+
+def test_discover_dataset_prunes_ignored_dirs_before_max_files_and_nist_blank_matches_absorbing_alloy(
+    tmp_path: Path,
+):
+    ign = tmp_path / "processed_old"
+    ign.mkdir()
+    for idx in range(5):
+        (ign / f"a{idx}.tif").write_bytes(b"ignored")
+    real = tmp_path / "z_real_sample.tif"
+    real.write_bytes(b"sample")
+
+    disc = discover_dataset(tmp_path, read_headers=False, max_files=3)
+    assert [a.path for a in disc.samples] == [real.resolve()]
+
+    # Absorbing metal alloy (T=0.08) must match same-session NIST blank (T=1.0)
+    sample_alloy = {
+        "path": "zr_alloy.tif",
+        "exp": 10.0,
+        "mon": 1000.0,
+        "trans": 0.08,
+        "shape": (8, 8),
+        "group_id": "G1",
+    }
+    blank_bg = {
+        "path": "blank.tif",
+        "exp": 12.0,
+        "mon": 1150.0,
+        "trans": 1.0,
+        "shape": (8, 8),
+        "group_id": "G1",
+    }
+    dark = {
+        "path": "dark.tif",
+        "exp": 10.0,
+        "mon": 1000.0,
+        "shape": (8, 8),
+        "group_id": "G1",
+    }
+    pairing = pair_sample_references(
+        [sample_alloy], [blank_bg], [dark], blank_transmission_tolerance=0.02
+    )[0]
+    assert pairing.background_path == Path("blank.tif")
+    assert pairing.background_score is not None and pairing.background_score < 0.2
+
+
+def test_resume_skip_fast_path_avoids_reads_and_integration_for_1d_and_2d(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    # --- 1) 1D resume-skip avoids read_external_1d_profile; partial multi-format still writes ---
+    in1 = tmp_path / "curve_a.csv"
+    in2 = tmp_path / "curve_b.csv"
+    for p, val in ((in1, 10.0), (in2, 20.0)):
+        p.write_text(
+            "# intensity_state: relative\n"
+            "Q_A^-1,I_rel,Error\n"
+            f"0.01,{val},0.1\n"
+            f"0.02,{val / 2},0.1\n"
+            f"0.05,{val / 4},0.1\n",
+            encoding="utf-8",
+        )
+    out_1d = tmp_path / "out_1d"
+    sess_1d = CalibrationSession(
+        CalibrationProfile(name="resume_1d", k_factor=2.0, sample_thickness_cm=0.1)
+    )
+    first_1d = sess_1d.calibrate_1d_batch([in1, in2], out_1d, output_formats=("csv",))
+    assert first_1d.succeeded == 2
+    csv1_path = Path(first_1d.items[0].output_paths["csv"])
+    csv1_bytes_before = csv1_path.read_bytes()
+
+    import saxsabs.core.calibration_engine as engine_mod
+
+    orig_read_1d = engine_mod.read_external_1d_profile
+    read_1d_calls: list[Path] = []
+
+    def counting_read_1d(path, *args, **kwargs):
+        read_1d_calls.append(Path(path))
+        return orig_read_1d(path, *args, **kwargs)
+
+    monkeypatch.setattr(engine_mod, "read_external_1d_profile", counting_read_1d)
+
+    # Full resume-skip: ZERO reads!
+    skipped_1d = sess_1d.calibrate_1d_batch(
+        [in1, in2],
+        out_1d,
+        output_formats=("csv",),
+        policy=RunPolicy(resume_enabled=True, overwrite_existing=False),
+    )
+    assert skipped_1d.skipped == 2
+    assert skipped_1d.succeeded == 0
+    assert read_1d_calls == []
+    assert Path(skipped_1d.items[0].output_paths["csv"]) == csv1_path
+
+    # Partial multi-format resume: csv already exists (kept untouched), tsv is generated!
+    partial_1d = sess_1d.calibrate_1d_batch(
+        [in1, in2],
+        out_1d,
+        output_formats=("csv", "tsv"),
+        policy=RunPolicy(resume_enabled=True, overwrite_existing=False),
+    )
+    assert partial_1d.succeeded == 2
+    assert partial_1d.skipped == 0
+    assert len(read_1d_calls) == 2
+    assert csv1_path.read_bytes() == csv1_bytes_before
+    assert Path(partial_1d.items[0].output_paths["tsv"]).is_file()
+
+    # --- 2) 2D resume-skip avoids image reads, mask/flat/integrator loads, and pyFAI integration ---
+    q_grid = np.array([0.01, 0.02, 0.05])
+    poni = tmp_path / "det.poni"
+    poni.write_text("Distance: 1.0\n", encoding="utf-8")
+    dark_p = tmp_path / "dark.tif"
+    bg_p = tmp_path / "bg.tif"
+    s1 = tmp_path / "s1.tif"
+    s2 = tmp_path / "s2.tif"
+    s3 = tmp_path / "s3.tif"
+    for p in (dark_p, bg_p, s1, s2, s3):
+        p.write_bytes(b"stub")
+
+    open_calls: list[str] = []
+
+    def counting_opener(path):
+        name = Path(path).name
+        open_calls.append(name)
+        if name == "dark.tif":
+            return SimpleNamespace(data=np.full((2, 3), 1.0), header={"Exposure_time": "1.0 s"})
+        if name == "bg.tif":
+            return SimpleNamespace(
+                data=np.full((2, 3), 11.0),
+                header={"Exposure_time": "1.0 s", "MON": "10", "ABS": "1.0"},
+            )
+        return SimpleNamespace(
+            data=np.full((2, 3), 51.0),
+            header={"Exposure_time": "1.0 s", "MON": "10", "ABS": "0.5"},
+        )
+
+    class _CountingIntegrator(_FakeRadialIntegrator):
+        def __init__(self, q_arr: np.ndarray) -> None:
+            super().__init__(q_arr)
+            self.calls = 0
+
+        def integrate1d(self, image: np.ndarray, npt: int, **kwargs):
+            self.calls += 1
+            return super().integrate1d(image, npt, **kwargs)
+
+    integrator = _CountingIntegrator(q_grid)
+    sess_2d = CalibrationSession(
+        CalibrationProfile(
+            name="resume_2d",
+            k_factor=2.0,
+            sample_thickness_cm=0.1,
+            poni_path=str(poni),
+            background_path=str(bg_p),
+            dark_path=str(dark_p),
+        )
+    )
+    out_2d = tmp_path / "out_2d"
+    run1 = sess_2d.calibrate_2d_batch(
+        [s1, s2],
+        out_2d,
+        output_formats=("csv",),
+        open_image_fn=counting_opener,
+        integrator=integrator,
+    )
+    assert run1.succeeded == 2
+    assert integrator.calls == 2
+
+    # Full resume-skip on [s1, s2]: ZERO opens and ZERO integrations!
+    open_calls.clear()
+    integrator.calls = 0
+    run_skip = sess_2d.calibrate_2d_batch(
+        [s1, s2],
+        out_2d,
+        output_formats=("csv",),
+        policy=RunPolicy(resume_enabled=True, overwrite_existing=False),
+        open_image_fn=counting_opener,
+        integrator=integrator,
+    )
+    assert run_skip.skipped == 2
+    assert run_skip.succeeded == 0
+    assert open_calls == []
+    assert integrator.calls == 0
+    assert [it.source_path for it in run_skip.items] == [s1, s2]
+
+    # Mixed batch [s1, s3, s2]: only s3 is opened & integrated; original order preserved!
+    open_calls.clear()
+    integrator.calls = 0
+    run_mixed = sess_2d.calibrate_2d_batch(
+        [s1, s3, s2],
+        out_2d,
+        output_formats=("csv",),
+        policy=RunPolicy(resume_enabled=True, overwrite_existing=False),
+        open_image_fn=counting_opener,
+        integrator=integrator,
+    )
+    assert run_mixed.skipped == 2
+    assert run_mixed.succeeded == 1
+    assert [it.source_path for it in run_mixed.items] == [s1, s3, s2]
+    assert [it.status for it in run_mixed.items] == [
+        "skipped_existing",
+        "success",
+        "skipped_existing",
+    ]
+    assert "s1.tif" not in open_calls
+    assert "s2.tif" not in open_calls
+    assert open_calls.count("s3.tif") == 1
+    assert integrator.calls == 1
+
+    # Partial multi-format 2D->1D resume: csv exists, tsv missing -> writes tsv only
+    s1_csv = Path(run1.items[0].output_paths["csv"])
+    s1_csv_before = s1_csv.read_bytes()
+    open_calls.clear()
+    integrator.calls = 0
+    run_partial_fmt = sess_2d.calibrate_2d_batch(
+        [s1],
+        out_2d,
+        output_formats=("csv", "tsv"),
+        policy=RunPolicy(resume_enabled=True, overwrite_existing=False),
+        open_image_fn=counting_opener,
+        integrator=integrator,
+    )
+    assert run_partial_fmt.succeeded == 1
+    assert s1_csv.read_bytes() == s1_csv_before
+    assert Path(run_partial_fmt.items[0].output_paths["tsv"]).is_file()
+    assert integrator.calls == 1
+
+    # Partial 1D+2D resume (export_1d=True, export_2d=True): when 1D already exists
+    # and 2D package does not, skips expensive 1D integration while exporting 2D!
+    pytest.importorskip("fabio")
+    out_dual = tmp_path / "out_dual"
+    (out_dual / "profiles_1d").mkdir(parents=True)
+    # Seed 1D output first via export_1d=True, export_2d=True on s1, then delete only 2D package
+    dual_seed = sess_2d.calibrate_2d_batch(
+        [s1],
+        out_dual,
+        export_1d=True,
+        export_2d=True,
+        output_formats=("csv",),
+        open_image_fn=counting_opener,
+        integrator=integrator,
+    )
+    assert dual_seed.succeeded == 1
+    import shutil
+
+    shutil.rmtree(out_dual / "calibrated_2d")
+    integrator.calls = 0
+    open_calls.clear()
+    dual_resume = sess_2d.calibrate_2d_batch(
+        [s1],
+        out_dual,
+        export_1d=True,
+        export_2d=True,
+        output_formats=("csv",),
+        policy=RunPolicy(resume_enabled=True, overwrite_existing=False),
+        open_image_fn=counting_opener,
+        integrator=integrator,
+    )
+    assert dual_resume.succeeded == 1
+    assert integrator.calls == 0  # 1D integration was skipped!
+    assert Path(dual_resume.items[0].output_paths["cal2d_edf"]).is_file()
+    assert Path(dual_resume.items[0].output_paths["csv"]).is_file()
+
+    # Re-running full 1D+2D now skips EVERYTHING with ZERO opens and ZERO integrations!
+    integrator.calls = 0
+    open_calls.clear()
+    dual_full_skip = sess_2d.calibrate_2d_batch(
+        [s1],
+        out_dual,
+        export_1d=True,
+        export_2d=True,
+        output_formats=("csv",),
+        policy=RunPolicy(resume_enabled=True, overwrite_existing=False),
+        open_image_fn=counting_opener,
+        integrator=integrator,
+    )
+    assert dual_full_skip.skipped == 1
+    assert dual_full_skip.succeeded == 0
+    assert open_calls == []
+    assert integrator.calls == 0
+
+
+def test_atomic_writer_fsyncs_cleans_temp_on_error_and_enforces_no_clobber(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from saxsabs.core._atomic import atomic_write_bytes, atomic_write_json, atomic_write_text
+
+    fsync_calls = {"count": 0}
+    real_fsync = os.fsync
+
+    def tracking_fsync(fd: int) -> None:
+        fsync_calls["count"] += 1
+        real_fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", tracking_fsync)
+
+    bin_target = tmp_path / "nested" / "data.bin"
+    atomic_write_bytes(bin_target, b"abc", overwrite=True)
+    assert bin_target.read_bytes() == b"abc"
+    assert fsync_calls["count"] == 1
+
+    txt_target = tmp_path / "nested" / "note.txt"
+    atomic_write_text(txt_target, "line1\nline2\n", overwrite=False)
+    assert txt_target.read_bytes() == b"line1\nline2\n"
+    with pytest.raises(FileExistsError, match="refusing to overwrite"):
+        atomic_write_text(txt_target, "clobber", overwrite=False)
+    assert txt_target.read_bytes() == b"line1\nline2\n"
+
+    json_target = tmp_path / "nested" / "payload.json"
+    atomic_write_json(json_target, {"ok": True}, overwrite=True)
+    assert json.loads(json_target.read_text(encoding="utf-8")) == {"ok": True}
+    assert fsync_calls["count"] == 3
+
+    # Failure during os.replace cleans up temp files and leaves original target intact.
+    def boom(_src, _dst):
+        raise OSError("disk failure")
+
+    monkeypatch.setattr(os, "replace", boom)
+    with pytest.raises(OSError, match="disk failure"):
+        atomic_write_bytes(bin_target, b"corrupt", overwrite=True)
+    assert bin_target.read_bytes() == b"abc"
+    assert not list((tmp_path / "nested").glob(".*.tmp"))

@@ -562,3 +562,50 @@ def test_write_calibrated2d_package_preserves_rerun_sample_id(tmp_path: Path):
     assert result.mask_edf_path.name == f"{rerun_id}_mask.edf"
     assert result.poni_path.name == f"{rerun_id}.poni"
     assert result.metadata_path.name == f"{rerun_id}_cal2d.json"
+
+
+@pytest.mark.parametrize(
+    "bad_id",
+    ["C:evil_12345678", "foo:bar_12345678", ".._12345678", ".hidden_12345678"],
+)
+def test_write_calibrated2d_package_rejects_drive_relative_or_unsafe_sample_id(
+    tmp_path: Path, bad_id: str
+):
+    poni = tmp_path / "geometry.poni"
+    poni.write_text("poni_version: 2\nDetector: Detector\n", encoding="utf-8")
+    raw = tmp_path / "raw.tif"
+    raw.write_text("placeholder", encoding="utf-8")
+    root = tmp_path / "processed_calibrated_2d"
+    with pytest.raises(ValueError, match="sample_id"):
+        write_calibrated2d_package(
+            Calibrated2DExportConfig(
+                root_dir=root,
+                sample_id=bad_id,
+                raw_sample_path=raw,
+                poni_path=poni,
+                image=np.ones((2, 2), dtype=np.float32),
+            )
+        )
+    assert not root.exists()
+
+
+def test_write_calibrated2d_package_sanitizes_nan_metadata_and_none_policy(tmp_path: Path):
+    pytest.importorskip("fabio", reason="fabio is required for EDF calibrated 2D export")
+    poni = tmp_path / "geometry.poni"
+    poni.write_text("poni_version: 2\nDetector: Detector\n", encoding="utf-8")
+    raw = tmp_path / "raw.tif"
+    raw.write_text("placeholder", encoding="utf-8")
+    result = write_calibrated2d_package(
+        Calibrated2DExportConfig(
+            root_dir=tmp_path / "out",
+            sample_id="sample001",
+            raw_sample_path=raw,
+            poni_path=poni,
+            image=np.ones((2, 2), dtype=np.float32),
+            metadata={"integration_policy": None, "unknown_metric": float("nan")},
+        )
+    )
+    raw_text = result.metadata_path.read_text(encoding="utf-8")
+    assert "NaN" not in raw_text
+    loaded = json.loads(raw_text)
+    assert loaded["unknown_metric"] is None

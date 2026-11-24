@@ -105,7 +105,7 @@ Install optional extras only when needed:
 | `gui` | `pyFAI`, `fabio`, `matplotlib`, `sv-ttk` | SAXSAbs Desktop Workbench, 2D calibration/integration, publication figure export |
 | `io` | `fabio` | Headless 2D detector-image I/O (TIFF/EDF/CBF) |
 | `hdf5` | `h5py` | NXcanSAS HDF5 writing and HDF5 calibrated-2D packages |
-| `bl19b2` | `fabio`, `h5py`, `matplotlib`, `pyFAI`, `tifffile` | Full strict BL19B2 2D batch & 1D integration workflows |
+| `bl19b2` | `fabio`, `h5py`, `matplotlib`, `Pillow`, `pyFAI`, `tifffile` | Full strict BL19B2 2D batch & 1D integration workflows |
 | `dev` | `pytest`, `ruff`, `matplotlib`, `psutil`, `PyYAML`, build tools | Automated testing, linting, and engineering benchmarks |
 
 ```bash

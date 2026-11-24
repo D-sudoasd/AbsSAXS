@@ -17,6 +17,8 @@ from typing import Any, Callable, Sequence
 
 import numpy as np
 
+from ._validation import coerce_strict_int, is_bool_like
+
 
 @dataclass(frozen=True)
 class AcquisitionGroup:
@@ -48,8 +50,10 @@ def _get_best_timestamp(
     if header_ts_extractor is not None:
         try:
             ts = header_ts_extractor(str(p))
-            if ts is not None and np.isfinite(ts) and ts > 0:
-                return float(ts)
+            if ts is not None and not is_bool_like(ts):
+                ts_f = float(ts)
+                if np.isfinite(ts_f) and ts_f > 0:
+                    return ts_f
         except Exception:
             pass
 
@@ -101,14 +105,12 @@ def cluster_by_acquisition_time(
     """
     if not paths:
         return []
-    if isinstance(gap_minutes, (bool, np.bool_)):
+    if is_bool_like(gap_minutes):
         raise ValueError("gap_minutes must be finite and >= 0")
     gap_min = float(gap_minutes)
     if not np.isfinite(gap_min) or gap_min < 0:
         raise ValueError("gap_minutes must be finite and >= 0")
-    if isinstance(min_group_size, (bool, np.bool_)) or int(min_group_size) < 1:
-        raise ValueError("min_group_size must be an integer >= 1")
-    min_size = int(min_group_size)
+    min_size = coerce_strict_int("min_group_size", min_group_size, minimum=1)
 
     # Deduplicate while preserving order
     seen: set[str] = set()
@@ -120,14 +122,11 @@ def cluster_by_acquisition_time(
             unique_paths.append(Path(p))
 
     # Collect (path, timestamp) pairs
-    items: list[tuple[Path, float | None]] = []
-    for p in unique_paths:
-        ts = None
-        if use_header_timestamps:
-            ts = _get_best_timestamp(p, header_ts_extractor=header_ts_extractor)
-        if ts is None:
-            ts = _get_best_timestamp(p, header_ts_extractor=None)
-        items.append((p, ts))
+    effective_extractor = header_ts_extractor if use_header_timestamps else None
+    items: list[tuple[Path, float | None]] = [
+        (p, _get_best_timestamp(p, header_ts_extractor=effective_extractor))
+        for p in unique_paths
+    ]
 
     # Stable sort: by timestamp (None last), then by original path for determinism
     items.sort(key=lambda x: (x[1] is None, x[1] or 0.0, str(x[0])))
@@ -136,13 +135,17 @@ def cluster_by_acquisition_time(
         return []
 
     groups: list[AcquisitionGroup] = []
-    used_group_ids: dict[str, int] = {}
+    used_group_ids: set[str] = set()
 
     def _unique_group_id(ts_val: float | None, first_file: Path) -> str:
         base = _make_group_id(ts_val, first_file)
-        count = used_group_ids.get(base, 0) + 1
-        used_group_ids[base] = count
-        return base if count == 1 else f"{base}_{count}"
+        candidate = base
+        suffix = 2
+        while candidate in used_group_ids:
+            candidate = f"{base}_{suffix}"
+            suffix += 1
+        used_group_ids.add(candidate)
+        return candidate
 
     current_files: list[Path] = [items[0][0]]
     current_start = items[0][1]
@@ -217,6 +220,8 @@ def add_group_to_meta(
         meta = dict(meta)
         meta["group_id"] = None
         meta["group_size"] = None
+        if "group_start_ts" in meta:
+            meta["group_start_ts"] = None
         return meta
     meta = dict(meta)
     meta["group_id"] = group.group_id

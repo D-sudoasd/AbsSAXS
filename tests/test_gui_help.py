@@ -21,14 +21,22 @@ from saxsabs.workbench_help_text import HELP_TEXT, OPTION_HELP
 
 
 def test_bilingual_copy_covers_existing_and_registered_help():
-    source = Path(__file__).resolve().parents[1] / "SASAbs.py"
-    tree = ast.parse(source.read_text(encoding="utf-8-sig"))
-    used = {
-        node.value for node in ast.walk(tree)
-        if isinstance(node, ast.Constant) and isinstance(node.value, str)
-        and ((node.value.startswith(("tip_", "hint_")) and len(node.value) > 5)
-             or node.value == "help_copy_tooltip")
-    }
+    repo_root = Path(__file__).resolve().parents[1]
+    sources = [repo_root / "SASAbs.py"]
+    workbench_dir = repo_root / "src" / "saxsabs" / "workbench"
+    if workbench_dir.is_dir():
+        sources.extend(
+            sorted(p for p in workbench_dir.glob("*.py") if p.name != "help_text.py")
+        )
+    used = set()
+    for source in sources:
+        tree = ast.parse(source.read_text(encoding="utf-8-sig"))
+        used.update(
+            node.value for node in ast.walk(tree)
+            if isinstance(node, ast.Constant) and isinstance(node.value, str)
+            and ((node.value.startswith(("tip_", "hint_")) and len(node.value) > 5)
+                 or node.value == "help_copy_tooltip")
+        )
     used.update(VARIABLE_HELP.values())
     used.update(CONTROL_HELP.values())
     used.update(ATTRIBUTE_HELP.values())
@@ -282,3 +290,52 @@ def _walk(parent):
             continue
         yield child
         yield from _walk(child)
+
+
+def test_tab_specific_fluorescence_i0_and_toolbar_help_keys_are_wired():
+    assert VARIABLE_HELP["t2_fluo_enabled"] == "tip_t2_fluo_enable"
+    assert VARIABLE_HELP["t3_fluo_enabled"] == "tip_t3_fluo_enable"
+    assert CONTROL_HELP["cb_t2_fluo_enable"] == "tip_t2_fluo_enable"
+    assert CONTROL_HELP["cb_t3_fluo_enable"] == "tip_t3_fluo_enable"
+    assert CONTROL_HELP["lbl_t3_i0_semantic"] == "tip_t3_i0_semantic"
+    assert TOOLBAR_HELP["Customize"] == "tip_plot_customize"
+    for obsolete_key in ("tip_t1_qmin", "tip_t1_qmax", "tip_help_topic", "tip_fluo_enable"):
+        assert obsolete_key not in HELP_TEXT["en"]
+        assert obsolete_key not in HELP_TEXT["zh"]
+
+
+def test_help_controller_refresh_deletes_destroyed_dropdown_tcl_commands():
+    from saxs_gui_help import HelpController
+
+    deleted = []
+    alive_paths = {".alive.popdown.f.l"}
+
+    class FakeTk:
+        def call(self, cmd, subcmd, path):
+            assert (cmd, subcmd) == ("winfo", "exists")
+            return 1 if path in alive_paths else 0
+
+    class FakeRoot:
+        def __init__(self):
+            self.tk = FakeTk()
+            self._app_ref = SimpleNamespace(language="fr", _i18n_widgets=[], _i18n_tooltips=[])
+
+        def winfo_children(self):
+            return []
+
+        def deletecommand(self, name):
+            deleted.append(name)
+
+    controller = object.__new__(HelpController)
+    controller.root = FakeRoot()
+    controller.app = controller.root._app_ref
+    controller._pending = None
+    controller._dropdown_callbacks = {
+        ".alive.popdown.f.l": ("cmd_live_1", "cmd_live_2", "cmd_live_3"),
+        ".dead.popdown.f.l": ("cmd_dead_1", "cmd_dead_2", "cmd_dead_3"),
+    }
+
+    controller.refresh()
+
+    assert list(controller._dropdown_callbacks) == [".alive.popdown.f.l"]
+    assert deleted == ["cmd_dead_1", "cmd_dead_2", "cmd_dead_3"]

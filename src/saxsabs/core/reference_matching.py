@@ -7,11 +7,13 @@ that can be used by both the Workbench and future CLI batch tools.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 from pathlib import Path
 from typing import Any, Callable
 
 import numpy as np
 
+from saxsabs.core._validation import is_bool_like
 from saxsabs.io.detector_images import load_detector_image
 
 
@@ -34,7 +36,7 @@ class ReferenceEntry:
 
 def _relative_diff(a: Any, b: Any) -> float | None:
     """Relative absolute difference, safe for None / non-finite values."""
-    if a is None or b is None:
+    if a is None or b is None or is_bool_like(a) or is_bool_like(b):
         return None
     try:
         fa = float(a)
@@ -48,6 +50,8 @@ def _relative_diff(a: Any, b: Any) -> float | None:
 
 
 def _positive_finite_float(value: Any) -> float | None:
+    if is_bool_like(value):
+        return None
     try:
         out = float(value)
     except Exception:
@@ -57,8 +61,22 @@ def _positive_finite_float(value: Any) -> float | None:
     return out
 
 
+def _finite_timestamp(value: Any) -> float | None:
+    if value is None or is_bool_like(value):
+        return None
+    try:
+        out = float(value)
+    except Exception:
+        return None
+    return out if math.isfinite(out) else None
+
+
 def _matched_scientific_fields(
-    sample_meta: dict[str, Any], ref_meta: dict[str, Any], kind: str = "bg"
+    sample_meta: dict[str, Any],
+    ref_meta: dict[str, Any],
+    kind: str = "bg",
+    *,
+    blank_transmission_mode: bool = False,
 ) -> list[str]:
     """Return sample/ref header fields that are positive finite in both records.
 
@@ -66,17 +84,20 @@ def _matched_scientific_fields(
     tie-breaker in the score, but it is not enough scientific evidence to
     auto-select a BG/Dark reference when headers are missing.
     """
-    fields = ["exp", "mon"]
-    if kind == "bg":
-        fields.append("trans")
-
     matched = []
-    for field in fields:
+    for field in ("exp", "mon"):
         if (
             _positive_finite_float(sample_meta.get(field)) is not None
             and _positive_finite_float(ref_meta.get(field)) is not None
         ):
             matched.append(field)
+    if kind == "bg":
+        ref_t = _positive_finite_float(ref_meta.get("trans"))
+        if blank_transmission_mode:
+            if ref_t is not None:
+                matched.append("trans")
+        elif _positive_finite_float(sample_meta.get("trans")) is not None and ref_t is not None:
+            matched.append("trans")
     return matched
 
 
@@ -174,14 +195,20 @@ def build_reference_library(
 
 
 def reference_score(
-    sample_meta: dict[str, Any], ref_meta: dict[str, Any], kind: str = "bg"
+    sample_meta: dict[str, Any],
+    ref_meta: dict[str, Any],
+    kind: str = "bg",
+    *,
+    blank_transmission_mode: bool = False,
 ) -> float:
     """Compute a scalar similarity score (lower = better match).
 
-    The scoring logic is identical to the original GUI implementation:
+    The scoring logic is:
     - exposure time (weight 1.0)
     - monitor counts (weight 0.8)
-    - transmission (only for kind=="bg", weight 1.5)
+    - transmission (only for kind=="bg", weight 1.5): compares ``|T_bg - 1.0|``
+      when ``blank_transmission_mode=True`` (NIST blank convention), or
+      ``|T_sample - T_bg|`` otherwise
     - file mtime proximity (decaying, max penalty 1.5)
 
     Returns 1e9 when no usable fields are present (worst possible score).
@@ -209,21 +236,36 @@ def reference_score(
             used += 0.8
 
     st_v, rt_v = _positive_finite_float(st), _positive_finite_float(rt)
-    if kind == "bg" and st_v is not None and rt_v is not None:
-        score += abs(st_v - rt_v) * 1.5
-        used += 1.5
+    if kind == "bg" and rt_v is not None:
+        if blank_transmission_mode:
+            score += abs(rt_v - 1.0) * 1.5
+            used += 1.5
+        elif st_v is not None:
+            score += abs(st_v - rt_v) * 1.5
+            used += 1.5
 
-    if stime is not None and rtime is not None:
-        try:
-            dt_h = abs(float(stime) - float(rtime)) / 3600.0
+    st_time = _finite_timestamp(stime)
+    rt_time = _finite_timestamp(rtime)
+    if st_time is not None and rt_time is not None:
+        dt_h = abs(st_time - rt_time) / 3600.0
+        if math.isfinite(dt_h):
             score += min(dt_h / 24.0, 3.0) * 0.5
             used += 0.5
-        except Exception:
-            pass
 
     if used == 0:
         return NO_USABLE_REFERENCE_SCORE
     return score / used
+
+
+def _normalized_shape(shape: Any) -> tuple[int, ...] | None:
+    if shape is None:
+        return None
+    if isinstance(shape, (tuple, list)):
+        try:
+            return tuple(int(dim) for dim in shape)
+        except (TypeError, ValueError):
+            return None
+    return None
 
 
 def score_reference_candidate(
@@ -234,19 +276,34 @@ def score_reference_candidate(
     max_score_threshold: float | None = DEFAULT_MAX_SCORE_THRESHOLD,
     require_same_shape: bool = True,
     min_matched_fields: int = DEFAULT_MIN_MATCHED_FIELDS,
+    blank_transmission_mode: bool = False,
 ) -> dict[str, Any]:
     """Score and validate one reference candidate.
 
     The returned dictionary is deliberately plain so GUI dry-check/report code
     can preserve rejection reasons without depending on implementation classes.
     """
-    score = reference_score(sample_meta, ref_meta, kind=kind)
-    matched_fields = _matched_scientific_fields(sample_meta, ref_meta, kind=kind)
+    score = reference_score(
+        sample_meta,
+        ref_meta,
+        kind=kind,
+        blank_transmission_mode=blank_transmission_mode,
+    )
+    matched_fields = _matched_scientific_fields(
+        sample_meta,
+        ref_meta,
+        kind=kind,
+        blank_transmission_mode=blank_transmission_mode,
+    )
     reasons: list[str] = []
 
     sample_shape = sample_meta.get("shape")
     ref_shape = ref_meta.get("shape")
-    if require_same_shape and sample_shape is not None and ref_shape != sample_shape:
+    norm_sample_shape = _normalized_shape(sample_shape)
+    norm_ref_shape = _normalized_shape(ref_shape)
+    if require_same_shape and sample_shape is not None and (
+        norm_sample_shape is None or norm_ref_shape != norm_sample_shape
+    ):
         reasons.append("shape_mismatch")
 
     if len(matched_fields) < int(min_matched_fields):
@@ -281,6 +338,7 @@ def select_best_reference(
     min_matched_fields: int = DEFAULT_MIN_MATCHED_FIELDS,
     return_rejections: bool = False,
     prefer_same_session: bool = False,
+    blank_transmission_mode: bool = False,
 ) -> tuple[dict[str, Any] | None, float | None] | tuple[
     dict[str, Any] | None,
     float | None,
@@ -301,6 +359,7 @@ def select_best_reference(
             max_score_threshold=max_score_threshold,
             require_same_shape=require_same_shape,
             min_matched_fields=min_matched_fields,
+            blank_transmission_mode=blank_transmission_mode,
         )
         if candidate["accepted"]:
             session_rank = (

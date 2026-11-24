@@ -8,6 +8,7 @@ Supported output formats:
 
 from __future__ import annotations
 
+import json
 import os
 import tempfile
 import xml.etree.ElementTree as ET
@@ -20,6 +21,7 @@ from saxsabs.core.intensity_state import (
     IntensityState,
     assess_intensity_state,
     is_cm_inv_intensity_unit,
+    serialize_correction_ledger,
 )
 
 
@@ -67,6 +69,9 @@ _OPERATOR_PROVENANCE_KEYS = (
 )
 
 
+_LEDGER_PROVENANCE_KEYS = frozenset({"corrections_applied", "do_not_repeat"})
+
+
 def _operator_provenance_from_metadata(metadata: dict[str, Any]) -> dict[str, str]:
     """Normalize portable operator provenance carried by a 1-D writer."""
     nested = metadata.get("operator_provenance")
@@ -79,8 +84,12 @@ def _operator_provenance_from_metadata(metadata: dict[str, Any]) -> dict[str, st
         value = source[key]
         if value is None:
             provenance[key] = "null"
+        elif key in _LEDGER_PROVENANCE_KEYS:
+            provenance[key] = serialize_correction_ledger(value)
         elif isinstance(value, bool):
             provenance[key] = "true" if value else "false"
+        elif isinstance(value, (list, tuple, dict)):
+            provenance[key] = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
         else:
             provenance[key] = str(value).strip()
     return provenance
@@ -97,13 +106,40 @@ def _require_absolute_cm_inv_unit(metadata: dict[str, Any]) -> str:
         )
     nested = metadata.get("operator_provenance")
     nested = nested if isinstance(nested, dict) else {}
-    unit = metadata.get("intensity_unit", nested.get("intensity_unit", ""))
+    top_unit = metadata.get("intensity_unit")
+    nested_unit = nested.get("intensity_unit")
+    unit = (
+        top_unit
+        if top_unit is not None and str(top_unit).strip()
+        else (nested_unit if nested_unit is not None else "")
+    )
     if not is_cm_inv_intensity_unit(unit):
         raise ValueError(
             "absolute-intensity writers refuse to stamp 1/cm without an explicit "
             "cm^-1 intensity_unit"
         )
     return "1/cm"
+
+
+def _validate_positive_optional_float(value: Any, name: str) -> float | None:
+    if value is None:
+        return None
+    if isinstance(value, (bool, np.bool_)):
+        raise ValueError(f"{name} must be finite and > 0")
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{name} must be finite and > 0") from exc
+    if not np.isfinite(numeric) or numeric <= 0:
+        raise ValueError(f"{name} must be finite and > 0")
+    return numeric
+
+
+def _meta_text(meta: dict[str, Any], key: str, default: str) -> str:
+    value = meta.get(key)
+    if value is None:
+        return default
+    return str(value)
 
 
 def _prepare_profile_arrays(
@@ -179,8 +215,8 @@ def write_cansas1d_xml(
     root.set("xsi:schemaLocation", _CANSAS_SCHEMA)
 
     entry = ET.SubElement(root, "SASentry", name="entry01")
-    ET.SubElement(entry, "Title").text = meta.get("title", "SAXS profile")
-    ET.SubElement(entry, "Run").text = meta.get("run", "001")
+    ET.SubElement(entry, "Title").text = _meta_text(meta, "title", "SAXS profile")
+    ET.SubElement(entry, "Run").text = _meta_text(meta, "run", "001")
 
     # --- SASdata ---
     sasdata = ET.SubElement(entry, "SASdata")
@@ -198,33 +234,29 @@ def write_cansas1d_xml(
 
     # --- SASsample ---
     sassample = ET.SubElement(entry, "SASsample")
-    ET.SubElement(sassample, "ID").text = meta.get("sample_name", "unknown")
+    ET.SubElement(sassample, "ID").text = _meta_text(meta, "sample_name", "unknown")
 
     # --- SASinstrument ---
     sasinst = ET.SubElement(entry, "SASinstrument")
-    ET.SubElement(sasinst, "name").text = meta.get("instrument_name", "")
+    ET.SubElement(sasinst, "name").text = _meta_text(meta, "instrument_name", "")
     source = ET.SubElement(sasinst, "SASsource")
     ET.SubElement(source, "radiation").text = "x-ray"
-    if meta.get("wavelength_A") is not None:
-        wl_val = float(meta["wavelength_A"])
-        if not np.isfinite(wl_val) or wl_val <= 0:
-            raise ValueError("wavelength_A must be finite and > 0")
+    wl_val = _validate_positive_optional_float(meta.get("wavelength_A"), "wavelength_A")
+    if wl_val is not None:
         wl = ET.SubElement(source, "wavelength", unit="A")
         wl.text = f"{wl_val:.6g}"
     ET.SubElement(sasinst, "SAScollimation")
     det = ET.SubElement(sasinst, "SASdetector")
-    ET.SubElement(det, "name").text = meta.get("detector_name", "")
-    if meta.get("sdd_m") is not None:
-        sdd_val = float(meta["sdd_m"])
-        if not np.isfinite(sdd_val) or sdd_val <= 0:
-            raise ValueError("sdd_m must be finite and > 0")
+    ET.SubElement(det, "name").text = _meta_text(meta, "detector_name", "")
+    sdd_val = _validate_positive_optional_float(meta.get("sdd_m"), "sdd_m")
+    if sdd_val is not None:
         sdd = ET.SubElement(det, "SDD", unit="m")
         sdd.text = f"{sdd_val:.4g}"
 
     # --- SASprocess ---
     sasproc = ET.SubElement(entry, "SASprocess")
-    ET.SubElement(sasproc, "name").text = meta.get(
-        "process_name", "SAXSAbs absolute calibration"
+    ET.SubElement(sasproc, "name").text = _meta_text(
+        meta, "process_name", "SAXSAbs absolute calibration"
     )
     for key, value in _operator_provenance_from_metadata(meta).items():
         ET.SubElement(sasproc, "term", name=key).text = value
@@ -292,9 +324,12 @@ def write_nxcansas_h5(
 
     meta = metadata or {}
     intensity_unit = _require_absolute_cm_inv_unit(meta)
+    q_arr, i_arr, e_arr = _prepare_profile_arrays(q, i_abs, err)
+    wl_val = _validate_positive_optional_float(meta.get("wavelength_A"), "wavelength_A")
+    sdd_val = _validate_positive_optional_float(meta.get("sdd_m"), "sdd_m")
+    operator_provenance = _operator_provenance_from_metadata(meta)
     out = Path(path)
     out.parent.mkdir(parents=True, exist_ok=True)
-    q_arr, i_arr, e_arr = _prepare_profile_arrays(q, i_abs, err)
 
     # h5py creates/truncates its target before validating every metadata
     # assignment.  Build beside the destination and replace only after the
@@ -314,7 +349,7 @@ def write_nxcansas_h5(
             entry.attrs["version"] = "1.1"
             entry["definition"] = "NXcanSAS"
             entry["title"] = meta.get("title", "SAXS profile")
-            entry["run"] = meta.get("run", "001")
+            entry["run"] = str(meta.get("run", "001"))
 
             # SASdata
             data = entry.create_group("sasdata01")
@@ -339,32 +374,43 @@ def write_nxcansas_h5(
             inst.attrs["NX_class"] = "NXinstrument"
             inst.attrs["canSAS_class"] = "SASinstrument"
             if meta.get("instrument_name"):
-                inst["name"] = meta["instrument_name"]
+                inst["name"] = str(meta["instrument_name"])
 
             src = inst.create_group("source01")
             src.attrs["NX_class"] = "NXsource"
             src["radiation"] = "x-ray"
-            if meta.get("wavelength_A") is not None:
-                wl_val = float(meta["wavelength_A"])
-                if not np.isfinite(wl_val) or wl_val <= 0:
-                    raise ValueError("wavelength_A must be finite and > 0")
+            if wl_val is not None:
                 ds_wl = src.create_dataset(
                     "incident_wavelength", data=wl_val
                 )
                 ds_wl.attrs["units"] = "angstrom"
 
+            if meta.get("detector_name") or sdd_val is not None:
+                det = inst.create_group("sasdetector01")
+                det.attrs["NX_class"] = "NXdetector"
+                det.attrs["canSAS_class"] = "SASdetector"
+                if meta.get("detector_name"):
+                    det["name"] = str(meta["detector_name"])
+                if sdd_val is not None:
+                    ds_sdd = det.create_dataset("SDD", data=sdd_val)
+                    ds_sdd.attrs["units"] = "m"
+
             # SASprocess
             process = entry.create_group("sasprocess01")
             process.attrs["NX_class"] = "NXprocess"
             process.attrs["canSAS_class"] = "SASprocess"
-            process["name"] = meta.get("process_name", "SAXSAbs absolute calibration")
-            for key, value in _operator_provenance_from_metadata(meta).items():
+            process["name"] = str(meta.get("process_name", "SAXSAbs absolute calibration"))
+            for key, value in operator_provenance.items():
                 process[key] = value
+            if meta.get("process_note"):
+                process["note"] = str(meta["process_note"])
+            if meta.get("note"):
+                entry["note"] = str(meta["note"])
             # SASsample
             sample = entry.create_group("sassample01")
             sample.attrs["NX_class"] = "NXsample"
             sample.attrs["canSAS_class"] = "SASsample"
-            sample["name"] = meta.get("sample_name", "unknown")
+            sample["name"] = str(meta.get("sample_name", "unknown"))
 
         os.replace(str(temporary), str(out))
         committed = True

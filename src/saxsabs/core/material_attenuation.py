@@ -19,6 +19,8 @@ from typing import Any, Iterable, Mapping
 
 import numpy as np
 
+from ._validation import parse_composition_weights
+
 
 WT_FRACTION_BASIS = "wt_fraction"
 PARTIAL_UNCERTAINTY_STATUS = "partial"
@@ -28,11 +30,6 @@ MATERIAL_ATTENUATION_SCHEMA = "saxsabs.material_attenuation.v1"
 FIXED_THICKNESS_DERIVATION_SCHEMA = "saxsabs.fixed_thickness_derivation.v1"
 
 _ELEMENT_SYMBOL = re.compile(r"[A-Z][a-z]?")
-_COMPOSITION_TOKEN = re.compile(
-    r"([A-Z][a-z]?)\s*:\s*([+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)"
-)
-_COMPOSITION_FRACTION_SUM_TOLERANCE = 0.02
-_COMPOSITION_PERCENT_SUM_TOLERANCE = 2.0
 _IDEAL_DENSITY_WARNING = "ideal_mixture_density_is_not_measured_bulk_density"
 _POROSITY_WARNING = (
     "porosity_can_reduce_bulk_density_and_bias_linear_mu_and_derived_thickness"
@@ -85,56 +82,7 @@ def parse_weight_composition_string(text: str) -> dict[str, float]:
     are rejected instead of silently renormalized.  This parser has no xraydb
     dependency so the fixed 30 keV NIST snapshot remains independently usable.
     """
-    if not isinstance(text, str) or not text.strip():
-        raise ValueError(f"Cannot parse composition string: {text!r}")
-
-    composition: dict[str, float] = {}
-    for raw_token in text.split(","):
-        token = raw_token.strip()
-        match = _COMPOSITION_TOKEN.fullmatch(token)
-        if match is None:
-            raise ValueError(f"Cannot parse composition string: {text!r}")
-        element, raw_value = match.groups()
-        if element in composition:
-            raise ValueError(f"Duplicate element in composition string: {element}")
-        value = _finite_number(f"weight amount for {element}", raw_value)
-        if value < 0:
-            raise ValueError(f"weight amount for {element} cannot be negative")
-        composition[element] = value
-
-    total = math.fsum(composition.values())
-    fraction_scale = math.isclose(
-        total,
-        1.0,
-        rel_tol=0.0,
-        abs_tol=_COMPOSITION_FRACTION_SUM_TOLERANCE,
-    )
-    percent_scale = math.isclose(
-        total,
-        100.0,
-        rel_tol=0.0,
-        abs_tol=_COMPOSITION_PERCENT_SUM_TOLERANCE,
-    )
-    if not (fraction_scale or percent_scale):
-        raise ValueError(
-            "Composition values must sum to approximately 1 (weight fractions) "
-            f"or 100 (weight percent); got {total:.6g}"
-        )
-    if total <= 0:
-        raise ValueError("composition total must be positive")
-
-    items = list(composition.items())
-    # Assign the exact unit-sum remainder to the largest-weight element so a
-    # zero-weight trailing entry can never turn negative from IEEE-754 rounding.
-    anchor_idx = max(range(len(items)), key=lambda idx: (items[idx][1], idx))
-    normalized: dict[str, float] = {}
-    for idx, (element, value) in enumerate(items):
-        normalized[element] = 0.0 if idx == anchor_idx else value / total
-    other_total = math.fsum(
-        frac for idx, frac in enumerate(normalized.values()) if idx != anchor_idx
-    )
-    normalized[items[anchor_idx][0]] = max(0.0, 1.0 - other_total)
-    return normalized
+    return parse_composition_weights(text)
 
 
 def provenance_sha256(payload: Mapping[str, Any]) -> str:
@@ -377,7 +325,25 @@ def identify_nominal_material(
     tolerance = _finite_number("absolute_tolerance", absolute_tolerance)
     if tolerance < 0:
         raise ValueError("absolute_tolerance must be >= 0")
-    validated = dict(_validate_wt_fraction_composition(composition, NIST_30_KEV_TABLE))
+    if not isinstance(composition, Mapping) or not composition:
+        raise ValueError("composition must be a non-empty element-to-weight-fraction mapping")
+    validated: dict[str, float] = {}
+    for element, raw_fraction in composition.items():
+        if not isinstance(element, str) or _ELEMENT_SYMBOL.fullmatch(element) is None:
+            raise ValueError(f"invalid element symbol in composition: {element!r}")
+        fraction = _finite_number(f"weight fraction for {element}", raw_fraction)
+        if fraction < 0:
+            raise ValueError(f"weight fraction for {element} cannot be negative")
+        validated[element] = fraction
+    total = math.fsum(validated.values())
+    if not math.isclose(total, 1.0, rel_tol=0.0, abs_tol=COMPOSITION_SUM_ABS_TOLERANCE):
+        raise ValueError(
+            "wt_fraction composition must sum to 1 within "
+            f"{COMPOSITION_SUM_ABS_TOLERANCE:g}; got {total:.17g}"
+        )
+    table_elements = set(NIST_30_KEV_TABLE.element_map)
+    if not set(validated).issubset(table_elements):
+        return None
     for spec in NOMINAL_MATERIALS.values():
         nominal = spec.composition_dict()
         if set(validated) != set(nominal):
@@ -728,7 +694,10 @@ def robust_transmission_statistics(
     p5, p95 = (
         float(value) for value in np.percentile(array, [5.0, 95.0], method="linear")
     )
-    relative_span = (p95 - p5) / median
+    with np.errstate(over="ignore", divide="ignore", invalid="ignore"):
+        relative_span = float((p95 - p5) / median)
+    if not math.isfinite(relative_span):
+        raise ValueError("transmission relative_p5_p95_span overflowed")
     warnings: list[str] = []
     if relative_span > threshold:
         warnings.append("transmission_p5_p95_relative_span_exceeds_threshold")

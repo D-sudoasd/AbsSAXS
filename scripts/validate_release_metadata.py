@@ -4,15 +4,32 @@ from __future__ import annotations
 
 import argparse
 from datetime import date
-import json
+import importlib.util
 import os
 from pathlib import Path
 import re
+import sys
 
-try:
-    import tomllib
-except ModuleNotFoundError:  # pragma: no cover - exercised by the Python 3.10 CI job
-    import tomli as tomllib
+
+def _load_metadata_helper():
+    if __package__:
+        from . import _metadata
+
+        return _metadata
+    cached = sys.modules.get("_saxsabs_scripts_metadata")
+    if cached is not None:
+        return cached
+    helper_path = Path(__file__).resolve().with_name("_metadata.py")
+    spec = importlib.util.spec_from_file_location("_saxsabs_scripts_metadata", helper_path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load shared metadata helper from {helper_path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+_metadata = _load_metadata_helper()
 
 
 class ReleaseMetadataError(ValueError):
@@ -23,29 +40,23 @@ FINAL_RELEASE_MESSAGE = "Cite the version-specific archive record for this relea
 
 
 def _yaml_scalar(text: str, key: str) -> str:
-    match = re.search(rf"(?m)^{re.escape(key)}:\s*(.+?)\s*$", text)
-    if match is None:
+    value = _metadata.parse_yaml_scalar(text, key)
+    if value is None:
+        if re.search(rf"(?m)^{re.escape(key)}:\s*", text) is not None:
+            raise ReleaseMetadataError(f"CITATION.cff has an empty {key}")
         raise ReleaseMetadataError(f"CITATION.cff is missing {key}")
-    value = match.group(1).strip()
-    if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
-        value = value[1:-1]
-    if not value:
-        raise ReleaseMetadataError(f"CITATION.cff has an empty {key}")
     return value
 
 
 def _paper_title(paper: str) -> str:
-    front_matter = re.match(r"\A---\s*\n(.*?)\n---\s*\n", paper, re.DOTALL)
+    front_matter = _metadata.extract_paper_front_matter(paper)
     if front_matter is None:
         raise ReleaseMetadataError("paper/paper.md has no parseable YAML front matter")
-    match = re.search(r"(?m)^title:\s*(.+?)\s*$", front_matter.group(1))
-    if match is None:
+    title = _metadata.parse_yaml_scalar(front_matter, "title")
+    if title is None:
+        if re.search(r"(?m)^title:\s*", front_matter) is not None:
+            raise ReleaseMetadataError("paper/paper.md has an empty title")
         raise ReleaseMetadataError("paper/paper.md has no title")
-    title = match.group(1).strip()
-    if len(title) >= 2 and title[0] == title[-1] and title[0] in {"'", '"'}:
-        title = title[1:-1]
-    if not title:
-        raise ReleaseMetadataError("paper/paper.md has an empty title")
     return title
 
 
@@ -74,15 +85,26 @@ def _dated_changelog_release(changelog: str, version: str) -> date:
     return parsed
 
 
+def _package_version(root: Path) -> str:
+    init_path = root / "src" / "saxsabs" / "__init__.py"
+    if not init_path.is_file():
+        raise ReleaseMetadataError("src/saxsabs/__init__.py is missing")
+    version = _metadata.read_package_version(root)
+    if version is None:
+        raise ReleaseMetadataError("src/saxsabs/__init__.py is missing __version__")
+    return version
+
+
 def validate_release_metadata(root: Path, tag: str) -> tuple[str, date]:
-    """Validate tag, changelog, CFF, CodeMeta, Zenodo, and paper identity."""
-    pyproject = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
+    """Validate tag, package __version__, changelog, CFF, CodeMeta, Zenodo, and paper identity."""
     try:
-        version = pyproject["project"]["version"]
-    except KeyError as exc:
-        raise ReleaseMetadataError("pyproject.toml is missing project.version") from exc
-    if not isinstance(version, str) or not version.strip():
-        raise ReleaseMetadataError("pyproject.toml project.version is not a non-empty string")
+        version = _metadata.read_pyproject_version(root)
+    except ValueError as exc:
+        raise ReleaseMetadataError(str(exc)) from exc
+    if _package_version(root) != version:
+        raise ReleaseMetadataError(
+            "src/saxsabs/__init__.py __version__ does not match project.version"
+        )
 
     expected_tag = f"v{version}"
     if tag != expected_tag:
@@ -110,11 +132,11 @@ def validate_release_metadata(root: Path, tag: str) -> tuple[str, date]:
             "CITATION.cff date-released does not match the dated CHANGELOG heading"
         )
 
-    codemeta = json.loads((root / "codemeta.json").read_text(encoding="utf-8"))
+    codemeta = _metadata.read_json_object(root / "codemeta.json")
     if codemeta.get("version") != version:
         raise ReleaseMetadataError("codemeta.json version does not match project.version")
 
-    zenodo = json.loads((root / ".zenodo.json").read_text(encoding="utf-8"))
+    zenodo = _metadata.read_json_object(root / ".zenodo.json")
     if zenodo.get("version") != version:
         raise ReleaseMetadataError(".zenodo.json version does not match project.version")
     paper_title = _paper_title((root / "paper" / "paper.md").read_text(encoding="utf-8"))

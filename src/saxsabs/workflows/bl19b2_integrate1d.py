@@ -9,8 +9,6 @@ thickness, or absolute-scale corrections.
 from __future__ import annotations
 
 import csv
-import hashlib
-import importlib.metadata as importlib_metadata
 import io
 import json
 import re
@@ -21,6 +19,19 @@ from typing import Any
 import numpy as np
 
 from saxsabs.io.detector_images import load_detector_image, load_detector_pixels
+from saxsabs.workflows._bl19b2.common import (
+    _array_sha256,
+    _canonical_hash,
+    _discard_interrupted_write,
+    _file_sha256,
+    _json_bytes,
+    _mask_checksum,
+    _package_version as _version,
+    _processing_signature_digest,
+    _sha256_bytes,
+    _write_new_or_verify,
+    natural_key as _natural_key,
+)
 from saxsabs.workflows._output_lock import output_lock
 
 
@@ -41,7 +52,7 @@ class Integrate1DConfig:
     npt: int = 5500
     unit: str = "q_A^-1"
     method: str = "csr"
-    correct_solid_angle: bool = True
+    correct_solid_angle: bool | None = None
     polarization_factor: float | None = None
     resume: bool = True
     fluorescence_method: str | None = None
@@ -64,41 +75,6 @@ class _InputRow:
     processing_signature: str
 
 
-def _sha256_bytes(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
-
-
-def _file_sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
-def _array_sha256(array: np.ndarray) -> str:
-    value = np.asarray(array)
-    canonical = np.ascontiguousarray(value.astype(value.dtype.name, copy=False))
-    digest = hashlib.sha256()
-    digest.update(str(canonical.shape).encode("ascii"))
-    digest.update(canonical.dtype.name.encode("ascii"))
-    digest.update(canonical.tobytes(order="C"))
-    return digest.hexdigest()
-
-
-def _mask_checksum(mask: np.ndarray) -> str:
-    value = np.asarray(mask, dtype=np.uint8)
-    digest = hashlib.sha256()
-    digest.update(str(value.shape).encode("ascii"))
-    digest.update(value.tobytes(order="C"))
-    return digest.hexdigest()
-
-
-def _canonical_hash(payload: dict[str, Any]) -> str:
-    encoded = json.dumps(payload, sort_keys=True, ensure_ascii=True, separators=(",", ":"))
-    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
-
-
 def _metadata_scientific_sha256(metadata: dict[str, Any]) -> str:
     scientific = dict(metadata)
     scientific.pop("last_resume_validation", None)
@@ -109,13 +85,6 @@ def _metadata_scientific_sha256(metadata: dict[str, Any]) -> str:
         outputs.pop("preview_sha256", None)
         scientific["outputs"] = outputs
     return _canonical_hash(scientific)
-
-
-def _processing_signature_digest(payload: dict[str, Any]) -> str:
-    """Recompute the canonical BL19B2 2D processing-signature digest."""
-    if not isinstance(payload, dict):
-        raise ValueError("2D processing_signature_payload must be an object")
-    return _canonical_hash(payload)
 
 
 def _package_file(path: Path, root: Path, label: str) -> Path:
@@ -241,10 +210,6 @@ def _read_manifest(config: Integrate1DConfig) -> tuple[Path, bytes, list[_InputR
     return manifest, raw, selected
 
 
-def _natural_key(value: str) -> list[Any]:
-    return [int(part) if part.isdigit() else part.casefold() for part in re.split(r"(\d+)", value)]
-
-
 def _load_mask(path: Path) -> np.ndarray:
     if path.suffix.lower() == ".npy":
         value = np.load(path, allow_pickle=False)
@@ -264,39 +229,6 @@ def _load_integrator(path: Path) -> Any:
     except ImportError as exc:  # pragma: no cover
         raise ImportError("pyFAI is required for BL19B2 1D integration") from exc
     return pyFAI.load(str(path))
-
-
-def _version(name: str) -> str | None:
-    try:
-        return importlib_metadata.version(name)
-    except importlib_metadata.PackageNotFoundError:
-        return None
-
-
-def _json_bytes(payload: dict[str, Any]) -> bytes:
-    return (json.dumps(payload, indent=2, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8")
-
-
-def _discard_interrupted_write(path: Path) -> None:
-    temporary = path.with_name(f".{path.name}.tmp")
-    if temporary.exists():
-        # All calls are protected by the package lock. This is an interrupted
-        # private write, never a published scientific output.
-        if temporary.is_symlink() or not temporary.is_file():
-            raise FileExistsError(f"invalid temporary integration artifact: {temporary}")
-        temporary.unlink()
-
-
-def _write_new_or_verify(path: Path, data: bytes) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    _discard_interrupted_write(path)
-    temporary = path.with_name(f".{path.name}.tmp")
-    if path.exists():
-        if not path.is_file() or path.read_bytes() != data:
-            raise ValueError(f"existing integration artifact differs; refusing overwrite: {path}")
-        return
-    temporary.write_bytes(data)
-    temporary.replace(path)
 
 
 def _absolute_1d_sample_profile() -> dict[str, object]:
@@ -604,7 +536,7 @@ def _integrate(ai: Any, image: np.ndarray, mask: np.ndarray, config: Integrate1D
         image,
         config.npt,
         unit=config.unit,
-        method=config.method,
+        method=config.method.casefold(),
         mask=mask,
         correctSolidAngle=bool(config.correct_solid_angle),
         polarization_factor=config.polarization_factor,
@@ -698,10 +630,35 @@ def _run_bl19b2_integrate1d_locked(config: Integrate1DConfig) -> dict[str, Any]:
         )
     if reintegration_contract is None:  # pragma: no cover - _read_manifest guarantees rows
         raise ValueError("2D manifest contains no reintegration contract")
+    contract_solid_angle = bool(reintegration_contract["correctSolidAngle"])
+    contract_polarization = reintegration_contract["polarization_factor"]
+    if (
+        config.correct_solid_angle is not None
+        and bool(config.correct_solid_angle) is not contract_solid_angle
+    ):
+        raise ValueError(
+            "configured correct_solid_angle conflicts with 2D reintegration contract: "
+            f"{config.correct_solid_angle!r} vs {contract_solid_angle!r}"
+        )
+    if config.polarization_factor is not None:
+        if isinstance(config.polarization_factor, bool) or not isinstance(
+            config.polarization_factor, (int, float, np.integer, np.floating)
+        ):
+            raise ValueError("configured polarization_factor must be numeric or None")
+        configured_pol = float(config.polarization_factor)
+        if not np.isfinite(configured_pol) or configured_pol < -1.0 or configured_pol > 1.0:
+            raise ValueError("configured polarization_factor must be finite and in [-1, 1]")
+        if contract_polarization is None or not np.isclose(
+            configured_pol, float(contract_polarization), rtol=0.0, abs_tol=1e-12
+        ):
+            raise ValueError(
+                "configured polarization_factor conflicts with 2D reintegration contract: "
+                f"{configured_pol!r} vs {contract_polarization!r}"
+            )
     effective_config = replace(
         config,
-        correct_solid_angle=bool(reintegration_contract["correctSolidAngle"]),
-        polarization_factor=reintegration_contract["polarization_factor"],
+        correct_solid_angle=contract_solid_angle,
+        polarization_factor=contract_polarization,
     )
     selection_doc = {
         "schema": "saxsabs.bl19b2_integrate1d.input_selection.v1",
@@ -728,21 +685,31 @@ def _run_bl19b2_integrate1d_locked(config: Integrate1DConfig) -> dict[str, Any]:
     }
     run_signature = _canonical_hash(signature_payload)
     out = config.output_root()
-    existing_files = list(out.rglob("*")) if out.exists() else []
-    existing_files = [path for path in existing_files if path.is_file()]
     signature_file = out / "config" / "run_signature.json"
     incomplete = out / ".saxsabs-incomplete"
-    bootstrap = signature_file.with_name(f".{signature_file.name}.tmp")
-    existing_files = [path for path in existing_files if path not in {incomplete, bootstrap}]
     manifest_snapshot = out / "manifests" / "input_2d_processing_manifest.csv"
     selection_snapshot = out / "manifests" / "input_2d_selection.json"
+    bootstrap_temps = {
+        signature_file.with_name(f".{signature_file.name}.tmp"),
+        manifest_snapshot.with_name(f".{manifest_snapshot.name}.tmp"),
+        selection_snapshot.with_name(f".{selection_snapshot.name}.tmp"),
+    }
+    existing_files = list(out.rglob("*")) if out.exists() else []
+    existing_files = [
+        path
+        for path in existing_files
+        if path.is_file() and path not in {incomplete, *bootstrap_temps}
+    ]
+    bootstrap_files = {signature_file, manifest_snapshot, selection_snapshot}
+    only_bootstrap_files = bool(existing_files) and set(existing_files).issubset(bootstrap_files)
+    interrupted_bootstrap = only_bootstrap_files and incomplete.is_file()
     if existing_files and not config.resume:
         raise FileExistsError(f"integration output exists and resume=False: {out}")
     if existing_files and not signature_file.is_file():
         raise ValueError("existing integration output has no run signature; refusing overwrite")
-    if existing_files and not manifest_snapshot.is_file():
+    if existing_files and not interrupted_bootstrap and not manifest_snapshot.is_file():
         raise ValueError("existing integration output has no raw manifest snapshot")
-    if existing_files and not selection_snapshot.is_file():
+    if existing_files and not interrupted_bootstrap and not selection_snapshot.is_file():
         raise ValueError("existing integration output has no canonical selection snapshot")
     incomplete.parent.mkdir(parents=True, exist_ok=True)
     incomplete.write_text("1D publication in progress; resume required\n", encoding="utf-8")
@@ -759,11 +726,10 @@ def _run_bl19b2_integrate1d_locked(config: Integrate1DConfig) -> dict[str, Any]:
     _write_new_or_verify(selection_snapshot, selection_bytes)
     config_doc = {
         "schema": SCHEMA_VERSION,
-        "package_root": str(package),
-        "processing_manifest": str(manifest),
+        "processing_manifest": manifest.relative_to(package).as_posix(),
         "input_manifest_snapshot_sha256": _sha256_bytes(manifest_snapshot_bytes),
-        "poni": str(poni),
-        "mask": str(mask_path),
+        "poni": poni.relative_to(package).as_posix(),
+        "mask": mask_path.relative_to(package).as_posix(),
         **signature_payload,
         "run_signature": run_signature,
     }
@@ -805,13 +771,18 @@ def _run_bl19b2_integrate1d_locked(config: Integrate1DConfig) -> dict[str, Any]:
         if sidecar.exists() and not profile.exists():
             raise ValueError(f"incomplete existing 1D output pair for {item.relative_path}")
         if sidecar.exists():
-            side_doc = json.loads(sidecar.read_text(encoding="utf-8"))
+            try:
+                side_doc = json.loads(sidecar.read_text(encoding="utf-8"))
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise ValueError(f"unreadable 1D resume sidecar: {sidecar}") from exc
+            if not isinstance(side_doc, dict):
+                raise ValueError(f"invalid 1D resume sidecar object: {sidecar}")
             if side_doc.get("frame_signature") != frame_signature:
                 raise ValueError(f"1D resume frame signature mismatch for {item.relative_path}")
             if side_doc.get("profile_sha256") != _file_sha256(profile):
                 raise ValueError(f"1D resume profile checksum mismatch for {item.relative_path}")
-            side_policy = side_doc.get("integration_policy", {})
-            if (
+            side_policy = side_doc.get("integration_policy")
+            if not isinstance(side_policy, dict) or (
                 side_policy.get("correctSolidAngle")
                 != effective_config.correct_solid_angle
                 or side_policy.get("polarization_factor")
@@ -863,13 +834,13 @@ def _run_bl19b2_integrate1d_locked(config: Integrate1DConfig) -> dict[str, Any]:
             {
                 "relative_path": item.relative_path.as_posix(),
                 "status": "complete",
-                "input_edf": str(item.edf),
+                "input_edf": item.edf.relative_to(package).as_posix(),
                 "input_edf_sha256": edf_sha,
-                "input_metadata": str(item.metadata),
+                "input_metadata": item.metadata.relative_to(package).as_posix(),
                 "input_metadata_scientific_sha256": metadata_scientific_sha,
                 "source_processing_signature": item.processing_signature,
                 "source_frame_signature": metadata["frame_signature"],
-                "profile_csv": str(profile),
+                "profile_csv": profile.relative_to(out).as_posix(),
                 "profile_sha256": side_doc["profile_sha256"],
                 "integration_frame_signature": frame_signature,
                 "q_points": config.npt,
@@ -895,7 +866,11 @@ def _run_bl19b2_integrate1d_locked(config: Integrate1DConfig) -> dict[str, Any]:
         )
         stack = np.vstack(intensities)
         mean_i = np.mean(stack, axis=0)
-        std_i = np.std(stack, axis=0, ddof=1) if len(values) > 1 else np.zeros_like(mean_i)
+        std_i = (
+            np.std(stack, axis=0, ddof=1)
+            if len(values) > 1
+            else np.full_like(mean_i, np.nan)
+        )
         _write_new_or_verify(
             mean,
             _table_bytes(
@@ -912,10 +887,18 @@ def _run_bl19b2_integrate1d_locked(config: Integrate1DConfig) -> dict[str, Any]:
     integration_manifest = out / "manifests" / "integration_manifest.csv"
     _write_new_or_verify(integration_manifest, manifest_buffer.getvalue().encode("utf-8"))
 
-    excluded = {
-        out / "manifests" / "checksums.sha256.csv", out / "config" / "completion.json", incomplete
-    }
-    artifacts = sorted(path for path in out.rglob("*") if path.is_file() and path not in excluded)
+    checksum_path = out / "manifests" / "checksums.sha256.csv"
+    completion_path = out / "config" / "completion.json"
+    _discard_interrupted_write(checksum_path)
+    _discard_interrupted_write(completion_path)
+    excluded = {checksum_path, completion_path, incomplete}
+    artifacts = sorted(
+        path
+        for path in out.rglob("*")
+        if path.is_file()
+        and path not in excluded
+        and not (path.name.startswith(".") and path.name.endswith(".tmp"))
+    )
     checksum_buffer = io.StringIO(newline="")
     checksum_writer = csv.writer(checksum_buffer, lineterminator="\n")
     checksum_writer.writerow(["relative_path", "sha256", "size_bytes"])
@@ -924,17 +907,16 @@ def _run_bl19b2_integrate1d_locked(config: Integrate1DConfig) -> dict[str, Any]:
             [artifact.relative_to(out).as_posix(), _file_sha256(artifact), artifact.stat().st_size]
         )
     checksum_data = checksum_buffer.getvalue().encode("utf-8")
-    checksum_path = out / "manifests" / "checksums.sha256.csv"
     _write_new_or_verify(checksum_path, checksum_data)
     completion = {
         "schema": SCHEMA_VERSION,
         "run_signature": run_signature,
         "frames": len(items),
         "directories": len(profiles),
-        "checksums_manifest": str(checksum_path),
+        "checksums_manifest": checksum_path.relative_to(out).as_posix(),
         "checksums_manifest_sha256": _sha256_bytes(checksum_data),
     }
-    _write_new_or_verify(out / "config" / "completion.json", _json_bytes(completion))
+    _write_new_or_verify(completion_path, _json_bytes(completion))
     incomplete.unlink()
     return {
         "status": "complete",

@@ -522,3 +522,44 @@ def test_fluorescence_rejects_extreme_finite_beta_as_controlled_error():
             beta=1.0e200,
             beta_uncertainty=0.0,
         )
+
+
+def test_fluorescence_overflow_not_masked_by_nan_negative_combine_bools_and_residual_points():
+    q = np.linspace(0.01, 0.30, 30)
+    with pytest.raises(ValueError, match="overflowed"):
+        _sub(
+            q,
+            np.full_like(q, 10.0),
+            None,
+            method="constant",
+            f0=1.0,
+            f0_uncertainty=1.0e150,
+            beta=1.0e100,
+            beta_uncertainty=0.0,
+        )
+    with pytest.raises(ValueError, match="negative"):
+        combine_sequential_standard_uncertainties(
+            np.array([-1.0]), np.array([2.0]), np.array([1.0]), np.array([2.0])
+        )
+    for kwargs in (
+        {"method": "constant", "f0": True},
+        {"method": "constant", "f0": 1.0, "beta": True},
+        {"method": "constant", "f0": 1.0, "f0_uncertainty": True},
+        {"method": "constant", "f0": 1.0, "beta_uncertainty": True},
+    ):
+        with pytest.raises(ValueError):
+            _sub(q, np.full_like(q, 5.0), np.full_like(q, 0.1), **kwargs)
+
+    # Explicit residual_window overrides high_q_points count to match the diagnostic window
+    out = _sub(
+        q,
+        np.full_like(q, 5.0),
+        np.full_like(q, 0.1),
+        method="high_q_mean",
+        high_q_window=(0.10, 0.30),
+        residual_window=(0.25, 0.30),
+        f0_uncertainty=0.0,
+        beta_uncertainty=0.0,
+    )
+    expected_residual_points = int(((q >= 0.25) & (q <= 0.30)).sum())
+    assert out.high_q_points == expected_residual_points

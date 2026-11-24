@@ -27,11 +27,45 @@ class IntensityState(str, Enum):
 ABSOLUTE_CORRECTIONS = frozenset({"thickness", "k"})
 CM_INV_UNIT_TOKENS = frozenset({"1cm", "cm1", "cminverse", "percm"})
 
+_UNIT_CHAR_MAP = str.maketrans(
+    {
+        "⁰": "0",
+        "¹": "1",
+        "²": "2",
+        "³": "3",
+        "⁴": "4",
+        "⁵": "5",
+        "⁶": "6",
+        "⁷": "7",
+        "⁸": "8",
+        "⁹": "9",
+        "⁻": "-",
+        "−": "-",
+        "–": "-",
+        "—": "-",
+    }
+)
+_CM_INV_UNIT_RE = re.compile(
+    r"^(?:"
+    r"1\s*/\s*cm"
+    r"|cm\s*(?:\*\*|\^)?\s*\(?\s*-\s*1\s*\)?"
+    r"|cm[\s_-]*inverse"
+    r"|per[\s_-]*cm"
+    r")$"
+)
+
+
+def _translate_unit_chars(value: object) -> str:
+    return str(value or "").strip().lower().translate(_UNIT_CHAR_MAP)
+
 
 def is_cm_inv_intensity_unit(value: object) -> bool:
-    """Return True only for explicit cm^-1 unit strings, not a bare 'absolute'."""
+    """Return True only for explicit cm^-1 unit strings, not length units or 'absolute'."""
 
-    return _normalized_token(value) in CM_INV_UNIT_TOKENS
+    text = _translate_unit_chars(value).strip("_:()[]{}").strip()
+    if not text:
+        return False
+    return bool(_CM_INV_UNIT_RE.fullmatch(text))
 
 
 def _column_declares_absolute_cm_inv(value: object) -> bool:
@@ -44,14 +78,12 @@ def _column_declares_absolute_cm_inv(value: object) -> bool:
     or a ``cm^-1`` spelling.
     """
 
-    text = str(value or "").strip().lower().translate(
-        str.maketrans({"⁻": "-", "−": "-", "–": "-", "—": "-"})
-    )
+    text = _translate_unit_chars(value)
     match = re.match(r"^i(?:_?abs)?(?=$|[\s_:/([{])", text)
     if match is None:
         return False
     suffix = text[match.end() :]
-    stripped_suffix = suffix.strip().strip("()[]{}").strip()
+    stripped_suffix = suffix.strip().lstrip("_:").strip().strip("()[]{}").strip()
     if is_cm_inv_intensity_unit(stripped_suffix):
         return True
     if re.fullmatch(r"/\s*cm", stripped_suffix):
@@ -68,12 +100,13 @@ def _column_declares_absolute_intensity(value: object) -> bool:
         return True
     if _column_declares_absolute_cm_inv(text):
         return True
-    return normalized in {
-        "absolute",
-        "absoluteintensity",
-        "absolutecm1",
-        "absolute1cm",
-    }
+    if normalized in {"absolute", "absoluteintensity"}:
+        return True
+    lowered = _translate_unit_chars(text)
+    abs_match = re.match(r"^absolute(?:[\s_:/([{]+)(.+)$", lowered)
+    if abs_match is not None and is_cm_inv_intensity_unit(abs_match.group(1)):
+        return True
+    return False
 
 
 KNOWN_CORRECTIONS = frozenset(
@@ -453,32 +486,41 @@ def require_relative_input_for_absolute_scaling(
     return assessment
 
 
+def _resolved_intensity_unit(
+    profile: Mapping[str, object], provenance: Mapping[str, object]
+) -> object:
+    top_unit = profile.get("intensity_unit")
+    if top_unit is not None and str(top_unit).strip():
+        return top_unit
+    return provenance.get("intensity_unit", "")
+
+
 def require_absolute_input_for_buffer_subtraction(
     profile: Mapping[str, object],
     *,
     profile_name: str = "buffer",
 ) -> IntensityStateAssessment:
-    """Require a fully traceable absolute buffer before subtracting from cm^-1 data."""
+    """Require a fully traceable absolute profile before buffer subtraction."""
 
     assessment = assess_intensity_state(profile)
     if assessment.state is not IntensityState.ABSOLUTE_CM_INV:
         raise ValueError(
-            f"{profile_name}: buffer must be explicit absolute intensity in cm^-1"
+            f"{profile_name}: profile must be explicit absolute intensity in cm^-1"
         )
     provenance = profile.get("operator_provenance")
     provenance = provenance if isinstance(provenance, Mapping) else {}
-    raw_unit = profile.get("intensity_unit", provenance.get("intensity_unit", ""))
+    raw_unit = _resolved_intensity_unit(profile, provenance)
     if not is_cm_inv_intensity_unit(raw_unit):
-        raise ValueError(f"{profile_name}: buffer intensity_unit must be 1/cm")
+        raise ValueError(f"{profile_name}: intensity_unit must be 1/cm")
     corrections = set(assessment.corrections_applied)
     missing = set(ABSOLUTE_CORRECTIONS) - corrections
     if missing:
         raise ValueError(
-            f"{profile_name}: absolute buffer ledger is missing: "
+            f"{profile_name}: absolute {profile_name} ledger is missing: "
             + ", ".join(sorted(missing))
         )
-    if "buffer" in corrections:
-        raise ValueError(f"{profile_name}: buffer profile is already buffer-subtracted")
+    if "buffer" in assessment.protected_corrections:
+        raise ValueError(f"{profile_name}: profile is already buffer-subtracted")
     return assessment
 
 
@@ -497,7 +539,7 @@ def require_absolute_input_for_fluorescence_subtraction(
         )
     provenance = profile.get("operator_provenance")
     provenance = provenance if isinstance(provenance, Mapping) else {}
-    raw_unit = profile.get("intensity_unit", provenance.get("intensity_unit", ""))
+    raw_unit = _resolved_intensity_unit(profile, provenance)
     if not is_cm_inv_intensity_unit(raw_unit):
         raise ValueError(f"{profile_name}: intensity_unit must be 1/cm")
     corrections = set(assessment.corrections_applied)

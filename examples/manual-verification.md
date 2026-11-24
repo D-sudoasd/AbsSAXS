@@ -103,7 +103,7 @@ On Windows, the desktop interface can be exercised without taking focus from
 the user's desktop:
 
 ```powershell
-py -3.13 scripts/check_workbench_ui.py --synthetic-run --context-help
+py -3 scripts/check_workbench_ui.py --synthetic-run --context-help
 ```
 
 The script creates an isolated Windows desktop, captures only the application
@@ -260,7 +260,8 @@ applicable:
 - all FabIO readers pass OS-level handle audits on every Windows workstation
   (unit tests now cover the shared copy-and-close helper; a full desktop
   handle audit remains a local check);
-- a cancellable background JobController keeps long jobs off the Tk UI thread.
+- there is no cancellable background JobController; long GUI jobs run on the
+  Tk event thread (prefer headless workflows for unattended or large campaigns).
 
 ## Notes
 

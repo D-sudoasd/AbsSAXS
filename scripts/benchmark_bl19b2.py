@@ -705,7 +705,7 @@ def _run_parent(args: argparse.Namespace) -> int:
         raise ValueError(f"source-root/src must contain saxsabs/: {source_root / 'src'}")
     if output_root == evidence_dir or output_root in evidence_dir.parents or evidence_dir in output_root.parents:
         raise ValueError("evidence-dir and output-root must not overlap")
-    config_payload, _config_digest = _config_payload(config_path)
+    config_payload, config_file_sha256 = _config_payload(config_path)
     input_value = config_payload.get("input_root")
     if not isinstance(input_value, str) or not input_value:
         raise ValueError("config JSON must include input_root as a path string")
@@ -725,8 +725,11 @@ def _run_parent(args: argparse.Namespace) -> int:
     elif not output_root.is_dir():
         raise FileNotFoundError(f"resume scenario requires an existing output-root: {output_root}")
 
-    raw_config = config_path.read_bytes()
-    config_file_sha256 = hashlib.sha256(raw_config).hexdigest()
+    try:
+        import psutil
+    except ImportError as exc:
+        raise RuntimeError("psutil is required for child resource sampling") from exc
+
     run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ") + "_" + uuid.uuid4().hex[:8]
     prefix = evidence_dir / f"benchmark_bl19b2_{run_id}"
     evidence_dir.mkdir(parents=True, exist_ok=True)
@@ -776,10 +779,8 @@ def _run_parent(args: argparse.Namespace) -> int:
         try:
             sampler = _ProcessSampler(process.pid)
             sampler.start()
-        except ImportError as exc:
-            process.terminate()
-            process.wait()
-            raise RuntimeError("psutil is required for child resource sampling") from exc
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            sampler = None
         return_code = process.wait()
     parent_wall_seconds = time.perf_counter() - wall_started
     resource_usage = sampler.stop() if sampler else {}

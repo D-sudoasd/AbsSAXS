@@ -150,7 +150,7 @@ install the relevant BL19B2 optional dependencies as described in
 [contributing](../CONTRIBUTING.md).
 
 ```powershell
-py -3.12 scripts/benchmark_bl19b2.py `
+py -3 scripts/benchmark_bl19b2.py `
   --source-root <baseline-or-candidate-checkout> `
   --config-json <private-processing-controls.json> `
   --output-root <new-independent-package> `

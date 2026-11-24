@@ -20,24 +20,31 @@ from dataclasses import dataclass, field, replace
 import datetime as _dt
 import hashlib
 import hmac
+import inspect
 import json
 import math
-import os
 from pathlib import Path
 import threading
+import types
 from typing import Any
-import uuid
+import weakref
 
 import numpy as np
 
+from saxsabs.core._atomic import atomic_write_json, atomic_write_text
+from saxsabs.core._validation import coerce_strict_int
 from saxsabs.core.calibration import SRM3600_CERTIFIED_THICKNESS_CM
 from saxsabs.core.calibration_context import (
     CalibrationContext,
     normalize_standard_key,
     sha256_file,
 )
-from saxsabs.core.calibration_record import read_calibration_record
+from saxsabs.core.calibration_record import (
+    _validate_uncertainty_invariants,
+    read_calibration_record,
+)
 from saxsabs.core.detector_reduction import NormalizedDetectorFrame, normalize_detector_frame
+from saxsabs.core.fluorescence_subtraction import parse_fluorescence_method
 from saxsabs.io.detector_images import DetectorImageLoad, load_detector_image
 
 
@@ -108,26 +115,12 @@ def _profile_payload_fingerprint(payload: Mapping[str, Any]) -> str:
 
 
 def _atomic_write_text(target: Path, text: str, *, overwrite: bool) -> None:
-    if target.exists() and not overwrite:
-        raise FileExistsError(f"refusing to overwrite existing calibration profile: {target}")
-    target.parent.mkdir(parents=True, exist_ok=True)
-    temporary = target.parent / f".{target.name}.{uuid.uuid4().hex}.tmp"
-    try:
-        with temporary.open("x", encoding="utf-8", newline="\n") as stream:
-            stream.write(text)
-            stream.flush()
-            os.fsync(stream.fileno())
-        if overwrite:
-            os.replace(temporary, target)
-        else:
-            try:
-                os.link(temporary, target)
-            except FileExistsError as exc:
-                raise FileExistsError(
-                    f"refusing to overwrite existing calibration profile: {target}"
-                ) from exc
-    finally:
-        temporary.unlink(missing_ok=True)
+    atomic_write_text(
+        target,
+        text,
+        overwrite=overwrite,
+        exist_error_message=f"refusing to overwrite existing calibration profile: {target}",
+    )
 
 
 @dataclass(frozen=True)
@@ -180,6 +173,8 @@ class CalibrationProfile:
         name_text = str(self.name or "").strip()
         if not name_text:
             raise ValueError("CalibrationProfile name must be non-empty")
+        if any(ch in name_text for ch in ("\r", "\n")):
+            raise ValueError("CalibrationProfile name must not contain newline characters")
         object.__setattr__(self, "name", name_text)
         object.__setattr__(self, "description", str(self.description or ""))
 
@@ -219,41 +214,34 @@ class CalibrationProfile:
 
         object.__setattr__(self, "k_factor", _check_optional_positive("k_factor", self.k_factor))
         object.__setattr__(self, "k_std", _check_optional_nonnegative("k_std", self.k_std))
-        object.__setattr__(
-            self,
+        k_stat_u = _check_optional_nonnegative(
             "k_statistical_standard_uncertainty",
-            _check_optional_nonnegative(
-                "k_statistical_standard_uncertainty",
-                self.k_statistical_standard_uncertainty,
-            ),
+            self.k_statistical_standard_uncertainty,
         )
-        object.__setattr__(
-            self,
-            "k_standard_uncertainty",
-            _check_optional_nonnegative("k_standard_uncertainty", self.k_standard_uncertainty),
+        k_std_u = _check_optional_nonnegative(
+            "k_standard_uncertainty", self.k_standard_uncertainty
         )
-        object.__setattr__(
-            self,
-            "k_expanded_uncertainty",
-            _check_optional_nonnegative("k_expanded_uncertainty", self.k_expanded_uncertainty),
+        k_exp_u = _check_optional_nonnegative(
+            "k_expanded_uncertainty", self.k_expanded_uncertainty
         )
-        object.__setattr__(
-            self,
-            "coverage_factor",
-            _check_optional_positive("coverage_factor", self.coverage_factor),
-        )
+        cov_f = _check_optional_positive("coverage_factor", self.coverage_factor)
+        _validate_uncertainty_invariants(k_stat_u, k_std_u, k_exp_u, cov_f)
+        object.__setattr__(self, "k_statistical_standard_uncertainty", k_stat_u)
+        object.__setattr__(self, "k_standard_uncertainty", k_std_u)
+        object.__setattr__(self, "k_expanded_uncertainty", k_exp_u)
+        object.__setattr__(self, "coverage_factor", cov_f)
 
         alpha_v = _check_optional_positive("alpha", self.alpha)
-        assert alpha_v is not None
+        if alpha_v is None:
+            raise ValueError("alpha must be finite and > 0")
         object.__setattr__(self, "alpha", alpha_v)
 
         q_win = _check_optional_window("q_window", self.q_window)
-        assert q_win is not None
+        if q_win is None:
+            raise ValueError("q_window must contain two finite increasing values")
         object.__setattr__(self, "q_window", q_win)
 
-        if isinstance(self.npt, (bool, np.bool_)) or int(self.npt) < 3:
-            raise ValueError("npt must be an integer >= 3")
-        object.__setattr__(self, "npt", int(self.npt))
+        object.__setattr__(self, "npt", coerce_strict_int("npt", self.npt, minimum=3))
 
         object.__setattr__(self, "correct_solid_angle", bool(self.correct_solid_angle))
         if self.polarization_factor is not None:
@@ -297,7 +285,8 @@ class CalibrationProfile:
 
         fluo_f0 = _check_optional_nonnegative("fluorescence_f0", self.fluorescence_f0)
         fluo_beta = _check_optional_positive("fluorescence_beta", self.fluorescence_beta)
-        assert fluo_beta is not None
+        if fluo_beta is None:
+            raise ValueError("fluorescence_beta must be finite and > 0")
         object.__setattr__(self, "fluorescence_f0", fluo_f0)
         object.__setattr__(self, "fluorescence_beta", fluo_beta)
         object.__setattr__(
@@ -309,12 +298,18 @@ class CalibrationProfile:
         )
         if self.fluorescence_method is not None:
             method_text = str(self.fluorescence_method).strip()
-            object.__setattr__(self, "fluorescence_method", method_text or None)
+            object.__setattr__(
+                self,
+                "fluorescence_method",
+                parse_fluorescence_method(method_text).value if method_text else None,
+            )
 
         if self.calibration_context is not None and not isinstance(
             self.calibration_context, CalibrationContext
         ):
             raise ValueError("calibration_context must be a CalibrationContext or None")
+        if self.metadata is not None and not isinstance(self.metadata, Mapping):
+            raise ValueError("metadata must be a mapping")
         object.__setattr__(self, "metadata", dict(self.metadata or {}))
 
     @property
@@ -393,6 +388,7 @@ class CalibrationProfile:
         k_standard_uncertainty: float | None = None,
         k_expanded_uncertainty: float | None = None,
         coverage_factor: float | None = None,
+        standard_thickness_cm: float | None = None,
         calibration_context: CalibrationContext | None = None,
         poni_path: str | Path | None = None,
         poni_sha256: str | None = None,
@@ -405,31 +401,65 @@ class CalibrationProfile:
         dark_path: str | Path | None = None,
     ) -> "CalibrationProfile":
         """Return a copy updated with calibrated K values, hashes, and timestamp."""
+        validated_k = _check_optional_positive("k_factor", k_factor)
+        if validated_k is None:
+            raise ValueError("k_factor must be finite and > 0")
+
+        def _sync_path_and_hash(
+            new_path: str | Path | None,
+            new_sha: str | None,
+            old_path: str | None,
+            old_sha: str | None,
+        ) -> tuple[str | None, str | None]:
+            if new_path is None:
+                return old_path, (new_sha if new_sha is not None else old_sha)
+            new_path_str = str(new_path).strip() or None
+            if new_sha is not None:
+                return new_path_str, new_sha
+            if new_path_str == old_path:
+                return new_path_str, old_sha
+            return new_path_str, None
+
+        next_poni_path, next_poni_sha = _sync_path_and_hash(
+            poni_path, poni_sha256, self.poni_path, self.poni_sha256
+        )
+        next_mask_path, next_mask_sha = _sync_path_and_hash(
+            mask_path, mask_sha256, self.mask_path, self.mask_sha256
+        )
+        next_flat_path, next_flat_sha = _sync_path_and_hash(
+            flat_path, flat_sha256, self.flat_path, self.flat_sha256
+        )
+        next_context = (
+            calibration_context
+            if calibration_context is not None
+            else (self.calibration_context if self.k_factor == validated_k else None)
+        )
         return replace(
             self,
-            k_factor=float(k_factor),
+            k_factor=validated_k,
             k_std=k_std,
             k_statistical_standard_uncertainty=k_statistical_standard_uncertainty,
             k_standard_uncertainty=k_standard_uncertainty,
             k_expanded_uncertainty=k_expanded_uncertainty,
             coverage_factor=coverage_factor,
-            calibration_context=(
-                calibration_context
-                if calibration_context is not None
-                else self.calibration_context
+            standard_thickness_cm=(
+                standard_thickness_cm
+                if standard_thickness_cm is not None
+                else self.standard_thickness_cm
             ),
-            poni_path=str(poni_path) if poni_path is not None else self.poni_path,
-            poni_sha256=poni_sha256 if poni_sha256 is not None else self.poni_sha256,
-            mask_path=str(mask_path) if mask_path is not None else self.mask_path,
-            mask_sha256=mask_sha256 if mask_sha256 is not None else self.mask_sha256,
-            flat_path=str(flat_path) if flat_path is not None else self.flat_path,
-            flat_sha256=flat_sha256 if flat_sha256 is not None else self.flat_sha256,
+            calibration_context=next_context,
+            poni_path=next_poni_path,
+            poni_sha256=next_poni_sha,
+            mask_path=next_mask_path,
+            mask_sha256=next_mask_sha,
+            flat_path=next_flat_path,
+            flat_sha256=next_flat_sha,
             standard_path=str(standard_path) if standard_path is not None else self.standard_path,
             background_path=(
                 str(background_path) if background_path is not None else self.background_path
             ),
             dark_path=str(dark_path) if dark_path is not None else self.dark_path,
-            created_at=_dt.datetime.now().isoformat(timespec="seconds"),
+            created_at=_dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds"),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -502,11 +532,10 @@ class CalibrationProfile:
                 f"(expected {CALIBRATION_PROFILE_SCHEMA!r})"
             )
         recorded_fp = payload.get("profile_fingerprint")
-        if recorded_fp is not None:
-            if not isinstance(recorded_fp, str) or not hmac.compare_digest(
-                recorded_fp, _profile_payload_fingerprint(payload)
-            ):
-                raise ValueError("calibration profile fingerprint integrity check failed")
+        if not isinstance(recorded_fp, str) or not recorded_fp or not hmac.compare_digest(
+            recorded_fp, _profile_payload_fingerprint(payload)
+        ):
+            raise ValueError("calibration profile fingerprint integrity check failed")
 
         paths = payload.get("paths") or {}
         hashes = payload.get("hashes") or {}
@@ -515,7 +544,27 @@ class CalibrationProfile:
             raise ValueError("calibration profile nested paths/hashes/fluorescence must be objects")
 
         raw_ctx = payload.get("calibration_context")
-        ctx = CalibrationContext.from_dict(dict(raw_ctx)) if isinstance(raw_ctx, Mapping) else None
+        if raw_ctx is None:
+            ctx = None
+        elif isinstance(raw_ctx, Mapping):
+            ctx = CalibrationContext.from_dict(dict(raw_ctx))
+        else:
+            raise ValueError("calibration_context must be a JSON object or null")
+
+        raw_metadata = payload.get("metadata")
+        if raw_metadata is None:
+            meta_dict: dict[str, Any] = {}
+        elif isinstance(raw_metadata, Mapping):
+            meta_dict = dict(raw_metadata)
+        else:
+            raise ValueError("calibration profile metadata must be a JSON object or null")
+
+        raw_q_win = payload.get("q_window", (0.01, 0.2))
+        if not isinstance(raw_q_win, (list, tuple)):
+            raise ValueError("q_window must contain two finite increasing values")
+        raw_fluo_win = fluo.get("high_q_window")
+        if raw_fluo_win is not None and not isinstance(raw_fluo_win, (list, tuple)):
+            raise ValueError("fluorescence_high_q_window must contain two finite increasing values")
 
         profile = cls(
             name=str(payload.get("name", "")),
@@ -532,7 +581,7 @@ class CalibrationProfile:
             monitor_mode=str(payload.get("monitor_mode", "rate")),
             formula_version=str(payload.get("formula_version", DEFAULT_FORMULA_VERSION)),
             alpha=payload.get("alpha", 1.0),
-            q_window=tuple(payload.get("q_window", (0.01, 0.2))),
+            q_window=tuple(raw_q_win),
             npt=payload.get("npt", 1000),
             correct_solid_angle=bool(payload.get("correct_solid_angle", True)),
             polarization_factor=payload.get("polarization_factor"),
@@ -552,16 +601,16 @@ class CalibrationProfile:
             fluorescence_f0=fluo.get("f0"),
             fluorescence_beta=fluo.get("beta", 1.0),
             fluorescence_high_q_window=(
-                tuple(fluo["high_q_window"])
-                if fluo.get("high_q_window") is not None
-                else None
+                tuple(raw_fluo_win) if raw_fluo_win is not None else None
             ),
             calibration_context=ctx,
             created_at=str(payload.get("created_at", "")),
-            metadata=dict(payload.get("metadata") or {}),
+            metadata=meta_dict,
         )
         recorded_sci = payload.get("scientific_fingerprint")
-        if recorded_sci is not None and recorded_sci != profile.fingerprint():
+        if not isinstance(recorded_sci, str) or not recorded_sci or not hmac.compare_digest(
+            recorded_sci, profile.fingerprint()
+        ):
             raise ValueError("calibration profile scientific_fingerprint mismatch")
         return profile
 
@@ -571,10 +620,17 @@ class CalibrationProfile:
         profile_to_save = (
             self
             if self.created_at
-            else replace(self, created_at=_dt.datetime.now().isoformat(timespec="seconds"))
+            else replace(
+                self, created_at=_dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds")
+            )
         )
-        text = json.dumps(profile_to_save.to_dict(), indent=2, ensure_ascii=False, allow_nan=False) + "\n"
-        _atomic_write_text(target, text, overwrite=overwrite)
+        atomic_write_json(
+            target,
+            profile_to_save.to_dict(),
+            overwrite=overwrite,
+            allow_nan=False,
+            exist_error_message=f"refusing to overwrite existing calibration profile: {target}",
+        )
         return target
 
     @classmethod
@@ -600,6 +656,10 @@ class CalibrationProfile:
                 raw_path = getattr(profile, path_attr)
                 expected_hash = getattr(profile, hash_attr)
                 if raw_path is None:
+                    if expected_hash is not None:
+                        raise ValueError(
+                            f"profile declares {hash_attr} without a corresponding {path_attr}"
+                        )
                     continue
                 resolved = Path(raw_path).expanduser()
                 if not resolved.is_absolute():
@@ -667,13 +727,67 @@ class CalibrationAssetCache:
     """Thread-safe, stat-keyed LRU cache for shared detector and geometry assets."""
 
     def __init__(self, *, max_entries: int = 64) -> None:
-        if isinstance(max_entries, (bool, np.bool_)) or int(max_entries) < 1:
-            raise ValueError("max_entries must be an integer >= 1")
-        self._max_entries = int(max_entries)
+        self._max_entries = coerce_strict_int("max_entries", max_entries, minimum=1)
         self._lock = threading.RLock()
         self._store: OrderedDict[tuple[Any, ...], Any] = OrderedDict()
+        self._opener_tokens: weakref.WeakKeyDictionary[Any, int] = weakref.WeakKeyDictionary()
+        self._next_opener_token = 1
+        self._integrator_locks: weakref.WeakKeyDictionary[Any, threading.Lock] = (
+            weakref.WeakKeyDictionary()
+        )
         self._hits = 0
         self._misses = 0
+
+    def _evict_opener_token(self, token: int) -> None:
+        with self._lock:
+            stale = [
+                key
+                for key in self._store
+                if key
+                and key[0] in {"detector_image", "norm_bg"}
+                and isinstance(key[-1], tuple)
+                and (
+                    key[-1] == ("opener", token)
+                    or (len(key[-1]) >= 2 and key[-1][0] == "method" and key[-1][1] == token)
+                )
+            ]
+            for key in stale:
+                self._store.pop(key, None)
+
+    def _opener_cache_key(self, open_image_fn: Callable[[str | Path], Any] | None) -> tuple[Any, ...] | None:
+        """Return a collision-free cache key for ``open_image_fn``, or ``None`` to skip caching."""
+        if open_image_fn is None:
+            return ("default",)
+        if isinstance(open_image_fn, types.BuiltinFunctionType):
+            return ("builtin", open_image_fn)
+        if inspect.ismethod(open_image_fn):
+            owner = open_image_fn.__self__
+            func = open_image_fn.__func__
+            owner_key = self._weak_token(owner)
+            if owner_key is None:
+                return None
+            return ("method", owner_key, func)
+        token = self._weak_token(open_image_fn)
+        if token is None:
+            return None
+        return ("opener", token)
+
+    def _weak_token(self, obj: Any) -> int | None:
+        with self._lock:
+            try:
+                existing = self._opener_tokens.get(obj)
+            except TypeError:
+                return None
+            if existing is not None:
+                return existing
+            token = self._next_opener_token
+            self._next_opener_token += 1
+            try:
+                self._opener_tokens[obj] = token
+                weakref.finalize(obj, self._evict_opener_token, token)
+            except TypeError:
+                return None
+            return token
 
     @staticmethod
     def _file_key(path: str | Path) -> tuple[str, int, int]:
@@ -715,11 +829,10 @@ class CalibrationAssetCache:
         dtype: np.dtype | type[np.generic] | None = np.float64,
         open_image_fn: Callable[[str | Path], Any] | None = None,
     ) -> DetectorImageLoad:
-        """Load and cache a detector image with read-only pixel buffer protection."""
+        """Load and cache a detector image with read-only pixel buffer & header-copy protection."""
         resolved = Path(path).expanduser().resolve()
         dtype_tag = None if dtype is None else np.dtype(dtype).name
-        opener_tag = id(open_image_fn) if open_image_fn is not None else 0
-        key = ("detector_image", self._file_key(resolved), dtype_tag, opener_tag)
+        opener_tag = self._opener_cache_key(open_image_fn)
 
         def _load() -> DetectorImageLoad:
             loaded = load_detector_image(resolved, dtype=dtype, open_image_fn=open_image_fn)
@@ -727,7 +840,12 @@ class CalibrationAssetCache:
             data.setflags(write=False)
             return DetectorImageLoad(data=data, header=dict(loaded.header))
 
-        return self._get_or_compute(key, _load)
+        if opener_tag is None:
+            entry = _load()
+        else:
+            key = ("detector_image", self._file_key(resolved), dtype_tag, opener_tag)
+            entry = self._get_or_compute(key, _load)
+        return DetectorImageLoad(data=entry.data, header=dict(entry.header))
 
     def get_normalized_background(
         self,
@@ -743,17 +861,7 @@ class CalibrationAssetCache:
         """Cache the exposure-matched, monitor-normalized NIST blank detector frame."""
         bg_key = self._file_key(background_path)
         dark_key = self._file_key(dark_path)
-        opener_tag = id(open_image_fn) if open_image_fn is not None else 0
-        key = (
-            "norm_bg",
-            bg_key,
-            dark_key,
-            float(background_exposure_s),
-            float(dark_exposure_s),
-            float(background_monitor),
-            str(monitor_mode).strip().lower(),
-            opener_tag,
-        )
+        opener_tag = self._opener_cache_key(open_image_fn)
 
         def _build() -> NormalizedDetectorFrame:
             bg_loaded = self.get_detector_image(
@@ -779,6 +887,18 @@ class CalibrationAssetCache:
                 dark_scale=frame.dark_scale,
             )
 
+        if opener_tag is None:
+            return _build()
+        key = (
+            "norm_bg",
+            bg_key,
+            dark_key,
+            float(background_exposure_s),
+            float(dark_exposure_s),
+            float(background_monitor),
+            str(monitor_mode).strip().lower(),
+            opener_tag,
+        )
         return self._get_or_compute(key, _build)
 
     def get_integrator(self, poni_path: str | Path) -> Any:
@@ -793,7 +913,21 @@ class CalibrationAssetCache:
                 raise ImportError("pyFAI is required for 2D azimuthal integration") from exc
             return pyFAI.load(str(resolved))
 
-        return self._get_or_compute(key, _load_ai)
+        ai = self._get_or_compute(key, _load_ai)
+        self.get_integrator_lock(ai)
+        return ai
+
+    def get_integrator_lock(self, integrator: Any) -> threading.Lock | None:
+        """Return a shared lock bound to a cached integrator instance."""
+        with self._lock:
+            try:
+                lock = self._integrator_locks.get(integrator)
+                if lock is None:
+                    lock = threading.Lock()
+                    self._integrator_locks[integrator] = lock
+                return lock
+            except TypeError:
+                return None
 
     def stats(self) -> dict[str, int]:
         with self._lock:

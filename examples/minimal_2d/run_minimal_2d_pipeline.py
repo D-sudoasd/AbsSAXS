@@ -10,18 +10,36 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
+import sys
 
 import numpy as np
 
-from saxsabs import (
-    build_nist_net_image,
-    estimate_k_factor_robust,
-    get_reference_data,
-    require_relative_input_for_absolute_scaling,
-    write_cansas1d_xml,
-    write_nxcansas_h5,
-)
-from saxsabs.io.parsers import read_cansas1d_xml
+try:
+    from saxsabs import (
+        build_nist_net_image,
+        estimate_k_factor_robust,
+        get_reference_data,
+        require_relative_input_for_absolute_scaling,
+        write_cansas1d_xml,
+        write_nxcansas_h5,
+    )
+    from saxsabs.io.parsers import read_cansas1d_xml
+except ModuleNotFoundError as exc:
+    if exc.name != "saxsabs":
+        raise
+    _checkout_src = Path(__file__).resolve().parents[2] / "src"
+    if not (_checkout_src / "saxsabs" / "__init__.py").is_file():
+        raise
+    sys.path.append(str(_checkout_src))
+    from saxsabs import (
+        build_nist_net_image,
+        estimate_k_factor_robust,
+        get_reference_data,
+        require_relative_input_for_absolute_scaling,
+        write_cansas1d_xml,
+        write_nxcansas_h5,
+    )
+    from saxsabs.io.parsers import read_cansas1d_xml
 
 
 K_TRUE = 2.0

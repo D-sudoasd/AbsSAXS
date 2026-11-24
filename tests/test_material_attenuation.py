@@ -303,3 +303,18 @@ def test_nominal_material_lookup_rejects_unknown_key():
     assert set(NOMINAL_MATERIALS) == {"ti2448", "ti6al4v", "zr2p5nb"}
     with pytest.raises(ValueError, match="unknown nominal material"):
         calculate_nominal_material_attenuation("unknown")
+
+
+def test_composition_boundary_nominal_non_table_alloy_and_subnormal_span_overflow():
+    # Matches mu_calculator's IEEE-754 boundary tolerance for 0.82 + 0.20 == 1.02 + eps
+    parsed = parse_weight_composition_string("Ti:0.82, Al:0.20")
+    assert parsed["Ti"] == pytest.approx(0.82 / 1.02)
+    assert math.isclose(math.fsum(parsed.values()), 1.0, abs_tol=1e-15)
+
+    # Custom alloys containing elements outside the 6-element NIST 30 keV table return None
+    assert identify_nominal_material({"Fe": 1.0}) is None
+    assert identify_nominal_material({"Fe": 0.69, "Cr": 0.19, "Ni": 0.12}) is None
+
+    # Subnormal median causing infinite relative_p5_p95_span must fail closed
+    with pytest.raises(ValueError, match="overflowed"):
+        robust_transmission_statistics([1e-320, 1e-320, 1.0])

@@ -12,8 +12,13 @@ Elam, W.T., Ravel, B.D. & Sieber, J.R. (2002).
 from __future__ import annotations
 
 import math
-import re
 from dataclasses import dataclass, field
+
+from ._validation import (
+    is_bool_like,
+    normalize_composition_fractions,
+    parse_composition_weights,
+)
 
 try:
     import xraydb
@@ -28,7 +33,7 @@ XRAYDB_VERSION = str(getattr(xraydb, "__version__", "unknown"))
 
 
 def _coerce_positive_finite_scalar(name: str, value: float) -> float:
-    if isinstance(value, bool):
+    if is_bool_like(value):
         raise ValueError(f"{name} must be a real number, got {value!r}")
     try:
         out = float(value)
@@ -39,64 +44,9 @@ def _coerce_positive_finite_scalar(name: str, value: float) -> float:
     return out
 
 
-_COMPOSITION_FRACTION_SUM_TOLERANCE = 0.02
-_COMPOSITION_PERCENT_SUM_TOLERANCE = 2.0
-
-
-def _sum_is_within(value: float, expected: float, tolerance: float) -> bool:
-    """Compare composition totals while tolerating binary rounding at the boundary."""
-    return abs(value - expected) <= tolerance + 1e-12
-
-
 def _validate_composition_fractions(composition: dict[str, float]) -> dict[str, float]:
-    """Validate a composition and return canonical weight fractions.
-
-    Values must unambiguously use either the fractional scale (total near 1) or
-    the weight-percent scale (total near 100). Accepted totals are normalized
-    to exact unit sum. Incomplete totals are rejected instead of being used to compute
-    a proportionally inflated or deflated attenuation coefficient.
-    """
-    validated: dict[str, float] = {}
-    for elem, fraction in composition.items():
-        try:
-            frac = float(fraction)
-        except Exception as exc:
-            raise ValueError(f"Weight fraction for {elem!r} must be a real number") from exc
-        if not math.isfinite(frac):
-            raise ValueError(f"Weight fraction for {elem!r} must be finite")
-        if frac < 0:
-            raise ValueError(f"Weight fraction for {elem!r} cannot be negative")
-        validated[elem] = frac
-
-    total = math.fsum(validated.values())
-    is_fraction_scale = _sum_is_within(
-        total,
-        1.0,
-        _COMPOSITION_FRACTION_SUM_TOLERANCE,
-    )
-    is_percent_scale = _sum_is_within(
-        total,
-        100.0,
-        _COMPOSITION_PERCENT_SUM_TOLERANCE,
-    )
-    if is_fraction_scale or is_percent_scale:
-        items = list(validated.items())
-        # Assign the exact unit-sum remainder to the largest-weight element so a
-        # zero-weight trailing entry can never turn negative from IEEE-754 rounding.
-        anchor_idx = max(range(len(items)), key=lambda idx: (items[idx][1], idx))
-        normalized: dict[str, float] = {}
-        for idx, (elem, value) in enumerate(items):
-            normalized[elem] = 0.0 if idx == anchor_idx else value / total
-        other_total = math.fsum(
-            frac for idx, frac in enumerate(normalized.values()) if idx != anchor_idx
-        )
-        normalized[items[anchor_idx][0]] = max(0.0, 1.0 - other_total)
-        return normalized
-
-    raise ValueError(
-        "Composition values must sum to approximately 1 (weight fractions) "
-        f"or 100 (weight percent); got {total:.6g}"
-    )
+    """Validate a composition and return canonical weight fractions."""
+    return normalize_composition_fractions(composition)
 
 
 # ---------------------------------------------------------------------------
@@ -147,12 +97,12 @@ MATERIAL_PRESETS: dict[str, tuple[str, dict[str, float], float]] = {
     ),
     "SS316L": (
         "Stainless Steel 316L",
-        {"Fe": 0.65, "Cr": 0.17, "Ni": 0.12, "Mo": 0.025, "Mn": 0.02, "Si": 0.0075},
+        {"Fe": 0.6575, "Cr": 0.17, "Ni": 0.12, "Mo": 0.025, "Mn": 0.02, "Si": 0.0075},
         7.99,
     ),
     "Al-7075": (
         "Al 7075",
-        {"Al": 0.895, "Zn": 0.058, "Mg": 0.025, "Cu": 0.016, "Cr": 0.002},
+        {"Al": 0.899, "Zn": 0.058, "Mg": 0.025, "Cu": 0.016, "Cr": 0.002},
         2.81,
     ),
     "Pure-Fe": ("Pure Fe", {"Fe": 1.0}, 7.874),
@@ -189,7 +139,12 @@ def mu_rho_single(element: str, energy_keV: float) -> float:
     """
     energy_keV = _coerce_positive_finite_scalar("Energy", energy_keV)
     energy_eV = energy_keV * 1000.0
-    return float(xraydb.mu_elam(element, energy_eV))
+    mu_rho = float(xraydb.mu_elam(element, energy_eV))
+    if not math.isfinite(mu_rho) or mu_rho <= 0:
+        raise ValueError(
+            f"xraydb returned non-positive or non-finite mu/rho for {element!r} at {energy_keV} keV"
+        )
+    return mu_rho
 
 
 def calculate_mu(
@@ -233,11 +188,17 @@ def calculate_mu(
 
     for elem, w_i in composition.items():
         mu_rho_i = float(xraydb.mu_elam(elem, energy_eV))
+        if not math.isfinite(mu_rho_i) or mu_rho_i <= 0:
+            raise ValueError(
+                f"xraydb returned non-positive or non-finite mu/rho for {elem!r} at {energy_keV} keV"
+            )
         contrib = w_i * mu_rho_i
         contributions[elem] = contrib
         mu_rho_mix += contrib
 
     mu_linear = mu_rho_mix * density_g_cm3
+    if not (math.isfinite(mu_rho_mix) and mu_rho_mix > 0 and math.isfinite(mu_linear) and mu_linear > 0):
+        raise ValueError("calculated attenuation coefficient must be finite and > 0")
 
     return MuResult(
         mu_rho_cm2_g=mu_rho_mix,
@@ -252,11 +213,6 @@ def calculate_mu(
 # ---------------------------------------------------------------------------
 # Composition parsing
 # ---------------------------------------------------------------------------
-_COMP_RE = re.compile(
-    r"([A-Z][a-z]?)\s*:\s*([+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)"
-)
-
-
 def parse_composition_string(text: str) -> dict[str, float]:
     """Parse ``"Fe:0.69, Cr:0.19, Ni:0.10"`` or ``"Fe:69, Cr:19, Ni:10"`` notation.
 
@@ -270,23 +226,4 @@ def parse_composition_string(text: str) -> dict[str, float]:
     dict[str, float]
         Element → weight fraction (0–1 scale).
     """
-    if not text or not text.strip():
-        raise ValueError(f"Cannot parse composition string: {text!r}")
-
-    comp: dict[str, float] = {}
-    for part in text.split(","):
-        token = part.strip()
-        match = _COMP_RE.fullmatch(token)
-        if match is None:
-            raise ValueError(f"Cannot parse composition string: {text!r}")
-        elem, val = match.groups()
-        if elem in comp:
-            raise ValueError(f"Duplicate element in composition string: {elem}")
-        value = float(val)
-        if not math.isfinite(value):
-            raise ValueError(f"Non-finite value for element {elem}: {val}")
-        if value < 0:
-            raise ValueError(f"Negative value for element {elem}: {val}")
-        comp[elem] = value
-
-    return _validate_composition_fractions(comp)
+    return parse_composition_weights(text)

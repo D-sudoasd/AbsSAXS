@@ -250,7 +250,7 @@ def test_workbench_profile_rejects_unsupported_schema_and_invalid_polarization(t
     bad_pol.write_text(
         json.dumps(
             {
-                "schema": "saxsabs.calibration_profile.v1",
+                "schema": "saxsabs.workbench.profile.v1",
                 "name": "Invalid Polarization",
                 "polarization_factor": 2.5,
             }
@@ -259,6 +259,20 @@ def test_workbench_profile_rejects_unsupported_schema_and_invalid_polarization(t
     )
     with pytest.raises(ValueError, match="polarization_factor"):
         app.load_workbench_profile(bad_pol)
+
+    unfingerprinted_v1 = tmp_path / "unfingerprinted_v1.json"
+    unfingerprinted_v1.write_text(
+        json.dumps(
+            {
+                "schema": "saxsabs.calibration_profile.v1",
+                "name": "Missing Fingerprint",
+                "polarization_factor": 0.95,
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="fingerprint"):
+        app.load_workbench_profile(unfingerprinted_v1)
 
 
 def test_workflow_presets_configure_modes_without_fabricating_measured_values():
@@ -287,6 +301,8 @@ def test_workflow_presets_configure_modes_without_fabricating_measured_values():
 
 
 def test_workbench_profile_nested_paths_and_legacy_flat_paths_both_reload(tmp_path):
+    from saxsabs.core.calibration_profile import CalibrationProfile
+
     module = _load_workbench_module()
     files = {}
     for name in ("geom.poni", "mask.edf", "flat.tif", "std.tif", "bg.tif", "dark.tif"):
@@ -295,25 +311,19 @@ def test_workbench_profile_nested_paths_and_legacy_flat_paths_both_reload(tmp_pa
         files[name] = p
 
     nested_profile = tmp_path / "nested_v1.json"
-    nested_profile.write_text(
-        json.dumps(
-            {
-                "schema": "saxsabs.calibration_profile.v1",
-                "name": "Nested Paths V1",
-                "standard_key": "SRM3600",
-                "monitor_mode": "rate",
-                "paths": {
-                    "poni": "geom.poni",
-                    "mask": "mask.edf",
-                    "flat": "flat.tif",
-                    "standard": "std.tif",
-                    "background": "bg.tif",
-                    "dark": "dark.tif",
-                },
-            }
-        ),
-        encoding="utf-8",
-    )
+    CalibrationProfile(
+        name="Nested Paths V1",
+        standard_key="SRM3600",
+        monitor_mode="rate",
+        poni_path="geom.poni",
+        mask_path="mask.edf",
+        flat_path="flat.tif",
+        standard_path="std.tif",
+        background_path="bg.tif",
+        dark_path="dark.tif",
+    ).save(nested_profile, overwrite=True)
+    saved_payload = json.loads(nested_profile.read_text(encoding="utf-8"))
+    assert saved_payload["paths"]["poni"] == "geom.poni"
     app = _make_stub_app(module)
     assert app.load_workbench_profile(nested_profile) == "Nested Paths V1"
     assert Path(app.global_vars["poni_path"].get()) == files["geom.poni"].resolve()
@@ -419,3 +429,99 @@ def test_redesign_help_keys_have_full_bilingual_coverage():
         assert expected_new_keys <= HELP_TEXT[lang].keys()
         for key in expected_new_keys:
             assert HELP_TEXT[lang][key].strip()
+
+
+def test_workbench_profile_roundtrip_restores_custom_thickness_multi_bg_and_rejects_bad_pol(
+    tmp_path,
+):
+    module = _load_workbench_module()
+    app = _make_stub_app(module)
+    bg1 = tmp_path / "bg1.tif"
+    bg2 = tmp_path / "bg2.tif"
+    bg1.write_bytes(b"bg1")
+    bg2.write_bytes(b"bg2")
+
+    app.t1_std_type.set("Custom")
+    app.t1_params["std_thk"].set(2.5)
+    app.global_vars["bg_path"].set(f"{bg1};{bg2}")
+    profile_path = tmp_path / "custom_multi_bg.json"
+    app.save_workbench_profile(profile_path, name="Custom Multi BG")
+
+    fresh = _make_stub_app(module)
+    fresh.t1_std_combo = _DummyVar("SRM3600")
+    fresh._t1_std_option_map = {"SRM3600": "SRM3600", "Custom": "Custom"}
+    fresh.t1_water_row = type("Row", (), {"pack_forget": lambda self: None, "pack": lambda self, **_: None})()
+    fresh.t1_ref_row = {"frame": type("Row", (), {"pack_forget": lambda self: None, "pack": lambda self, **_: None})()}
+
+    assert fresh.load_workbench_profile(profile_path) == "Custom Multi BG"
+    assert fresh.t1_std_type.get() == "Custom"
+    assert fresh.t1_params["std_thk"].get() == pytest.approx(2.5)
+    assert fresh.global_vars["bg_path"].get() == f"{bg1.resolve()};{bg2.resolve()}"
+
+    # Enabled polarization with malformed factor must raise rather than silently drop to None.
+    app.global_vars["polarization_enabled"].set(True)
+    app.global_vars["polarization_factor"].set("not-a-number")
+    with pytest.raises(ValueError, match="Polarization factor"):
+        app.build_workbench_profile_payload(name="Bad Pol")
+
+
+def test_apply_session_handles_multi_bg_header_callback_and_edf_data(tmp_path):
+    module = _load_workbench_module()
+    app = _make_stub_app(module)
+    bg1 = tmp_path / "blank_1.tif"
+    bg2 = tmp_path / "blank_2.tif"
+    std_edf = tmp_path / "std_frame.edf"
+    for p in (bg1, bg2, std_edf):
+        p.write_bytes(b"img")
+
+    bg_callbacks = []
+    std_callbacks = []
+    shown = []
+    app.on_load_bg_t1 = bg_callbacks.append
+    app.on_load_std_t1 = std_callbacks.append
+    app.show_info = lambda title, body: shown.append((title, body))
+    app.show_error = lambda title, body: (_ for _ in ()).throw(AssertionError(f"{title}: {body}"))
+
+    session_file = tmp_path / "session.json"
+    session_file.write_text(
+        json.dumps(
+            {
+                "bg_path": "blank_1.tif;blank_2.tif",
+                "data_path": "std_frame.edf",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    app.apply_session(str(session_file))
+
+    assert app.global_vars["bg_path"].get() == f"{bg1.resolve()};{bg2.resolve()}"
+    assert bg_callbacks == [str(bg1.resolve())]
+    assert Path(app.t1_files["std"].get()) == std_edf.resolve()
+    assert std_callbacks == [str(std_edf.resolve())]
+    assert shown
+
+
+def test_localized_status_hints_and_help_copy_have_no_stale_branding(tmp_path):
+    module = _load_workbench_module()
+    app = _make_stub_app(module)
+    app.t3_files = []
+    app.t3_queue_info = _DummyVar("")
+    app.t3_out_hint = _DummyVar("")
+    app.t3_output_root = _DummyVar(str(tmp_path))
+    app.refresh_external_1d_status(invalidate=False)
+    assert "报告" not in app.t3_out_hint.get()
+    assert "Reports:" in app.t3_out_hint.get()
+
+    app.t2_files = []
+    app.t2_groups = [{"id": "g1", "size": 1}, {"id": "g2", "size": 1}]
+    app.t2_queue_info = _DummyVar("")
+    app.t2_out_hint_var = _DummyVar("")
+    app.t2_mode_sector.set(True)
+    app.t2_sector_ranges_text.set("-20~20")
+    app.refresh_queue_status(invalidate=False)
+    assert "机时分组" not in app.t2_queue_info.get()
+    assert "2 session groups" in app.t2_queue_info.get()
+    assert "扇区" not in app.t2_out_hint_var.get()
+    assert "(sectors=1)" in app.t2_out_hint_var.get()
+    assert "SAXSAbs Workbench User Guide" in app._help_text_en()

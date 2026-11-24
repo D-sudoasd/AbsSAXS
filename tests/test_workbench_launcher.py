@@ -127,6 +127,11 @@ def test_wheel_includes_legacy_gui_module(tmp_path: Path):
 
     assert "SASAbs.py" in names
     assert "saxsabs/workbench_launcher.py" in names
+    assert "saxsabs/workbench/__init__.py" in names
+    assert "saxsabs/workbench/app.py" in names
+    assert "saxsabs/workbench/launcher.py" in names
+    assert "saxsabs/workbench/style.py" in names
+    assert "saxsabs/workbench/help.py" in names
     assert "saxsabs-workbench = saxsabs.workbench_launcher:run_with_error_handling" in entry_points
 
 
@@ -348,3 +353,77 @@ def test_root_workbench_version_reuses_package_launcher_version(monkeypatch: pyt
     spec.loader.exec_module(module)
 
     assert module.APP_VERSION == "9.8.7-test"
+
+
+def test_workbench_launcher_version_works_without_tkinter(tmp_path: Path):
+    script = (
+        "import builtins, sys\n"
+        "real_import = builtins.__import__\n"
+        "def block_tk(name, *args, **kwargs):\n"
+        "    if name == 'tkinter' or name.startswith('tkinter.'):\n"
+        "        raise ModuleNotFoundError('No module named tkinter', name='tkinter')\n"
+        "    return real_import(name, *args, **kwargs)\n"
+        "builtins.__import__ = block_tk\n"
+        f"sys.path.insert(0, {str(REPO_ROOT / 'src')!r})\n"
+        "import saxsabs.workbench_launcher as launcher\n"
+        "assert launcher.tk is None and launcher.messagebox is None\n"
+        "launcher.main(['--version'])\n"
+    )
+    completed = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=tmp_path,
+        check=False,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    assert completed.returncode == 0, completed.stderr
+    assert __version__ in completed.stdout
+
+
+def test_require_gui_dependencies_and_error_dialog_handle_missing_tkinter(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(launcher.importlib, "import_module", lambda _name: types.SimpleNamespace())
+    monkeypatch.setattr(launcher, "tk", None)
+    monkeypatch.setattr(launcher, "messagebox", None)
+
+    with pytest.raises(RuntimeError, match="tkinter"):
+        launcher._require_gui_dependencies()
+
+    # Must degrade cleanly without AttributeError when tk/messagebox are absent.
+    launcher._show_launch_error(None)
+
+
+def test_load_legacy_module_registers_sys_modules_before_exec_and_cleans_up_on_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    good_source = tmp_path / "good_sasabs.py"
+    good_source.write_text(
+        "import sys\n"
+        "from dataclasses import dataclass\n"
+        "assert __name__ in sys.modules\n"
+        "@dataclass\n"
+        "class Sample:\n"
+        "    value: int\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(launcher, "_resolve_app_source", lambda: good_source)
+    loaded = launcher._load_legacy_module()
+    assert loaded.Sample(3).value == 3
+    assert sys.modules.get("saxsabs_legacy_app") is loaded
+
+    broken_source = tmp_path / "broken_sasabs.py"
+    broken_source.write_text("raise RuntimeError('broken module')\n", encoding="utf-8")
+    monkeypatch.setattr(launcher, "_resolve_app_source", lambda: broken_source)
+    with pytest.raises(RuntimeError, match="broken module"):
+        launcher._load_legacy_module()
+    assert "saxsabs_legacy_app" not in sys.modules
+
+
+def test_batch_launcher_prefers_pyw_windowless_python():
+    batch = (REPO_ROOT / "Start_SAXSAbs_Workbench.bat").read_text(encoding="utf-8")
+    assert "cd /d" not in batch.casefold()
+    assert '"%~dp0saxsabs_workbench.pyw"' in batch
+    assert "pyw -3" in batch.casefold()
+    assert batch.casefold().index("pyw") < batch.casefold().index("py -3")

@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import math
 
+from ._validation import is_bool_like
+
 
 MONITOR_NORM_MODES = ("rate", "integrated")
 
@@ -64,7 +66,7 @@ def compute_norm_factor(exp: float | None, mon: float | None, trans: float | Non
 
     if mon is None or trans is None:
         return math.nan
-    if isinstance(mon, bool) or isinstance(trans, bool):
+    if is_bool_like(mon) or is_bool_like(trans):
         return math.nan
     try:
         mon_v = float(mon)
@@ -78,7 +80,7 @@ def compute_norm_factor(exp: float | None, mon: float | None, trans: float | Non
         return math.nan
 
     if mode_n == "rate":
-        if exp is None or isinstance(exp, bool):
+        if exp is None or is_bool_like(exp):
             return math.nan
         try:
             exp_v = float(exp)

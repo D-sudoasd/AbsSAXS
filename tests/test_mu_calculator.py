@@ -201,3 +201,11 @@ class TestCalculateMu:
     def test_weight_sum_deviation_raises_instead_of_calculating(self):
         with pytest.raises(ValueError, match="sum to approximately"):
             calculate_mu({"Fe": 0.8}, density_g_cm3=7.874, energy_keV=30.0)
+
+    def test_bool_weight_fraction_rejected_and_presets_sum_to_unity(self):
+        with pytest.raises(ValueError, match="not bool"):
+            calculate_mu({"Fe": True}, density_g_cm3=7.874, energy_keV=30.0)
+        for key, (_name, comp, density) in MATERIAL_PRESETS.items():
+            assert np.isclose(sum(comp.values()), 1.0, atol=1e-12), f"{key} sum != 1.0"
+            res = calculate_mu(comp, density_g_cm3=density, energy_keV=30.0)
+            assert np.isfinite(res.mu_linear_cm_inv) and res.mu_linear_cm_inv > 0

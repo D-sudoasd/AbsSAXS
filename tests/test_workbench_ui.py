@@ -103,3 +103,208 @@ def test_native_process_receives_desktop_and_closes_handles(harness, monkeypatch
         ) == 9
     assert ("desktop", "winsta0\\AbsSAXS_UI_test") in calls
     assert calls[-2:] == [("close", 43), ("close", 42)]
+
+
+def test_preflight_interactions_work_without_optional_sv_ttk(harness, monkeypatch):
+    monkeypatch.setattr(harness, "_optional_sv_ttk", lambda: None)
+    monkeypatch.setattr(harness, "_settle", lambda _root: None)
+
+    class FakeVar:
+        def __init__(self, value):
+            self._value = value
+            self._callbacks = []
+
+        def get(self):
+            return self._value
+
+        def set(self, value):
+            self._value = value
+            for cb in self._callbacks:
+                cb()
+
+    class FakeButton:
+        def __init__(self, *, state="normal", command=None):
+            self._state = state
+            self._command = command
+
+        def cget(self, key):
+            assert key == "state"
+            return self._state
+
+        def instate(self, states):
+            return "disabled" in states and self._state == "disabled"
+
+        def invoke(self):
+            if self._state != "disabled" and self._command is not None:
+                self._command()
+
+    class FakeApp:
+        def __init__(self):
+            self.language = "en"
+            self.tab2 = object()
+            self.tab3 = object()
+            self.nb = SimpleNamespace(select=lambda _page: None)
+            self.t2_fixed_thk = FakeVar(1.0)
+            self.t3_fixed_thk = FakeVar(1.0)
+            self.t2_preflight_approval = None
+            self.t3_preflight_approval = None
+            self.t2_run_button = FakeButton(state="disabled")
+            self.t3_run_button = FakeButton(state="disabled")
+            self.btn_lang = FakeButton(command=self._toggle_lang)
+            self.btn_theme = FakeButton(state="disabled")
+            self._i18n_widgets = [
+                (FakeButton(command=lambda: None), "t2_check_btn"),
+                (FakeButton(command=lambda: None), "t3_check_btn"),
+            ]
+            self.t2_fixed_thk._callbacks.append(lambda: self._invalidate("t2"))
+            self.t3_fixed_thk._callbacks.append(lambda: self._invalidate("t3"))
+
+        def _toggle_lang(self):
+            self.language = "zh" if self.language == "en" else "en"
+
+        def _invalidate(self, tab):
+            setattr(self, f"{tab}_preflight_approval", None)
+            getattr(self, f"{tab}_run_button")._state = "disabled"
+
+        def _record_workbench_preflight(self, tab, gate):
+            approval = SimpleNamespace(level=gate.level)
+            setattr(self, f"{tab}_preflight_approval", approval)
+            getattr(self, f"{tab}_run_button")._state = (
+                "normal" if gate.level == "READY" else "disabled"
+            )
+            return approval
+
+        def _require_current_workbench_preflight(self, tab):
+            approval = getattr(self, f"{tab}_preflight_approval")
+            if approval is None or approval.level != "READY":
+                raise RuntimeError("blocked")
+            return approval
+
+        def _t2_preflight_config(self):
+            return {"thk": self.t2_fixed_thk.get()}
+
+        def _t3_preflight_config(self):
+            return {"thk": self.t3_fixed_thk.get()}
+
+    app = FakeApp()
+    assert harness._check_preflight_interactions(app, object()) == 0
+    assert app.language == "en"
+
+
+def test_tab3_layout_check_detects_overlapping_card_grid_cells(harness, monkeypatch):
+    monkeypatch.setattr(harness, "_require_visible", lambda _w: None)
+
+    class FakeCard:
+        def __init__(self, row, col, cspan, rect):
+            self._info = {"row": row, "column": col, "rowspan": 1, "columnspan": cspan}
+            self._rect = rect
+
+        def grid_info(self):
+            return dict(self._info)
+
+        def winfo_rootx(self):
+            return self._rect[0]
+
+        def winfo_rooty(self):
+            return self._rect[1]
+
+        def winfo_width(self):
+            return self._rect[2] - self._rect[0]
+
+        def winfo_height(self):
+            return self._rect[3] - self._rect[1]
+
+    class FakeCanvas:
+        def bbox(self, _tag):
+            return (0, 0, 800, 800)
+
+        def canvasy(self, y):
+            return y
+
+        def winfo_rooty(self):
+            return 0
+
+        def winfo_height(self):
+            return 600
+
+        def yview_moveto(self, _frac):
+            pass
+
+    canvas = FakeCanvas()
+
+    class FakeControl:
+        master = canvas
+
+        def winfo_rooty(self):
+            return 100
+
+    def _make_app(overlap: bool):
+        run_master = SimpleNamespace(winfo_children=lambda: [])
+        cards = [
+            (FakeCard(0, 0, 1, (0, 0, 400, 200)), "lf_t3_global"),
+            (FakeCard(0, 1, 1, (410, 0, 810, 200)), "lf_t3_execution"),
+            (
+                FakeCard(1, 0, 2 if overlap else 1, (0, 210, 810 if overlap else 400, 410)),
+                "lf_t3_raw_params",
+            ),
+            (FakeCard(1, 1, 1, (410, 210, 810, 410)), "lf_t3_buffer"),
+            (FakeCard(2, 0, 2, (0, 420, 810, 620)), "lf_t3_fluo"),
+        ]
+        return SimpleNamespace(
+            btn_lang=object(),
+            btn_theme=object(),
+            _status_bar=object(),
+            t3_run_button=SimpleNamespace(master=run_master),
+            _workflow_status_labels={"t3": object()},
+            _scroll_canvases=[canvas],
+            root=SimpleNamespace(update=lambda: None),
+            _i18n_widgets=[
+                (object(), "t3_check_btn"),
+                (object(), "t3_run_btn"),
+                (FakeControl(), "t3_add_btn"),
+                (FakeControl(), "t3_clear_btn"),
+                *cards,
+            ],
+        )
+
+    harness._check_page_layout(_make_app(overlap=False), "tab3")
+    with pytest.raises(AssertionError, match="overlap at grid cell"):
+        harness._check_page_layout(_make_app(overlap=True), "tab3")
+
+
+def test_wrap_label_suppresses_configure_oscillation_loop():
+    pytest.importorskip("fabio")
+    pytest.importorskip("pyFAI")
+    source = Path(__file__).resolve().parents[1] / "SASAbs.py"
+    spec = importlib.util.spec_from_file_location("workbench_wrap_label_test", source)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+
+    app = module.SAXSAbsWorkbenchApp.__new__(module.SAXSAbsWorkbenchApp)
+    callbacks = []
+    wrap_calls = []
+
+    class FakeLabel:
+        def bind(self, event, callback, add=None):
+            assert event == "<Configure>"
+            callbacks.append(callback)
+
+        def configure(self, **kwargs):
+            wrap_calls.append(kwargs["wraplength"])
+
+    app._wrap_label(FakeLabel())
+    assert len(callbacks) == 1
+    cb = callbacks[0]
+
+    # Repeated Configure notifications with identical or +-2px jitter must not re-configure.
+    cb(SimpleNamespace(width=400))
+    cb(SimpleNamespace(width=400))
+    cb(SimpleNamespace(width=398))
+    cb(SimpleNamespace(width=402))
+    assert wrap_calls == [392]
+
+    # Genuine resize updates wraplength cleanly.
+    cb(SimpleNamespace(width=620))
+    assert wrap_calls == [392, 612]

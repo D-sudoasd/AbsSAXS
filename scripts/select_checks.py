@@ -29,6 +29,14 @@ FOCUSED = {
     "saxsabs_workbench.pyw": ["test_workbench_launcher"],
     "Start_SAXSAbs_Workbench.bat": ["test_workbench_launcher"],
     "src/saxsabs/core/session_grouper.py": ["test_session_grouper", "test_workbench_scientific"],
+    "scripts/_metadata.py": [
+        "test_version_metadata",
+        "test_submission_readiness",
+        "test_release_metadata",
+        "test_release_notes",
+    ],
+    "scripts/benchmark_bl19b2.py": ["test_benchmark_bl19b2"],
+    "scripts/check_workbench_ui.py": ["test_workbench_ui", "test_gui_help"],
     "scripts/check_submission_readiness.py": ["test_submission_readiness", "test_version_metadata"],
     "scripts/check_public_candidate.py": ["test_public_candidate"],
     "scripts/validate_release_metadata.py": ["test_release_metadata"],
@@ -36,9 +44,31 @@ FOCUSED = {
     "README.md": ["test_readme_homepage", "test_version_metadata"],
     "docs/api.md": ["test_public_exports", "test_readme_homepage"],
 }
+WORKBENCH_TESTS = (
+    "test_gui_help",
+    "test_plot_style",
+    "test_version_metadata",
+    "test_workbench_launcher",
+    "test_workbench_output_paths",
+    "test_workbench_preflight_gate",
+    "test_workbench_redesign",
+    "test_workbench_scientific",
+    "test_workbench_ui",
+)
 METADATA = {"CITATION.cff", "codemeta.json", ".zenodo.json", "CHANGELOG.md"}
 INSTRUCTIONS = {"AGENTS.md", "CONTRIBUTING.md", "CODE_OF_CONDUCT.md", ".gitignore"}
-FULL_LINT = ["SASAbs.py", "saxs_mpl_style.py", "src", "tests", "paper", "scripts"]
+FULL_LINT = [
+    "SASAbs.py",
+    "saxs_mpl_style.py",
+    "saxs_gui_help.py",
+    "saxsabs_workbench.py",
+    "saxsabs_workbench.pyw",
+    "src",
+    "tests",
+    "paper",
+    "scripts",
+    "examples",
+]
 
 
 def select_checks(paths: list[str], *, full: bool = False) -> dict:
@@ -55,6 +85,8 @@ def select_checks(paths: list[str], *, full: bool = False) -> dict:
             "README.md",
             "SASAbs.py",
             "saxs_mpl_style.py",
+            "saxs_gui_help.py",
+            "src/saxsabs/workbench_help_text.py",
             "saxsabs_workbench.py",
             "saxsabs_workbench.pyw",
             "Start_SAXSAbs_Workbench.bat",
@@ -62,6 +94,8 @@ def select_checks(paths: list[str], *, full: bool = False) -> dict:
         paper |= path.startswith("paper/")
         if path in FOCUSED:
             tests.update(f"tests/{name}.py" for name in FOCUSED[path])
+        elif path.startswith("src/saxsabs/workbench/") and path.endswith(".py"):
+            tests.update(f"tests/{name}.py" for name in WORKBENCH_TESTS)
         elif path in METADATA or path in {"paper/paper.md", "paper/paper.bib"}:
             tests.update(
                 f"tests/{name}.py"
@@ -81,7 +115,7 @@ def select_checks(paths: list[str], *, full: bool = False) -> dict:
             or (path.startswith("docs/") and path.endswith(".md"))
             or (
                 path.startswith("assets/")
-                and Path(path).suffix in {".md", ".png", ".svg", ".jpg", ".jpeg", ".webp"}
+                and Path(path).suffix in {".md", ".png", ".svg", ".jpg", ".jpeg", ".webp", ".txt"}
             )
             or path.startswith(".github/ISSUE_TEMPLATE/")
         ):
@@ -111,11 +145,23 @@ def select_checks(paths: list[str], *, full: bool = False) -> dict:
                 {"os": "macos-latest", "python": "3.12"},
             ]
         }
+    if full:
+        lint_dirs = {entry for entry in FULL_LINT if not entry.endswith((".py", ".pyw"))}
+        extra_lint = [
+            p
+            for p in changed
+            if p.endswith((".py", ".pyw"))
+            and p not in FULL_LINT
+            and not any(p.startswith(f"{directory}/") for directory in lint_dirs)
+        ]
+        lint = [*FULL_LINT, *extra_lint]
+    else:
+        lint = [p for p in changed if p.endswith((".py", ".pyw"))]
     return {
         "changed": changed,
         "full": full,
         "tests": ["tests"] if full else sorted(tests),
-        "lint": FULL_LINT if full else [p for p in changed if p.endswith((".py", ".pyw"))],
+        "lint": lint,
         "paper": paper,
         "package": package,
         "matrix": matrix,

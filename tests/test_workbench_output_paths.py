@@ -573,3 +573,138 @@ def test_workbench_allocates_one_rerun_id_for_entire_cal2d_package(tmp_path):
     allocated_paths = module._calibrated2d_package_paths(root, allocated)
     assert all(allocated in path.name for path in allocated_paths.values())
     assert not any(path.exists() for path in allocated_paths.values())
+
+
+def test_process_sample_task_parallel_worker_avoids_tk_vars_and_writes_full_provenance(
+    tmp_path, monkeypatch
+):
+    import concurrent.futures
+
+    module = _load_workbench_module()
+    app = module.SAXSAbsWorkbenchApp.__new__(module.SAXSAbsWorkbenchApp)
+    sample_a = tmp_path / "sample_a.tif"
+    sample_b = tmp_path / "sample_b.tif"
+    sample_a.write_text("a", encoding="utf-8")
+    sample_b.write_text("b", encoding="utf-8")
+    out_full = tmp_path / "full"
+    out_full.mkdir()
+
+    class MainThreadOnlyVar:
+        def get(self):
+            raise RuntimeError("main thread is not in main loop")
+
+    app.global_vars = {"k_factor": MainThreadOnlyVar()}
+
+    class FakeAI:
+        def integrate1d(self, _image, _npt, **_kwargs):
+            return SimpleNamespace(
+                radial=np.array([0.01, 0.02, 0.03]),
+                intensity=np.array([5.0, 4.5, 4.0]),
+                sigma=np.array([0.1, 0.1, 0.1]),
+            )
+
+    monkeypatch.setattr(module.pyFAI, "load", lambda _poni: FakeAI())
+    monkeypatch.setattr(
+        module.fabio,
+        "open",
+        lambda _path: SimpleNamespace(data=np.array([[30.0]]), header={}),
+    )
+    app.parse_header = lambda *_args, **_kwargs: (10.0, 1.0, 0.5)
+
+    cal_ctx = _labeled_export_context()
+    context = {
+        "selected_modes": ["1d_full"],
+        "save_dirs": {"1d_full": out_full},
+        "parallel": True,
+        "image_cache": {},
+        "cache_lock": SimpleNamespace(__enter__=lambda self: self, __exit__=lambda *args: None),
+        "ai_shared": FakeAI(),
+        "run_policy": RunPolicy(resume_enabled=False, overwrite_existing=False),
+        "resume": False,
+        "overwrite": False,
+        "export_cal2d": False,
+        "poni_path": tmp_path / "geometry.poni",
+        "ref_mode": "fixed",
+        "fixed_dark_data": np.array([[1.0]]),
+        "fixed_dark_exposure_s": 1.0,
+        "fixed_bg_norm": 10.0,
+        "fixed_bg_net": np.array([[1.0]]),
+        "fixed_bg_path": "blank.tif",
+        "fixed_dark_path": "dark.tif",
+        "mask_arr": None,
+        "flat_arr": None,
+        "calc_mode": "fixed",
+        "fixed_thk_cm": 0.12,
+        "monitor_mode": "rate",
+        "k_factor": 2.5,
+        "apply_solid_angle": True,
+        "error_model": "azimuthal",
+        "polarization_applied": False,
+        "polarization": None,
+        "bg_alpha": 0.9,
+        "fluorescence": {
+            "enabled": True,
+            "method": "constant",
+            "path": "",
+            "sha256": None,
+            "f0": 0.5,
+            "f0_uncertainty": 0.05,
+            "beta": 1.0,
+            "beta_uncertainty": 0.01,
+            "high_q_window": None,
+            "profile": None,
+        },
+        "output_format": "tsv",
+        "calibration_context_obj": cal_ctx,
+        "calibration_context": cal_ctx.to_dict(),
+        "calibration_context_fingerprint": cal_ctx.fingerprint(),
+    }
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(
+            pool.map(
+                lambda item: app.process_sample_task(item[0], str(item[1]), item[2], context),
+                [(0, sample_a, "sample_a"), (1, sample_b, "sample_b")],
+            )
+        )
+
+    assert all(res["row"]["Status"] == "成功" for res in results)
+    for res, stem in zip(results, ("sample_a", "sample_b")):
+        row = res["row"]
+        assert row["BG_Alpha"] == pytest.approx(0.9)
+        assert row["FluorescenceEnabled"] is True
+        assert row["FluorescenceApplied"] is True
+        assert row["FluorescenceMethod"] == "constant"
+        assert row["FluorescenceF0"] == pytest.approx(0.5)
+        assert row["ProfileErrorSemantics"] == "combined_standard_fluorescence"
+        assert row["CombinedStandardUncertaintyStatus"] == "combined_standard"
+        profile = app.read_external_1d_profile(out_full / f"{stem}.dat")
+        prov = profile["operator_provenance"]
+        assert prov["calibration_context_fingerprint"] == cal_ctx.fingerprint()
+        assert float(prov["k_factor"]) == pytest.approx(2.5)
+        assert float(prov["thickness_cm"]) == pytest.approx(0.12)
+        assert prov["thickness_source"] == "tab2_fixed_thickness_input"
+
+
+def test_append_k_history_uses_explicit_bg_norm_when_supplied(tmp_path):
+    module = _load_workbench_module()
+    app = module.SAXSAbsWorkbenchApp.__new__(module.SAXSAbsWorkbenchApp)
+    output_dir = tmp_path / "saxsabs_calibration_outputs"
+
+    app.append_k_history(
+        files={"std": str(tmp_path / "std.tif"), "bg": "bg1.tif;bg2.tif", "dark": "dark.tif", "poni": "g.poni"},
+        params={"std_exp": 1.0, "std_i0": 10.0, "std_t": 0.5, "std_thk": 1.055, "bg_exp": 1.0, "bg_i0": 8.0, "bg_t": 1.0},
+        monitor_mode="rate",
+        apply_solid_angle=True,
+        k_val=2.5,
+        k_std=0.1,
+        points_used=10,
+        q_min=0.01,
+        q_max=0.2,
+        output_dir=output_dir,
+        run_id="run_multibg",
+        bg_norm=42.5,
+    )
+
+    row = __import__("pandas").read_csv(output_dir / "k_factor_history.csv").iloc[0]
+    assert float(row["BG_Norm"]) == pytest.approx(42.5)

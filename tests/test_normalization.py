@@ -56,3 +56,11 @@ def test_compute_norm_factor_underflow_returns_nan(exp, mon, trans, mode):
 def test_compute_norm_factor_unknown_mode_raises_before_missing_inputs():
     with pytest.raises(ValueError, match="Unknown I0 normalization mode"):
         compute_norm_factor(exp=None, mon=None, trans=None, mode="unsupported")
+
+
+def test_compute_norm_factor_rejects_numpy_booleans():
+    import numpy as np
+
+    assert math.isnan(compute_norm_factor(np.bool_(True), 10.0, 0.5, "rate"))
+    assert math.isnan(compute_norm_factor(1.0, np.bool_(True), 0.5, "rate"))
+    assert math.isnan(compute_norm_factor(1.0, 10.0, np.bool_(True), "integrated"))

@@ -9,6 +9,7 @@ migration entry.
 from __future__ import annotations
 
 import argparse
+from collections.abc import Callable
 import json
 import math
 from pathlib import Path
@@ -32,6 +33,9 @@ from .core.intensity_state import (
 from .core.normalization import compute_norm_factor
 from .io.parsers import (
     _attach_intensity_arrays,
+    _clean_column_name,
+    _intensity_column_score,
+    _q_column_score,
     _read_profile_with_table,
     _unit_delimiters_are_balanced,
     parse_header_values,
@@ -51,33 +55,6 @@ def _die(message: str) -> None:
 
 
 _EXPECTED_INPUT_ERRORS = (OSError, UnicodeError, ValueError, TypeError, ImportError)
-
-
-def _clean_column_name(name: object) -> str:
-    return "".join(ch for ch in str(name).strip().lower() if ch.isalnum())
-
-
-def _column_score(name: str, role: str) -> int:
-    raw_name = str(name)
-    name = _clean_column_name(name)
-    if role == "q":
-        exact = {"q", "chi", "radial", "2theta", "twotheta", "s", "x"}
-        prefixes = ("chi", "radial", "twotheta")
-        suffixes = ("q",)
-    else:
-        exact = {"i", "intensity", "irel", "iabs", "signal", "count", "counts", "y"}
-        prefixes = ("intensity", "signal", "count", "irel", "iabs")
-        suffixes = ("intensity",)
-
-    if name in exact:
-        return 300
-    if role == "q" and q_axis_kind(raw_name) == "q":
-        return 200
-    if any(name.startswith(prefix) and len(name) > len(prefix) for prefix in prefixes):
-        return 200
-    if any(name.endswith(suffix) and len(name) > len(suffix) for suffix in suffixes):
-        return 150
-    return 0
 
 
 def _available_columns_message(columns: list[object]) -> str:
@@ -111,10 +88,11 @@ def _resolve_column(
             f"{_available_columns_message(columns)}"
         )
 
+    scorer = _q_column_score if role == "q" else _intensity_column_score
     best_col = None
     best_score = 0
     for col in columns:
-        score = _column_score(col, role)
+        score = scorer(col)
         if score > best_score:
             best_col = col
             best_score = score
@@ -373,12 +351,33 @@ def _apply_declared_intensity_state(
 ) -> dict[str, object]:
     if not declared_state:
         return profile
-    provenance = dict(profile.get("operator_provenance") or {})
-    provenance["intensity_state"] = declared_state
-    updated = dict(profile)
-    updated["operator_provenance"] = provenance
-    updated["intensity_state"] = declared_state
-    return updated
+    declared_text = str(declared_state).strip()
+    if not declared_text:
+        return profile
+    declared_assessment = assess_intensity_state({"intensity_state": declared_text})
+    if declared_assessment.state is IntensityState.AMBIGUOUS and (
+        "invalid_metadata:intensity_state" in declared_assessment.evidence
+    ):
+        raise ValueError(f"invalid --intensity-state value: {declared_state!r}")
+
+    # Inspect source evidence without the parser's derived top-level summary
+    # so we distinguish an unlabeled file from one with explicit provenance.
+    source_evidence = dict(profile)
+    source_evidence.pop("intensity_state", None)
+    existing = assess_intensity_state(source_evidence)
+    if existing.evidence == ("no_machine_readable_intensity_state",):
+        provenance = dict(profile.get("operator_provenance") or {})
+        provenance["intensity_state"] = declared_text
+        updated = dict(profile)
+        updated["operator_provenance"] = provenance
+        updated["intensity_state"] = declared_text
+        return updated
+    if existing.state is declared_assessment.state and existing.state is not IntensityState.AMBIGUOUS:
+        return profile
+    raise ValueError(
+        f"declared --intensity-state {declared_text!r} conflicts with file intensity "
+        f"provenance (assessed state: {existing.state.value})"
+    )
 
 
 def _validate_custom_reference_intensity(profile: dict[str, object]) -> None:
@@ -954,434 +953,440 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
+def _parse_q_window(
+    qmin: float | None,
+    qmax: float | None,
+    *,
+    min_flag: str,
+    max_flag: str,
+) -> tuple[float, float] | None:
+    if qmin is None and qmax is None:
+        return None
+    if qmin is None or qmax is None:
+        raise ValueError(f"{min_flag} and {max_flag} must be provided together")
+    return (qmin, qmax)
+
+
+def _parse_output_formats(raw_formats: object) -> list[str]:
+    return [tok.strip() for tok in str(raw_formats).split(",") if tok.strip()]
+
+
+def _cmd_norm_factor(args: argparse.Namespace) -> None:
+    out = compute_norm_factor(args.exp, args.mon, args.trans, args.mode)
+    if not math.isfinite(out):
+        _die(
+            "Invalid normalization factor: non-finite result. "
+            "Check that mon > 0, trans must be 0 < T <= 1, "
+            "and exp > 0 for rate mode."
+        )
+    print(out)
+
+
+def _cmd_parse_header(args: argparse.Namespace) -> None:
+    header = json.loads(args.header_json.read_text(encoding="utf-8-sig"))
+    if not isinstance(header, dict):
+        raise ValueError("header JSON top level must be an object")
+    exp, mon, trans = parse_header_values(header)
+    print(json.dumps({"exp_s": exp, "i0": mon, "trans": trans}, ensure_ascii=False))
+
+
+def _cmd_parse_external1d(args: argparse.Namespace) -> None:
+    result = read_external_1d_profile(args.input)
+    print(
+        json.dumps(
+            {
+                "points": int(result["x"].size),
+                "x_col": result["x_col"],
+                "x_unit": result.get("x_unit"),
+                "i_col": result["i_col"],
+                "err_col": result["err_col"],
+                "intensity_state": result.get("intensity_state"),
+            },
+            ensure_ascii=False,
+        )
+    )
+
+
+def _cmd_estimate_k(args: argparse.Namespace) -> None:
+    measured = _apply_declared_intensity_state(
+        _read_profile_for_estimate(
+            args.meas,
+            q_col=args.q_col,
+            i_col=args.i_col,
+            profile_label="measured",
+        ),
+        args.intensity_state,
+    )
+    measured = _normalize_q_profile(measured, profile_label="measured")
+    requested_corrections = (
+        ("k", "thickness") if args.thickness_cm is not None else ("k",)
+    )
+    require_relative_input_for_absolute_scaling(
+        measured,
+        profile_name=str(args.meas),
+        corrections_to_apply=requested_corrections,
+    )
+    i_meas = profile_intensity(measured)
+    if args.thickness_cm is not None:
+        thickness_cm = float(args.thickness_cm)
+        if not math.isfinite(thickness_cm) or thickness_cm <= 0:
+            raise ValueError("--thickness-cm must be finite and > 0")
+        i_meas = i_meas / thickness_cm
+    if args.ref is None:
+        if args.ref_q_col is not None or args.ref_i_col is not None:
+            raise ValueError("--ref-q-col and --ref-i-col require --ref")
+        out = estimate_k_factor_robust(
+            q_meas=measured["x"],
+            i_meas_per_cm=i_meas,
+            q_window=(args.qmin, args.qmax),
+        )
+    else:
+        reference = _read_profile_for_estimate(
+            args.ref,
+            q_col=args.ref_q_col,
+            i_col=args.ref_i_col,
+            profile_label="reference",
+        )
+        _validate_custom_reference_intensity(reference)
+        reference = _normalize_q_profile(reference, profile_label="reference")
+        out = estimate_k_factor_robust(
+            q_meas=measured["x"],
+            i_meas_per_cm=i_meas,
+            q_ref=reference["x"],
+            i_ref=profile_intensity(reference),
+            q_window=(args.qmin, args.qmax),
+        )
+    print(
+        json.dumps(
+            {
+                "k_factor": out.k_factor,
+                "k_std": out.k_std,
+                "k_std_semantics": "inlier ratio scatter; not combined K uncertainty",
+                "k_statistical_standard_uncertainty": (
+                    out.k_statistical_standard_uncertainty
+                ),
+                "k_standard_uncertainty": out.k_standard_uncertainty,
+                "k_expanded_uncertainty": out.k_expanded_uncertainty,
+                "coverage_factor": out.coverage_factor,
+                "parallelism_qc_method": out.parallelism_qc_method,
+                "parallelism_tolerance_source": out.parallelism_tolerance_source,
+                "k_statistical_standard_uncertainty_method": (
+                    out.k_statistical_standard_uncertainty_method
+                ),
+                "k_statistical_standard_uncertainty_assumptions": (
+                    out.k_statistical_standard_uncertainty_assumptions
+                ),
+                "k_standard_uncertainty_scope": out.k_standard_uncertainty_scope,
+                "k_standard_uncertainty_assumes_independent_components": (
+                    out.k_standard_uncertainty_assumes_independent_components
+                ),
+                "q_min_overlap": out.q_min_overlap,
+                "q_max_overlap": out.q_max_overlap,
+                "points_used": out.points_used,
+                "points_total": out.points_total,
+            },
+            ensure_ascii=False,
+        )
+    )
+
+
+def _cmd_subtract_buffer(args: argparse.Namespace) -> None:
+    sample = _normalize_q_profile(
+        read_external_1d_profile(args.sample), profile_label="sample"
+    )
+    buffer_profile = _normalize_q_profile(
+        read_external_1d_profile(args.buffer), profile_label="buffer"
+    )
+    result = subtract_buffer(
+        sample["x"],
+        profile_intensity(sample),
+        profile_uncertainty(sample),
+        buffer_profile["x"],
+        profile_intensity(buffer_profile),
+        profile_uncertainty(buffer_profile),
+        alpha=args.alpha,
+        alpha_uncertainty=args.alpha_uncertainty,
+        sample_profile=sample,
+        buffer_profile=buffer_profile,
+    )
+    print(
+        json.dumps(
+            {
+                "points": int(result.q.size),
+                "alpha": result.alpha,
+                "alpha_uncertainty": result.alpha_uncertainty,
+                "high_q_residual_mean": result.high_q_residual_mean,
+                "high_q_check_passed": result.high_q_check_passed,
+            },
+            ensure_ascii=False,
+        )
+    )
+
+
+def _cmd_subtract_fluorescence(args: argparse.Namespace) -> None:
+    sample = _normalize_q_profile(
+        read_external_1d_profile(args.sample), profile_label="sample"
+    )
+    high_q_window = _parse_q_window(
+        args.qmin, args.qmax, min_flag="--qmin", max_flag="--qmax"
+    )
+    q_fluo = i_fluo = err_fluo = None
+    fluo_profile = None
+    if args.fluorescence is not None:
+        fluo_profile = _normalize_q_profile(
+            read_external_1d_profile(args.fluorescence),
+            profile_label="fluorescence",
+        )
+        q_fluo = fluo_profile["x"]
+        i_fluo = profile_intensity(fluo_profile)
+        err_fluo = profile_uncertainty(fluo_profile)
+    result = subtract_fluorescence(
+        sample["x"],
+        profile_intensity(sample),
+        profile_uncertainty(sample),
+        sample_profile=sample,
+        method=args.method,
+        f0=args.f0,
+        f0_uncertainty=args.f0_uncertainty,
+        beta=args.beta,
+        beta_uncertainty=args.beta_uncertainty,
+        high_q_window=high_q_window,
+        q_fluorescence=q_fluo,
+        i_fluorescence=i_fluo,
+        err_fluorescence=err_fluo,
+        fluorescence_profile=fluo_profile,
+    )
+    print(
+        json.dumps(
+            {
+                "points": int(result.q.size),
+                "method": result.method,
+                "beta": result.beta,
+                "beta_uncertainty": result.beta_uncertainty,
+                "f0": result.f0,
+                "f0_uncertainty": result.f0_uncertainty,
+                "high_q_residual_mean": result.high_q_residual_mean,
+                "high_q_check_passed": result.high_q_check_passed,
+                "high_q_points": result.high_q_points,
+                "negative_fraction": result.negative_fraction,
+            },
+            ensure_ascii=False,
+        )
+    )
+
+
+def _cmd_bl19b2_abs2d(args: argparse.Namespace) -> None:
+    from .workflows.bl19b2_abs2d import BL19B2Abs2DConfig, run_bl19b2_abs2d
+
+    if args.command == "bl19b2-abs2d-v1-legacy" and (
+        args.monitor_mode is None
+        or (args.mu is None and args.sample_thickness_cm is None)
+    ):
+        print(
+            "Legacy v1 migration requires explicit monitor and thickness semantics. "
+            "Provide --monitor-mode/--mu/--sample-thickness-cm, or explicitly select "
+            "--legacy-assume-monitor-rate and --legacy-assume-mu-20-2.",
+            file=sys.stderr,
+        )
+        raise SystemExit(2)
+
+    out = run_bl19b2_abs2d(
+        BL19B2Abs2DConfig(
+            input_root=args.input_root,
+            poni_path=args.poni,
+            pydidas_cali_yaml=args.pydidas_cali_yaml,
+            mask_path=args.mask,
+            dark_path=args.dark,
+            background_path=args.background,
+            standard_path=args.standard,
+            direct_path=args.direct_beam,
+            output_root=args.output_root,
+            include_manifest_path=args.include_manifest,
+            thickness_derivation_path=args.thickness_derivation_json,
+            mu_cm_inv=args.mu,
+            sample_thickness_cm=args.sample_thickness_cm,
+            monitor_mode=args.monitor_mode,
+            transmission_abs_uncertainty=args.transmission_abs_uncertainty,
+            monitor_relative_standard_uncertainty=(
+                args.monitor_relative_standard_uncertainty
+            ),
+            sample_thickness_relative_standard_uncertainty=(
+                args.sample_thickness_relative_standard_uncertainty
+            ),
+            standard_thickness_relative_standard_uncertainty=(
+                args.standard_thickness_relative_standard_uncertainty
+            ),
+            standard_transmission_abs_uncertainty=(
+                args.standard_transmission_abs_uncertainty
+            ),
+            standard_monitor_relative_standard_uncertainty=(
+                args.standard_monitor_relative_standard_uncertainty
+            ),
+            calibration_background_monitor_relative_standard_uncertainty=(
+                args.calibration_background_monitor_relative_standard_uncertainty
+            ),
+            system_coverage_factor=args.system_coverage_factor,
+            mu_relative_standard_uncertainty=args.mu_relative_standard_uncertainty,
+            alpha_standard_uncertainty=args.alpha_standard_uncertainty,
+            alpha=args.alpha,
+            q_window=(args.qmin, args.qmax),
+            npt=args.npt,
+            dtype=args.dtype,
+            dry_run=args.dry_run,
+            max_frames=args.max_frames,
+            overwrite=args.overwrite,
+            write_preview=not args.no_preview,
+            standard_thickness_cm=args.standard_thickness_cm,
+            standard_key=args.standard_key,
+            correct_solid_angle_for_k=args.correct_solid_angle_for_k,
+            polarization_factor=args.polarization_factor,
+            dark_hot_pixel_threshold=args.dark_hot_pixel_threshold,
+        )
+    )
+    print(json.dumps(out, ensure_ascii=False))
+    if out.get("status") in {"partial", "failed"}:
+        raise SystemExit(1)
+
+
+def _cmd_discover(args: argparse.Namespace) -> None:
+    from .core.discovery import discover_dataset
+
+    summary = discover_dataset(
+        args.root,
+        recursive=not args.no_recursive,
+        read_headers=not args.no_headers,
+        session_gap_minutes=args.session_gap_minutes,
+    )
+    payload = summary.to_dict()
+    text = json.dumps(payload, indent=2, ensure_ascii=False)
+    if args.json_out is not None:
+        args.json_out.parent.mkdir(parents=True, exist_ok=True)
+        args.json_out.write_text(text + "\n", encoding="utf-8")
+    print(text)
+
+
+def _cmd_profile_inspect(args: argparse.Namespace) -> None:
+    from .core.calibration_profile import CalibrationProfile
+
+    if args.profile is not None:
+        profile = CalibrationProfile.load(args.profile, verify_files=args.verify_files)
+    else:
+        profile = CalibrationProfile.from_calibration_record(args.from_record)
+    print(json.dumps(profile.to_dict(), indent=2, ensure_ascii=False))
+
+
+def _cmd_calibrate_1d_batch(args: argparse.Namespace) -> None:
+    from .core.calibration_engine import CalibrationSession
+    from .core.calibration_profile import CalibrationProfile
+    from .core.execution_policy import RunPolicy
+
+    if args.profile is not None:
+        session = CalibrationSession.from_profile_file(args.profile)
+    else:
+        session = CalibrationSession(
+            CalibrationProfile(name="cli_adhoc_1d", k_factor=args.k_factor)
+        )
+    fluo_window = _parse_q_window(
+        args.fluorescence_qmin,
+        args.fluorescence_qmax,
+        min_flag="--fluorescence-qmin",
+        max_flag="--fluorescence-qmax",
+    )
+    policy = RunPolicy(
+        resume_enabled=not args.overwrite,
+        overwrite_existing=bool(args.overwrite),
+    )
+    summary = session.calibrate_1d_batch(
+        args.inputs,
+        args.output_dir,
+        sample_thickness_cm=args.thickness_cm,
+        apply_thickness=not args.thickness_already_applied,
+        declared_intensity_state=args.intensity_state,
+        buffer_path=args.buffer,
+        buffer_alpha=args.buffer_alpha,
+        buffer_alpha_uncertainty=args.buffer_alpha_uncertainty,
+        fluorescence_method=args.fluorescence_method,
+        fluorescence_f0=args.fluorescence_f0,
+        fluorescence_f0_uncertainty=args.fluorescence_f0_uncertainty,
+        fluorescence_beta=args.fluorescence_beta,
+        fluorescence_beta_uncertainty=args.fluorescence_beta_uncertainty,
+        fluorescence_high_q_window=fluo_window,
+        fluorescence_path=args.fluorescence,
+        output_formats=_parse_output_formats(args.formats),
+        policy=policy,
+        workers=args.workers,
+    )
+    print(json.dumps(summary.to_dict(), ensure_ascii=False))
+    if summary.failed > 0 or summary.rejected > 0:
+        raise SystemExit(1)
+
+
+def _cmd_calibrate_2d_batch(args: argparse.Namespace) -> None:
+    from .core.calibration_engine import CalibrationSession
+    from .core.execution_policy import RunPolicy
+
+    session = CalibrationSession.from_profile_file(args.profile)
+    fluo_window = _parse_q_window(
+        args.fluorescence_qmin,
+        args.fluorescence_qmax,
+        min_flag="--fluorescence-qmin",
+        max_flag="--fluorescence-qmax",
+    )
+    policy = RunPolicy(
+        resume_enabled=not args.overwrite,
+        overwrite_existing=bool(args.overwrite),
+    )
+    summary = session.calibrate_2d_batch(
+        args.inputs,
+        args.output_dir,
+        backgrounds=args.background,
+        darks=args.dark,
+        poni_path=args.poni,
+        mask_path=args.mask,
+        flat_path=args.flat,
+        sample_thickness_cm=args.thickness_cm,
+        mu_cm_inv=args.mu,
+        prefer_same_session=not args.no_prefer_same_session,
+        export_1d=not args.no_export_1d,
+        export_2d=bool(args.export_2d),
+        output_formats=_parse_output_formats(args.formats),
+        cal2d_dtype=args.cal2d_dtype,
+        cal2d_apply_flat=bool(args.cal2d_apply_flat),
+        fluorescence_method=args.fluorescence_method,
+        fluorescence_f0=args.fluorescence_f0,
+        fluorescence_beta=args.fluorescence_beta,
+        fluorescence_high_q_window=fluo_window,
+        policy=policy,
+        workers=args.workers,
+    )
+    print(json.dumps(summary.to_dict(), ensure_ascii=False))
+    if summary.failed > 0 or summary.rejected > 0:
+        raise SystemExit(1)
+
+
+_COMMAND_HANDLERS: dict[str, Callable[[argparse.Namespace], None]] = {
+    "norm-factor": _cmd_norm_factor,
+    "parse-header": _cmd_parse_header,
+    "parse-external1d": _cmd_parse_external1d,
+    "estimate-k": _cmd_estimate_k,
+    "subtract-buffer": _cmd_subtract_buffer,
+    "subtract-fluorescence": _cmd_subtract_fluorescence,
+    "bl19b2-abs2d": _cmd_bl19b2_abs2d,
+    "bl19b2-abs2d-v1-legacy": _cmd_bl19b2_abs2d,
+    "discover": _cmd_discover,
+    "profile-inspect": _cmd_profile_inspect,
+    "calibrate-1d-batch": _cmd_calibrate_1d_batch,
+    "calibrate-2d-batch": _cmd_calibrate_2d_batch,
+}
+
+
 def main() -> None:
     args = build_parser().parse_args()
-    if args.command == "norm-factor":
-        out = compute_norm_factor(args.exp, args.mon, args.trans, args.mode)
-        if not math.isfinite(out):
-            _die(
-                "Invalid normalization factor: non-finite result. "
-                "Check that mon > 0, trans must be 0 < T <= 1, "
-                "and exp > 0 for rate mode."
-            )
-        print(out)
-        return
-
-    if args.command == "parse-header":
-        try:
-            header = json.loads(args.header_json.read_text(encoding="utf-8-sig"))
-            if not isinstance(header, dict):
-                raise ValueError("header JSON top level must be an object")
-            exp, mon, trans = parse_header_values(header)
-        except _EXPECTED_INPUT_ERRORS as exc:
-            _die(f"parse-header failed: {exc}")
-        print(json.dumps({"exp_s": exp, "i0": mon, "trans": trans}, ensure_ascii=False))
-        return
-
-    if args.command == "parse-external1d":
-        try:
-            result = read_external_1d_profile(args.input)
-        except _EXPECTED_INPUT_ERRORS as exc:
-            _die(f"parse-external1d failed: {exc}")
-        print(
-            json.dumps(
-                {
-                    "points": int(result["x"].size),
-                    "x_col": result["x_col"],
-                    "x_unit": result.get("x_unit"),
-                    "i_col": result["i_col"],
-                    "err_col": result["err_col"],
-                    "intensity_state": result.get("intensity_state"),
-                },
-                ensure_ascii=False,
-            )
-        )
-        return
-
-    if args.command == "estimate-k":
-        try:
-            measured = _apply_declared_intensity_state(
-                _read_profile_for_estimate(
-                    args.meas,
-                    q_col=args.q_col,
-                    i_col=args.i_col,
-                    profile_label="measured",
-                ),
-                args.intensity_state,
-            )
-            measured = _normalize_q_profile(measured, profile_label="measured")
-            assessment = require_relative_input_for_absolute_scaling(
-                measured, profile_name=str(args.meas)
-            )
-            i_meas = profile_intensity(measured)
-            if args.thickness_cm is not None:
-                thickness_cm = float(args.thickness_cm)
-                if not math.isfinite(thickness_cm) or thickness_cm <= 0:
-                    raise ValueError("--thickness-cm must be finite and > 0")
-                if "thickness" in assessment.corrections_applied:
-                    raise ValueError(
-                        "measured profile already records thickness; "
-                        "refuse a second --thickness-cm"
-                    )
-                i_meas = i_meas / thickness_cm
-            if args.ref is None:
-                if args.ref_q_col is not None or args.ref_i_col is not None:
-                    raise ValueError("--ref-q-col and --ref-i-col require --ref")
-                out = estimate_k_factor_robust(
-                    q_meas=measured["x"],
-                    i_meas_per_cm=i_meas,
-                    q_window=(args.qmin, args.qmax),
-                )
-            else:
-                reference = _read_profile_for_estimate(
-                    args.ref,
-                    q_col=args.ref_q_col,
-                    i_col=args.ref_i_col,
-                    profile_label="reference",
-                )
-                _validate_custom_reference_intensity(reference)
-                reference = _normalize_q_profile(reference, profile_label="reference")
-                out = estimate_k_factor_robust(
-                    q_meas=measured["x"],
-                    i_meas_per_cm=i_meas,
-                    q_ref=reference["x"],
-                    i_ref=profile_intensity(reference),
-                    q_window=(args.qmin, args.qmax),
-                )
-        except _EXPECTED_INPUT_ERRORS as exc:
-            _die(f"estimate-k failed: {exc}")
-        print(
-            json.dumps(
-                {
-                    "k_factor": out.k_factor,
-                    "k_std": out.k_std,
-                    "k_std_semantics": "inlier ratio scatter; not combined K uncertainty",
-                    "k_statistical_standard_uncertainty": (
-                        out.k_statistical_standard_uncertainty
-                    ),
-                    "k_standard_uncertainty": out.k_standard_uncertainty,
-                    "k_expanded_uncertainty": out.k_expanded_uncertainty,
-                    "coverage_factor": out.coverage_factor,
-                    "parallelism_qc_method": out.parallelism_qc_method,
-                    "parallelism_tolerance_source": out.parallelism_tolerance_source,
-                    "k_statistical_standard_uncertainty_method": (
-                        out.k_statistical_standard_uncertainty_method
-                    ),
-                    "k_statistical_standard_uncertainty_assumptions": (
-                        out.k_statistical_standard_uncertainty_assumptions
-                    ),
-                    "k_standard_uncertainty_scope": out.k_standard_uncertainty_scope,
-                    "k_standard_uncertainty_assumes_independent_components": (
-                        out.k_standard_uncertainty_assumes_independent_components
-                    ),
-                    "q_min_overlap": out.q_min_overlap,
-                    "q_max_overlap": out.q_max_overlap,
-                    "points_used": out.points_used,
-                    "points_total": out.points_total,
-                },
-                ensure_ascii=False,
-            )
-        )
-        return
-
-    if args.command == "subtract-buffer":
-        try:
-            sample = _normalize_q_profile(
-                read_external_1d_profile(args.sample), profile_label="sample"
-            )
-            buffer_profile = _normalize_q_profile(
-                read_external_1d_profile(args.buffer), profile_label="buffer"
-            )
-            result = subtract_buffer(
-                sample["x"],
-                profile_intensity(sample),
-                profile_uncertainty(sample),
-                buffer_profile["x"],
-                profile_intensity(buffer_profile),
-                profile_uncertainty(buffer_profile),
-                alpha=args.alpha,
-                alpha_uncertainty=args.alpha_uncertainty,
-                sample_profile=sample,
-                buffer_profile=buffer_profile,
-            )
-        except _EXPECTED_INPUT_ERRORS as exc:
-            _die(f"subtract-buffer failed: {exc}")
-        print(
-            json.dumps(
-                {
-                    "points": int(result.q.size),
-                    "alpha": result.alpha,
-                    "alpha_uncertainty": result.alpha_uncertainty,
-                    "high_q_residual_mean": result.high_q_residual_mean,
-                    "high_q_check_passed": result.high_q_check_passed,
-                },
-                ensure_ascii=False,
-            )
-        )
-        return
-
-    if args.command == "subtract-fluorescence":
-        try:
-            sample = _normalize_q_profile(
-                read_external_1d_profile(args.sample), profile_label="sample"
-            )
-            high_q_window = None
-            if args.qmin is not None or args.qmax is not None:
-                if args.qmin is None or args.qmax is None:
-                    raise ValueError("--qmin and --qmax must be provided together")
-                high_q_window = (args.qmin, args.qmax)
-            q_fluo = i_fluo = err_fluo = None
-            fluo_profile = None
-            if args.fluorescence is not None:
-                fluo_profile = _normalize_q_profile(
-                    read_external_1d_profile(args.fluorescence),
-                    profile_label="fluorescence",
-                )
-                q_fluo = fluo_profile["x"]
-                i_fluo = profile_intensity(fluo_profile)
-                err_fluo = profile_uncertainty(fluo_profile)
-            result = subtract_fluorescence(
-                sample["x"],
-                profile_intensity(sample),
-                profile_uncertainty(sample),
-                sample_profile=sample,
-                method=args.method,
-                f0=args.f0,
-                f0_uncertainty=args.f0_uncertainty,
-                beta=args.beta,
-                beta_uncertainty=args.beta_uncertainty,
-                high_q_window=high_q_window,
-                q_fluorescence=q_fluo,
-                i_fluorescence=i_fluo,
-                err_fluorescence=err_fluo,
-                fluorescence_profile=fluo_profile,
-            )
-        except _EXPECTED_INPUT_ERRORS as exc:
-            _die(f"subtract-fluorescence failed: {exc}")
-        print(
-            json.dumps(
-                {
-                    "points": int(result.q.size),
-                    "method": result.method,
-                    "beta": result.beta,
-                    "beta_uncertainty": result.beta_uncertainty,
-                    "f0": result.f0,
-                    "f0_uncertainty": result.f0_uncertainty,
-                    "high_q_residual_mean": result.high_q_residual_mean,
-                    "high_q_check_passed": result.high_q_check_passed,
-                    "high_q_points": result.high_q_points,
-                    "negative_fraction": result.negative_fraction,
-                },
-                ensure_ascii=False,
-            )
-        )
-        return
-
-    if args.command in {"bl19b2-abs2d", "bl19b2-abs2d-v1-legacy"}:
-        from .workflows.bl19b2_abs2d import BL19B2Abs2DConfig, run_bl19b2_abs2d
-
-        if args.command == "bl19b2-abs2d-v1-legacy" and (
-            args.monitor_mode is None
-            or (args.mu is None and args.sample_thickness_cm is None)
-        ):
-            print(
-                "Legacy v1 migration requires explicit monitor and thickness semantics. "
-                "Provide --monitor-mode/--mu/--sample-thickness-cm, or explicitly select "
-                "--legacy-assume-monitor-rate and --legacy-assume-mu-20-2.",
-                file=sys.stderr,
-            )
-            raise SystemExit(2)
-
-        out = run_bl19b2_abs2d(
-            BL19B2Abs2DConfig(
-                input_root=args.input_root,
-                poni_path=args.poni,
-                pydidas_cali_yaml=args.pydidas_cali_yaml,
-                mask_path=args.mask,
-                dark_path=args.dark,
-                background_path=args.background,
-                standard_path=args.standard,
-                direct_path=args.direct_beam,
-                output_root=args.output_root,
-                include_manifest_path=args.include_manifest,
-                thickness_derivation_path=args.thickness_derivation_json,
-                mu_cm_inv=args.mu,
-                sample_thickness_cm=args.sample_thickness_cm,
-                monitor_mode=args.monitor_mode,
-                transmission_abs_uncertainty=args.transmission_abs_uncertainty,
-                monitor_relative_standard_uncertainty=(
-                    args.monitor_relative_standard_uncertainty
-                ),
-                sample_thickness_relative_standard_uncertainty=(
-                    args.sample_thickness_relative_standard_uncertainty
-                ),
-                standard_thickness_relative_standard_uncertainty=(
-                    args.standard_thickness_relative_standard_uncertainty
-                ),
-                standard_transmission_abs_uncertainty=(
-                    args.standard_transmission_abs_uncertainty
-                ),
-                standard_monitor_relative_standard_uncertainty=(
-                    args.standard_monitor_relative_standard_uncertainty
-                ),
-                calibration_background_monitor_relative_standard_uncertainty=(
-                    args.calibration_background_monitor_relative_standard_uncertainty
-                ),
-                system_coverage_factor=args.system_coverage_factor,
-                mu_relative_standard_uncertainty=args.mu_relative_standard_uncertainty,
-                alpha_standard_uncertainty=args.alpha_standard_uncertainty,
-                alpha=args.alpha,
-                q_window=(args.qmin, args.qmax),
-                npt=args.npt,
-                dtype=args.dtype,
-                dry_run=args.dry_run,
-                max_frames=args.max_frames,
-                overwrite=args.overwrite,
-                write_preview=not args.no_preview,
-                standard_thickness_cm=args.standard_thickness_cm,
-                standard_key=args.standard_key,
-                correct_solid_angle_for_k=args.correct_solid_angle_for_k,
-                polarization_factor=args.polarization_factor,
-                dark_hot_pixel_threshold=args.dark_hot_pixel_threshold,
-            )
-        )
-        print(json.dumps(out, ensure_ascii=False))
-        if out.get("status") in {"partial", "failed"}:
-            raise SystemExit(1)
-        return
-
-    if args.command == "discover":
-        from .core.discovery import discover_dataset
-
-        try:
-            summary = discover_dataset(
-                args.root,
-                recursive=not args.no_recursive,
-                read_headers=not args.no_headers,
-                session_gap_minutes=args.session_gap_minutes,
-            )
-            payload = summary.to_dict()
-            text = json.dumps(payload, indent=2, ensure_ascii=False)
-            if args.json_out is not None:
-                args.json_out.parent.mkdir(parents=True, exist_ok=True)
-                args.json_out.write_text(text + "\n", encoding="utf-8")
-        except _EXPECTED_INPUT_ERRORS as exc:
-            _die(f"discover failed: {exc}")
-        print(text)
-        return
-
-    if args.command == "profile-inspect":
-        from .core.calibration_profile import CalibrationProfile
-
-        try:
-            if args.profile is not None:
-                profile = CalibrationProfile.load(args.profile, verify_files=args.verify_files)
-            else:
-                profile = CalibrationProfile.from_calibration_record(args.from_record)
-            payload = profile.to_dict()
-        except _EXPECTED_INPUT_ERRORS as exc:
-            _die(f"profile-inspect failed: {exc}")
-        print(json.dumps(payload, indent=2, ensure_ascii=False))
-        return
-
-    if args.command == "calibrate-1d-batch":
-        from .core.calibration_engine import CalibrationSession
-        from .core.calibration_profile import CalibrationProfile
-        from .core.execution_policy import RunPolicy
-
-        try:
-            if args.profile is not None:
-                session = CalibrationSession.from_profile_file(args.profile)
-            else:
-                session = CalibrationSession(
-                    CalibrationProfile(name="cli_adhoc_1d", k_factor=args.k_factor)
-                )
-            fluo_window = None
-            if args.fluorescence_qmin is not None or args.fluorescence_qmax is not None:
-                if args.fluorescence_qmin is None or args.fluorescence_qmax is None:
-                    raise ValueError(
-                        "--fluorescence-qmin and --fluorescence-qmax must be provided together"
-                    )
-                fluo_window = (args.fluorescence_qmin, args.fluorescence_qmax)
-            formats = [tok.strip() for tok in str(args.formats).split(",") if tok.strip()]
-            policy = RunPolicy(
-                resume_enabled=not args.overwrite,
-                overwrite_existing=bool(args.overwrite),
-            )
-            summary = session.calibrate_1d_batch(
-                args.inputs,
-                args.output_dir,
-                sample_thickness_cm=args.thickness_cm,
-                apply_thickness=not args.thickness_already_applied,
-                declared_intensity_state=args.intensity_state,
-                buffer_path=args.buffer,
-                buffer_alpha=args.buffer_alpha,
-                buffer_alpha_uncertainty=args.buffer_alpha_uncertainty,
-                fluorescence_method=args.fluorescence_method,
-                fluorescence_f0=args.fluorescence_f0,
-                fluorescence_f0_uncertainty=args.fluorescence_f0_uncertainty,
-                fluorescence_beta=args.fluorescence_beta,
-                fluorescence_beta_uncertainty=args.fluorescence_beta_uncertainty,
-                fluorescence_high_q_window=fluo_window,
-                fluorescence_path=args.fluorescence,
-                output_formats=formats,
-                policy=policy,
-                workers=args.workers,
-            )
-        except _EXPECTED_INPUT_ERRORS as exc:
-            _die(f"calibrate-1d-batch failed: {exc}")
-        print(json.dumps(summary.to_dict(), ensure_ascii=False))
-        if summary.failed > 0 or summary.rejected > 0:
-            raise SystemExit(1)
-        return
-
-    if args.command == "calibrate-2d-batch":
-        from .core.calibration_engine import CalibrationSession
-        from .core.execution_policy import RunPolicy
-
-        try:
-            session = CalibrationSession.from_profile_file(args.profile)
-            fluo_window = None
-            if args.fluorescence_qmin is not None or args.fluorescence_qmax is not None:
-                if args.fluorescence_qmin is None or args.fluorescence_qmax is None:
-                    raise ValueError(
-                        "--fluorescence-qmin and --fluorescence-qmax must be provided together"
-                    )
-                fluo_window = (args.fluorescence_qmin, args.fluorescence_qmax)
-            formats = [tok.strip() for tok in str(args.formats).split(",") if tok.strip()]
-            policy = RunPolicy(
-                resume_enabled=not args.overwrite,
-                overwrite_existing=bool(args.overwrite),
-            )
-            summary = session.calibrate_2d_batch(
-                args.inputs,
-                args.output_dir,
-                backgrounds=args.background,
-                darks=args.dark,
-                poni_path=args.poni,
-                mask_path=args.mask,
-                flat_path=args.flat,
-                sample_thickness_cm=args.thickness_cm,
-                mu_cm_inv=args.mu,
-                prefer_same_session=not args.no_prefer_same_session,
-                export_1d=not args.no_export_1d,
-                export_2d=bool(args.export_2d),
-                output_formats=formats,
-                cal2d_dtype=args.cal2d_dtype,
-                cal2d_apply_flat=bool(args.cal2d_apply_flat),
-                fluorescence_method=args.fluorescence_method,
-                fluorescence_f0=args.fluorescence_f0,
-                fluorescence_beta=args.fluorescence_beta,
-                fluorescence_high_q_window=fluo_window,
-                policy=policy,
-                workers=args.workers,
-            )
-        except _EXPECTED_INPUT_ERRORS as exc:
-            _die(f"calibrate-2d-batch failed: {exc}")
-        print(json.dumps(summary.to_dict(), ensure_ascii=False))
-        if summary.failed > 0 or summary.rejected > 0:
-            raise SystemExit(1)
-        return
+    handler = _COMMAND_HANDLERS[args.command]
+    try:
+        handler(args)
+    except _EXPECTED_INPUT_ERRORS as exc:
+        _die(f"{args.command} failed: {exc}")
 
 
 if __name__ == "__main__":

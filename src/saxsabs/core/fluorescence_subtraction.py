@@ -22,6 +22,19 @@ from enum import Enum
 
 import numpy as np
 
+from saxsabs.core._profile_math import (
+    as_1d_float_array as _as_1d_float_array,
+    evaluate_high_q_residual as _residual_diagnostics,
+    interpolate_on_grid as _interpolate_on_grid,
+    interpolate_variance_on_grid as _interpolate_variance_on_grid,
+    prepare_source_grid as _prepare_source_grid,
+    prepare_variance_grid as _prepare_variance_grid,
+    square_uncertainty as _square_uncertainty,
+    validate_optional_uncertainty_array,
+    validate_q_window as _validate_window,
+    window_mask as _window_mask,
+)
+from saxsabs.core._validation import is_bool_like
 from saxsabs.core.intensity_state import require_absolute_input_for_fluorescence_subtraction
 
 DEFAULT_RESIDUAL_WINDOW = (0.15, 0.25)
@@ -79,41 +92,20 @@ def parse_fluorescence_method(method: object) -> FluorescenceMethod:
     return parsed
 
 
-def _as_1d_float_array(
-    name: str, values: np.ndarray | None, *, require_finite: bool = True
-) -> np.ndarray:
-    if values is None:
-        raise ValueError(f"{name} is required")
-    arr = np.asarray(values, dtype=np.float64)
-    if arr.ndim != 1:
-        raise ValueError(f"{name} must be a 1-D array")
-    if arr.size == 0:
-        raise ValueError(f"{name} must not be empty")
-    if require_finite and not np.all(np.isfinite(arr)):
-        raise ValueError(f"{name} contains non-finite values")
-    return arr
-
-
 def _optional_nonnegative_uncertainty(name: str, value: float | None) -> float | None:
     if value is None:
         return None
+    if is_bool_like(value):
+        raise ValueError(f"{name} must be finite and >= 0")
     out = float(value)
     if not np.isfinite(out) or out < 0:
         raise ValueError(f"{name} must be finite and >= 0")
     return out
 
 
-def _square_uncertainty(name: str, values: np.ndarray | float) -> np.ndarray:
-    """Square uncertainty values without exposing floating-point overflow."""
-
-    with np.errstate(over="ignore", invalid="ignore"):
-        squared = np.square(values)
-    if np.any(np.isinf(squared)):
-        raise ValueError(f"{name} uncertainty propagation overflowed")
-    return np.asarray(squared, dtype=np.float64)
-
-
 def _validate_beta(beta: float) -> float:
+    if is_bool_like(beta):
+        raise ValueError("Fluorescence scale factor beta must be finite and > 0")
     value = float(beta)
     if not np.isfinite(value) or value <= 0:
         raise ValueError("Fluorescence scale factor beta must be finite and > 0")
@@ -121,138 +113,12 @@ def _validate_beta(beta: float) -> float:
 
 
 def _validate_f0(f0: float) -> float:
+    if is_bool_like(f0):
+        raise ValueError("f0 must be finite and >= 0")
     value = float(f0)
     if not np.isfinite(value) or value < 0:
         raise ValueError("f0 must be finite and >= 0")
     return value
-
-
-def _validate_window(
-    window: tuple[float, float] | None, *, name: str
-) -> tuple[float, float] | None:
-    if window is None:
-        return None
-    try:
-        q_lo, q_hi = (float(value) for value in window)
-    except (TypeError, ValueError) as exc:
-        raise ValueError(f"{name} must contain two finite increasing values") from exc
-    if not np.isfinite(q_lo) or not np.isfinite(q_hi) or q_lo >= q_hi:
-        raise ValueError(f"{name} must contain two finite increasing values")
-    return (q_lo, q_hi)
-
-
-def _prepare_source_grid(
-    q_source: np.ndarray,
-    y_source: np.ndarray,
-    *,
-    label: str,
-) -> tuple[np.ndarray, np.ndarray]:
-    order = np.argsort(q_source)
-    q_sorted = q_source[order]
-    y_sorted = y_source[order]
-    uq, inv, counts = np.unique(q_sorted, return_inverse=True, return_counts=True)
-    if uq.size < 2:
-        raise ValueError(f"{label} q grid must contain at least 2 unique points")
-    if uq.size != q_sorted.size:
-        y_sum = np.bincount(inv, weights=y_sorted, minlength=uq.size)
-        y_sorted = y_sum / counts.astype(np.float64)
-        q_sorted = uq
-    return q_sorted, y_sorted
-
-
-def _interpolate_on_grid(
-    q_target: np.ndarray,
-    q_source: np.ndarray,
-    y_source: np.ndarray,
-    *,
-    label: str,
-) -> np.ndarray:
-    q_src, y_src = _prepare_source_grid(q_source, y_source, label=label)
-    tol = max(
-        1e-12,
-        1e-9 * max(abs(q_src[0]), abs(q_src[-1]), abs(q_target).max(initial=0.0)),
-    )
-    if np.min(q_target) < q_src[0] - tol or np.max(q_target) > q_src[-1] + tol:
-        raise ValueError(
-            f"sample q grid extends outside {label} q range "
-            f"({q_src[0]:.6g} to {q_src[-1]:.6g})"
-        )
-    return np.interp(q_target, q_src, y_src)
-
-
-def _prepare_variance_grid(
-    q_source: np.ndarray,
-    sigma_source: np.ndarray,
-    *,
-    label: str,
-) -> tuple[np.ndarray, np.ndarray]:
-    order = np.argsort(q_source)
-    q_sorted = q_source[order]
-    variance_sorted = _square_uncertainty(label, sigma_source[order])
-    uq, inv, counts = np.unique(q_sorted, return_inverse=True, return_counts=True)
-    if uq.size < 2:
-        raise ValueError(f"{label} q grid must contain at least 2 unique points")
-    if uq.size == q_sorted.size:
-        return q_sorted, variance_sorted
-
-    nonfinite_mask = ~np.isfinite(variance_sorted)
-    has_nonfinite = (
-        np.bincount(inv, weights=nonfinite_mask.astype(np.float64), minlength=uq.size) > 0
-    )
-    finite_variances = np.where(nonfinite_mask, 0.0, variance_sorted)
-    group_sums = np.zeros(uq.size, dtype=np.float64)
-    with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
-        np.add.at(group_sums, inv, finite_variances)
-        variance_of_mean = group_sums / np.square(counts.astype(np.float64))
-    if np.any(np.isinf(variance_of_mean[~has_nonfinite])):
-        raise ValueError(f"{label} uncertainty propagation overflowed")
-    variance_of_mean[has_nonfinite] = np.nan
-    return uq, variance_of_mean
-
-
-def _interpolate_variance_on_grid(
-    q_target: np.ndarray,
-    q_source: np.ndarray,
-    sigma_source: np.ndarray,
-    *,
-    label: str,
-) -> np.ndarray:
-    q_src, variance_src = _prepare_variance_grid(q_source, sigma_source, label=label)
-    tol = max(
-        1e-12,
-        1e-9 * max(abs(q_src[0]), abs(q_src[-1]), abs(q_target).max(initial=0.0)),
-    )
-    if np.min(q_target) < q_src[0] - tol or np.max(q_target) > q_src[-1] + tol:
-        raise ValueError(
-            f"sample q grid extends outside {label} q range "
-            f"({q_src[0]:.6g} to {q_src[-1]:.6g})"
-        )
-
-    upper = np.searchsorted(q_src, q_target, side="right")
-    upper = np.clip(upper, 1, q_src.size - 1)
-    lower = upper - 1
-    span = q_src[upper] - q_src[lower]
-    weight_upper = (q_target - q_src[lower]) / span
-    weight_upper = np.clip(weight_upper, 0.0, 1.0)
-    weight_lower = 1.0 - weight_upper
-
-    out = np.full(q_target.shape, np.nan, dtype=np.float64)
-    exact_lower = np.isclose(weight_upper, 0.0, rtol=0.0, atol=1e-14)
-    exact_upper = np.isclose(weight_upper, 1.0, rtol=0.0, atol=1e-14)
-    between = ~(exact_lower | exact_upper)
-    out[exact_lower] = variance_src[lower[exact_lower]]
-    out[exact_upper] = variance_src[upper[exact_upper]]
-    known = between & np.isfinite(variance_src[lower]) & np.isfinite(variance_src[upper])
-    out[known] = (
-        np.square(weight_lower[known]) * variance_src[lower[known]]
-        + np.square(weight_upper[known]) * variance_src[upper[known]]
-    )
-    return out
-
-
-def _window_mask(q: np.ndarray, i: np.ndarray, window: tuple[float, float]) -> np.ndarray:
-    q_lo, q_hi = window
-    return (q >= q_lo) & (q <= q_hi) & np.isfinite(i)
 
 
 def _estimate_high_q_constant(
@@ -271,21 +137,6 @@ def _estimate_high_q_constant(
     if not np.isfinite(estimate) or estimate < 0:
         raise ValueError("estimated fluorescence constant must be finite and >= 0")
     return estimate, n_points
-
-
-def _residual_diagnostics(
-    q: np.ndarray,
-    i_corr: np.ndarray,
-    window: tuple[float, float],
-) -> tuple[float | None, bool | None, int]:
-    mask = _window_mask(q, i_corr, window)
-    n_points = int(mask.sum())
-    if n_points >= 3:
-        residual_mean = float(np.mean(i_corr[mask]))
-        residual_std = float(np.std(i_corr[mask]))
-        check_ok = abs(residual_mean) < 3.0 * max(residual_std, 1e-30)
-        return residual_mean, check_ok, n_points
-    return None, None, n_points
 
 
 def subtract_fluorescence(
@@ -353,17 +204,7 @@ def subtract_fluorescence(
     i_s = _as_1d_float_array("i_abs", i_abs)
     if q_s.shape != i_s.shape:
         raise ValueError("q and i_abs shape mismatch")
-    e_s = (
-        _as_1d_float_array("err_abs", err_abs, require_finite=False)
-        if err_abs is not None
-        else np.full_like(i_s, np.nan)
-    )
-    if e_s.shape != i_s.shape:
-        raise ValueError("err_abs shape mismatch")
-    if np.any(np.isinf(e_s)):
-        raise ValueError("err_abs contains infinite values")
-    if np.any(np.isfinite(e_s) & (e_s < 0)):
-        raise ValueError("err_abs contains negative values")
+    e_s = validate_optional_uncertainty_array("err_abs", err_abs, reference=i_s)
 
     estimate_points = 0
     f_variance: np.ndarray
@@ -428,17 +269,9 @@ def subtract_fluorescence(
             raise ValueError("q_fluorescence and i_fluorescence shape mismatch")
         if np.any(np.isfinite(i_f) & (i_f < 0)):
             raise ValueError("i_fluorescence contains negative values")
-        e_f = (
-            _as_1d_float_array("err_fluorescence", err_fluorescence, require_finite=False)
-            if err_fluorescence is not None
-            else np.full_like(i_f, np.nan)
+        e_f = validate_optional_uncertainty_array(
+            "err_fluorescence", err_fluorescence, reference=i_f
         )
-        if e_f.shape != i_f.shape:
-            raise ValueError("err_fluorescence shape mismatch")
-        if np.any(np.isinf(e_f)):
-            raise ValueError("err_fluorescence contains infinite values")
-        if np.any(np.isfinite(e_f) & (e_f < 0)):
-            raise ValueError("err_fluorescence contains negative values")
         if q_s.shape != q_f.shape or not np.allclose(q_s, q_f, rtol=0.0, atol=1e-8):
             f_profile = _interpolate_on_grid(
                 q_s, q_f, i_f, label="fluorescence"
@@ -466,7 +299,11 @@ def subtract_fluorescence(
     beta_squared = _square_uncertainty("beta", beta_value)
     sample_variance = _square_uncertainty("err_abs", e_s)
     with np.errstate(over="ignore", invalid="ignore"):
-        variance_statistical = sample_variance + beta_squared * f_variance
+        scaled_f_variance = beta_squared * f_variance
+    if np.any(np.isinf(scaled_f_variance)):
+        raise ValueError("fluorescence uncertainty propagation overflowed")
+    with np.errstate(over="ignore", invalid="ignore"):
+        variance_statistical = sample_variance + scaled_f_variance
     if np.any(np.isinf(variance_statistical)):
         raise ValueError("fluorescence uncertainty propagation overflowed")
     if parsed_method is not FluorescenceMethod.MEASURED_PROFILE and f0_uncertainty is None:
@@ -493,7 +330,11 @@ def subtract_fluorescence(
     if diag_window is None:
         diag_window = high_q_window if high_q_window is not None else DEFAULT_RESIDUAL_WINDOW
     residual_mean, check_ok, residual_points = _residual_diagnostics(q_s, i_corr, diag_window)
-    report_points = estimate_points if estimate_points else residual_points
+    report_points = (
+        residual_points
+        if residual_window is not None
+        else (estimate_points if estimate_points else residual_points)
+    )
     finite = np.isfinite(i_corr)
     if finite.any():
         negative_fraction = float(np.mean(i_corr[finite] < 0.0))
@@ -549,6 +390,8 @@ def combine_sequential_standard_uncertainties(
         supplied_arrays += (prev_comb,)
     if any(np.any(np.isinf(values)) for values in supplied_arrays):
         raise ValueError("sequential uncertainty inputs must not contain infinities")
+    if any(np.any(np.isfinite(values) & (values < 0)) for values in supplied_arrays):
+        raise ValueError("sequential uncertainty inputs must not contain negative values")
     if previous_combined is None:
         return stat, nxt
     assert prev_comb is not None
@@ -583,3 +426,22 @@ def combine_sequential_standard_uncertainties(
     )
     combined = np.where(unknown, np.nan, combined)
     return stat, combined
+
+
+__all__ = [
+    "DEFAULT_RESIDUAL_WINDOW",
+    "FluorescenceMethod",
+    "FluorescenceSubtractionResult",
+    "combine_sequential_standard_uncertainties",
+    "parse_fluorescence_method",
+    "subtract_fluorescence",
+    "_as_1d_float_array",
+    "_interpolate_on_grid",
+    "_interpolate_variance_on_grid",
+    "_prepare_source_grid",
+    "_prepare_variance_grid",
+    "_residual_diagnostics",
+    "_square_uncertainty",
+    "_validate_window",
+    "_window_mask",
+]

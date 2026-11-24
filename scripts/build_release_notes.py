@@ -3,20 +3,38 @@
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import re
 from pathlib import Path
+import sys
 
-try:
-    import tomllib
-except ModuleNotFoundError:  # pragma: no cover - exercised by the Python 3.10 CI job
-    import tomli as tomllib
+
+def _load_metadata_helper():
+    if __package__:
+        from . import _metadata
+
+        return _metadata
+    cached = sys.modules.get("_saxsabs_scripts_metadata")
+    if cached is not None:
+        return cached
+    helper_path = Path(__file__).resolve().with_name("_metadata.py")
+    spec = importlib.util.spec_from_file_location("_saxsabs_scripts_metadata", helper_path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load shared metadata helper from {helper_path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+_metadata = _load_metadata_helper()
 
 
 DOI_URL_PATTERN = re.compile(r"https://doi\.org/[0-9]+\.[0-9]+/\S+\Z")
 
 
 def read_concept_doi(pyproject_path: Path) -> str:
-    metadata = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
+    metadata = _metadata.load_pyproject(pyproject_path)
     try:
         doi_url = metadata["project"]["urls"]["Concept DOI"]
     except KeyError as exc:

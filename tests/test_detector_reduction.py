@@ -168,3 +168,19 @@ def test_validate_blank_transmission_is_fail_closed():
         validate_blank_transmission(0.95, tolerance=0.02)
     with pytest.raises(ValueError, match="blank transmission"):
         validate_blank_transmission(None, tolerance=0.02)
+    with pytest.raises(ValueError, match="blank transmission"):
+        validate_blank_transmission(True, tolerance=0.02)
+    with pytest.raises(ValueError, match="alpha"):
+        build_nist_net_image(
+            np.ones((1, 1)),
+            np.ones((1, 1)),
+            np.zeros((1, 1)),
+            sample_exposure_s=1.0,
+            background_exposure_s=1.0,
+            dark_exposure_s=1.0,
+            sample_monitor=1.0,
+            background_monitor=1.0,
+            sample_transmission=0.5,
+            monitor_mode="rate",
+            alpha=True,
+        )

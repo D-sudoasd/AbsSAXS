@@ -8,24 +8,45 @@ dependencies (``pyFAI``, ``fabio``, ``h5py``, ``tifffile``) lazy.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
-from concurrent.futures import ThreadPoolExecutor
-import csv
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
-import io
-import json
-import math
-import os
 from pathlib import Path
 import threading
 import time
 from typing import Any
-import uuid
 
 import numpy as np
 
 from saxsabs.constants import get_reference_data
-from saxsabs.core.buffer_subtraction import subtract_buffer
+from saxsabs.core._atomic import atomic_write_bytes as _atomic_write_bytes
+from saxsabs.core._engine_batch import (
+    resolve_2d_pairings,
+    run_calibrate_1d_batch,
+    run_calibrate_2d_batch,
+    run_preflight_1d,
+    run_preflight_2d,
+)
+from saxsabs.core._engine_io import (
+    DEFAULT_BEER_LAMBERT_MAX_T,
+    DEFAULT_BEER_LAMBERT_MIN_T,
+    DEFAULT_BLANK_TRANSMISSION_TOLERANCE,
+    SUPPORTED_1D_OUTPUT_FORMATS,
+    apply_declared_intensity_state as _apply_declared_intensity_state,
+    beer_lambert_thickness_cm as _beer_lambert_thickness_cm,
+    build_qc_summary as _build_qc_summary,
+    describe_integration_engine as _describe_integration_engine,
+    extract_header_exp_mon_trans as _extract_header_exp_mon_trans,
+    format_1d_table_bytes as _format_1d_table_bytes,
+    normalize_output_formats as _normalize_output_formats,
+    normalize_q_to_angstrom_inv as _normalize_q_to_angstrom_inv,
+    optional_path as _optional_path,
+    resolve_2d_thickness_policy as _resolve_2d_thickness_policy,
+    sanitize_header_comment_text as _sanitize_header_comment_text,
+    validate_workers as _validate_workers,
+    write_1d_outputs as _write_1d_outputs,
+    write_batch_reports as _write_batch_reports,
+)
+from saxsabs.core._validation import coerce_positive_float
 from saxsabs.core.calibration import (
     KFactorEstimationResult,
     SRM3600_CERTIFIED_THICKNESS_CM,
@@ -37,56 +58,16 @@ from saxsabs.core.calibration_context import (
     normalize_standard_key,
 )
 from saxsabs.core.calibration_profile import CalibrationAssetCache, CalibrationProfile
-from saxsabs.core.detector_reduction import (
-    build_nist_net_image,
-    normalize_detector_frame,
-    validate_blank_transmission,
-)
+from saxsabs.core.detector_reduction import build_nist_net_image, validate_blank_transmission
 from saxsabs.core.discovery import (
     DatasetDiscoverySummary,
     DiscoveredAsset,
     ReferencePairing,
-    _extract_detector_header_meta,
-    _header_description_text,
-    _parse_bl19b2_comment_fields,
     discover_dataset,
-    pair_sample_references,
 )
-from saxsabs.core.execution_policy import RunPolicy, resolve_output_path_for_write
-from saxsabs.core.fluorescence_subtraction import (
-    combine_sequential_standard_uncertainties,
-    subtract_fluorescence,
-)
-from saxsabs.core.intensity_state import (
-    IntensityState,
-    require_relative_input_for_absolute_scaling,
-    serialize_correction_ledger,
-)
-from saxsabs.core.preflight import PreflightGateSummary, evaluate_preflight_gate
-from saxsabs.core.session_grouper import cluster_by_acquisition_time
-from saxsabs.io.calibrated2d import (
-    Calibrated2DExportConfig,
-    build_absolute_detector_image,
-    make_sample_id,
-    write_calibrated2d_package,
-)
-from saxsabs.io.detector_images import load_detector_image
-from saxsabs.io.parsers import (
-    canonicalize_q_unit,
-    infer_q_unit_from_column,
-    parse_header_values,
-    profile_intensity,
-    profile_uncertainty,
-    q_axis_kind,
-    read_external_1d_profile,
-)
-from saxsabs.io.writers import write_cansas1d_xml, write_nxcansas_h5
-
-
-SUPPORTED_1D_OUTPUT_FORMATS = ("csv", "tsv", "cansas_xml", "nxcansas_h5")
-DEFAULT_BLANK_TRANSMISSION_TOLERANCE = 0.02
-DEFAULT_BEER_LAMBERT_MIN_T = 0.001
-DEFAULT_BEER_LAMBERT_MAX_T = 0.999
+from saxsabs.core.execution_policy import RunPolicy
+from saxsabs.core.preflight import PreflightGateSummary
+from saxsabs.io.parsers import read_external_1d_profile
 
 
 @dataclass(frozen=True)
@@ -169,293 +150,6 @@ class BatchRunSummary:
             "summary_json_path": str(self.summary_json_path) if self.summary_json_path else None,
             "items": [item.to_dict() for item in self.items],
         }
-
-
-def _atomic_write_bytes(target: Path, data: bytes) -> None:
-    target.parent.mkdir(parents=True, exist_ok=True)
-    tmp = target.with_name(f".{target.name}.{uuid.uuid4().hex}.tmp")
-    try:
-        tmp.write_bytes(data)
-        os.replace(tmp, target)
-    finally:
-        if tmp.exists():
-            try:
-                tmp.unlink()
-            except OSError:
-                pass
-
-
-def _validate_workers(workers: int) -> int:
-    if isinstance(workers, (bool, np.bool_)) or int(workers) < 1:
-        raise ValueError("workers must be an integer >= 1")
-    return min(int(workers), 32)
-
-
-def _normalize_output_formats(output_formats: Sequence[str]) -> tuple[str, ...]:
-    if not output_formats:
-        return ()
-    aliases = {
-        "csv": "csv",
-        "tsv": "tsv",
-        "xml": "cansas_xml",
-        "cansas": "cansas_xml",
-        "cansas_xml": "cansas_xml",
-        "h5": "nxcansas_h5",
-        "hdf5": "nxcansas_h5",
-        "nxcansas": "nxcansas_h5",
-        "nxcansas_h5": "nxcansas_h5",
-    }
-    normalized: list[str] = []
-    for raw in output_formats:
-        token = str(raw).strip().lower().replace("-", "_")
-        if token not in aliases:
-            raise ValueError(
-                f"unsupported output format {raw!r}; expected one of {SUPPORTED_1D_OUTPUT_FORMATS}"
-            )
-        canonical = aliases[token]
-        if canonical not in normalized:
-            normalized.append(canonical)
-    return tuple(normalized)
-
-
-def _normalize_q_to_angstrom_inv(
-    profile: Mapping[str, Any],
-    *,
-    profile_label: str,
-) -> tuple[np.ndarray, str, str]:
-    """Return ``(q_A_inv, original_unit, conversion_tag)`` failing closed on non-Q axes."""
-    x_col = str(profile.get("x_col", "")).strip()
-    axis_kind = q_axis_kind(x_col)
-    if axis_kind == "chi":
-        raise ValueError(f"{profile_label}: chi is an angle axis, not Q")
-    if axis_kind == "two_theta":
-        raise ValueError(f"{profile_label}: 2theta requires an explicit wavelength conversion")
-    if axis_kind != "q":
-        raise ValueError(f"{profile_label}: unsupported or non-Q axis {x_col!r}; expected Q")
-
-    raw_unit = profile.get("x_unit")
-    declared = canonicalize_q_unit(raw_unit) if raw_unit not in (None, "") else None
-    if raw_unit not in (None, "") and declared is None:
-        raise ValueError(f"{profile_label}: unsupported Q unit {raw_unit!r}")
-    inferred = infer_q_unit_from_column(x_col)
-    if declared is not None and inferred is not None and declared != inferred:
-        raise ValueError(f"{profile_label}: Q unit metadata conflicts with column {x_col!r}")
-    source_unit = declared or inferred or "A^-1"
-
-    q = np.asarray(profile["x"], dtype=np.float64)
-    if q.ndim != 1 or q.size < 2 or not np.all(np.isfinite(q)):
-        raise ValueError(f"{profile_label}: Q values must be a finite 1-D array with >= 2 points")
-
-    conversion = "none"
-    if source_unit == "nm^-1":
-        q = q / 10.0
-        conversion = "nm^-1_to_A^-1"
-    elif source_unit == "m^-1":
-        q = q * 1.0e-10
-        conversion = "m^-1_to_A^-1"
-    return q.copy(), source_unit, conversion
-
-
-def _extract_header_exp_mon_trans(
-    header: Mapping[str, Any] | None,
-) -> tuple[float | None, float | None, float | None]:
-    if not header:
-        return None, None, None
-    bl = _parse_bl19b2_comment_fields(_header_description_text(header))
-    exp, mon, trans = parse_header_values(dict(header))
-    return (
-        bl.get("exposure_s") if bl.get("exposure_s") is not None else exp,
-        bl.get("monitor") if bl.get("monitor") is not None else mon,
-        bl.get("transmission") if bl.get("transmission") is not None else trans,
-    )
-
-
-def _beer_lambert_thickness_cm(transmission: float, mu_cm_inv: float) -> float:
-    t = float(transmission)
-    mu = float(mu_cm_inv)
-    if not math.isfinite(t) or t <= 0 or t >= 1:
-        raise ValueError(f"Beer-Lambert transmission must satisfy 0 < T < 1, got {transmission!r}")
-    if not (DEFAULT_BEER_LAMBERT_MIN_T < t < DEFAULT_BEER_LAMBERT_MAX_T):
-        raise ValueError(
-            f"Beer-Lambert thickness is ill-conditioned for T={t:.6g}; supply a fixed thickness"
-        )
-    if not math.isfinite(mu) or mu <= 0:
-        raise ValueError(f"mu_cm_inv must be finite and > 0, got {mu_cm_inv!r}")
-    return -math.log(t) / mu
-
-
-def _format_1d_table_bytes(
-    q: np.ndarray,
-    i_abs: np.ndarray,
-    err_combined: np.ndarray,
-    err_statistical: np.ndarray,
-    *,
-    delimiter: str,
-    provenance: Mapping[str, Any],
-) -> bytes:
-    buf = io.StringIO(newline="")
-    buf.write("# SAXSAbs calibrated absolute 1D SAXS profile\n")
-    for key, value in sorted(provenance.items()):
-        if value is None:
-            buf.write(f"# {key}: null\n")
-        elif isinstance(value, bool):
-            buf.write(f"# {key}: {'true' if value else 'false'}\n")
-        else:
-            buf.write(f"# {key}: {value}\n")
-    writer = csv.writer(buf, delimiter=delimiter, lineterminator="\n")
-    writer.writerow(
-        [
-            "Q_A^-1",
-            "I_abs_cm^-1",
-            "Error_CombinedStandard",
-            "Error_Statistical",
-        ]
-    )
-    for q_v, i_v, ec_v, es_v in zip(q, i_abs, err_combined, err_statistical, strict=True):
-        writer.writerow(
-            [
-                f"{q_v:.10g}",
-                f"{i_v:.10g}",
-                "NaN" if not math.isfinite(ec_v) else f"{ec_v:.10g}",
-                "NaN" if not math.isfinite(es_v) else f"{es_v:.10g}",
-            ]
-        )
-    return buf.getvalue().encode("utf-8")
-
-
-def _write_1d_outputs(
-    *,
-    output_dir: Path,
-    stem: str,
-    q: np.ndarray,
-    i_abs: np.ndarray,
-    err_combined: np.ndarray,
-    err_statistical: np.ndarray,
-    formats: tuple[str, ...],
-    policy: RunPolicy,
-    provenance: dict[str, Any],
-    sample_name: str,
-) -> tuple[dict[str, str], bool]:
-    ext_map = {
-        "csv": (".csv", ","),
-        "tsv": (".tsv", "\t"),
-        "cansas_xml": (".xml", ""),
-        "nxcansas_h5": (".h5", ""),
-    }
-    base_targets = {fmt: output_dir / f"{stem}_abs1d{ext_map[fmt][0]}" for fmt in formats}
-    if formats and all(policy.should_skip_existing(target.exists()) for target in base_targets.values()):
-        return {fmt: str(path) for fmt, path in base_targets.items()}, True
-
-    written: dict[str, str] = {}
-    writer_meta = {
-        "title": f"{sample_name} absolute SAXS profile",
-        "sample_name": sample_name,
-        "intensity_state": IntensityState.ABSOLUTE_CM_INV.value,
-        "intensity_unit": "1/cm",
-        "operator_provenance": dict(provenance),
-    }
-    for fmt in formats:
-        target = resolve_output_path_for_write(base_targets[fmt], policy)
-        if fmt in {"csv", "tsv"}:
-            data = _format_1d_table_bytes(
-                q,
-                i_abs,
-                err_combined,
-                err_statistical,
-                delimiter=ext_map[fmt][1],
-                provenance=provenance,
-            )
-            _atomic_write_bytes(target, data)
-            written[fmt] = str(target)
-        elif fmt == "cansas_xml":
-            written[fmt] = str(
-                write_cansas1d_xml(target, q, i_abs, err=err_combined, metadata=writer_meta)
-            )
-        elif fmt == "nxcansas_h5":
-            written[fmt] = str(
-                write_nxcansas_h5(target, q, i_abs, err=err_combined, metadata=writer_meta)
-            )
-    return written, False
-
-
-def _build_qc_summary(items: Sequence[BatchItemReport]) -> dict[str, Any]:
-    neg_fracs = [
-        item.negative_fraction
-        for item in items
-        if item.status == "success" and item.negative_fraction is not None
-    ]
-    warn_items = sum(1 for item in items if item.warnings)
-    total_warnings = sum(len(item.warnings) for item in items)
-    sessions = sorted({item.group_id for item in items if item.group_id})
-    return {
-        "warning_items": warn_items,
-        "total_warnings": total_warnings,
-        "sessions_seen": sessions,
-        "session_count": len(sessions),
-        "max_negative_fraction": max(neg_fracs) if neg_fracs else None,
-        "mean_negative_fraction": float(np.mean(neg_fracs)) if neg_fracs else None,
-        "high_negative_fraction_count": sum(1 for val in neg_fracs if val > 0.2),
-    }
-
-
-def _write_batch_reports(
-    output_dir: Path,
-    summary: BatchRunSummary,
-) -> tuple[Path, Path]:
-    output_dir.mkdir(parents=True, exist_ok=True)
-    manifest_path = output_dir / "batch_manifest.csv"
-    summary_path = output_dir / "batch_summary.json"
-
-    buf = io.StringIO(newline="")
-    fieldnames = [
-        "source_path",
-        "status",
-        "thickness_cm",
-        "norm_factor",
-        "background_path",
-        "dark_path",
-        "group_id",
-        "q_points",
-        "negative_fraction",
-        "outputs",
-        "warnings",
-        "error",
-        "elapsed_seconds",
-    ]
-    writer = csv.DictWriter(buf, fieldnames=fieldnames, lineterminator="\n")
-    writer.writeheader()
-    for item in summary.items:
-        writer.writerow(
-            {
-                "source_path": str(item.source_path),
-                "status": item.status,
-                "thickness_cm": "" if item.thickness_cm is None else f"{item.thickness_cm:.10g}",
-                "norm_factor": "" if item.norm_factor is None else f"{item.norm_factor:.10g}",
-                "background_path": item.background_path or "",
-                "dark_path": item.dark_path or "",
-                "group_id": item.group_id or "",
-                "q_points": "" if item.q_points is None else str(item.q_points),
-                "negative_fraction": (
-                    "" if item.negative_fraction is None else f"{item.negative_fraction:.6g}"
-                ),
-                "outputs": json.dumps(item.output_paths, sort_keys=True),
-                "warnings": " | ".join(item.warnings),
-                "error": item.error or "",
-                "elapsed_seconds": f"{item.elapsed_seconds:.6f}",
-            }
-        )
-    _atomic_write_bytes(manifest_path, buf.getvalue().encode("utf-8"))
-
-    final_payload = replace(
-        summary,
-        manifest_path=manifest_path,
-        summary_json_path=summary_path,
-    ).to_dict()
-    _atomic_write_bytes(
-        summary_path,
-        (json.dumps(final_payload, indent=2, ensure_ascii=False) + "\n").encode("utf-8"),
-    )
-    return manifest_path, summary_path
 
 
 class CalibrationSession:
@@ -541,7 +235,9 @@ class CalibrationSession:
         )
         canonical_std = normalize_standard_key(standard_key)
         std_thk = SRM3600_CERTIFIED_THICKNESS_CM if canonical_std == "SRM3600" else None
-        thickness_mode = "beer_lambert" if (sample_thickness_cm is None and mu_cm_inv is not None) else "fixed"
+        thickness_mode = (
+            "beer_lambert" if (sample_thickness_cm is None and mu_cm_inv is not None) else "fixed"
+        )
         profile = CalibrationProfile(
             name=name or f"{summary.root.name}_session",
             description=f"Auto-discovered calibration profile for {summary.root.name}",
@@ -590,6 +286,38 @@ class CalibrationSession:
     def save_profile(self, path: str | Path, *, overwrite: bool = False) -> Path:
         """Persist the current session profile to JSON."""
         return self._profile.save(path, overwrite=overwrite)
+
+    def _finalize_batch_run(
+        self,
+        *,
+        mode: str,
+        profile_fp: str,
+        k_val: float,
+        out_root: Path,
+        results: list[BatchItemReport],
+        started: float,
+        workers_used: int,
+    ) -> BatchRunSummary:
+        elapsed = time.perf_counter() - started
+        summary = BatchRunSummary(
+            mode=mode,
+            profile_name=self._profile.name,
+            profile_fingerprint=profile_fp,
+            k_factor=k_val,
+            output_dir=out_root,
+            total=len(results),
+            succeeded=sum(1 for r in results if r.status == "success"),
+            skipped=sum(1 for r in results if r.status == "skipped_existing"),
+            failed=sum(1 for r in results if r.status == "failed"),
+            rejected=sum(1 for r in results if r.status == "rejected"),
+            elapsed_seconds=elapsed,
+            workers_used=workers_used,
+            cache_stats=self._cache.stats(),
+            qc_summary=_build_qc_summary(results),
+            items=tuple(results),
+        )
+        manifest_path, summary_json_path = _write_batch_reports(out_root, summary)
+        return replace(summary, manifest_path=manifest_path, summary_json_path=summary_json_path)
 
     def _resolve_reference_curve(
         self,
@@ -657,6 +385,9 @@ class CalibrationSession:
         mask_path: str | Path | None = None,
         flat_path: str | Path | None = None,
         standard_thickness_cm: float | None = None,
+        q_ref: np.ndarray | None = None,
+        i_ref: np.ndarray | None = None,
+        i_ref_standard_uncertainty: np.ndarray | None = None,
         coverage_factor: float | None = None,
         parallelism_relative_tolerance: float | None = None,
         blank_transmission_tolerance: float = DEFAULT_BLANK_TRANSMISSION_TOLERANCE,
@@ -664,13 +395,13 @@ class CalibrationSession:
         integrator: Any | None = None,
     ) -> KFactorEstimationResult:
         """Calibrate K from 2D standard, NIST blank, dark, and geometry files."""
-        std_file = Path(standard_path or self._profile.standard_path or "")
-        bg_file = Path(background_path or self._profile.background_path or "")
-        dark_file = Path(dark_path or self._profile.dark_path or "")
-        poni_file = Path(poni_path or self._profile.poni_path or "")
-        if not str(std_file).strip() or not str(bg_file).strip() or not str(dark_file).strip():
+        std_file = _optional_path(standard_path, self._profile.standard_path)
+        bg_file = _optional_path(background_path, self._profile.background_path)
+        dark_file = _optional_path(dark_path, self._profile.dark_path)
+        poni_file = _optional_path(poni_path, self._profile.poni_path)
+        if std_file is None or bg_file is None or dark_file is None:
             raise ValueError("standard_path, background_path, and dark_path are required")
-        if integrator is None and not str(poni_file).strip():
+        if integrator is None and poni_file is None:
             raise ValueError("poni_path or an explicit integrator is required for 2D calibration")
 
         std_loaded = self._cache.get_detector_image(
@@ -719,23 +450,17 @@ class CalibrationSession:
         if eff_bg_trans is not None:
             validate_blank_transmission(eff_bg_trans, tolerance=blank_transmission_tolerance)
 
-        eff_std_thk = (
+        eff_std_thk_raw = (
             standard_thickness_cm
             if standard_thickness_cm is not None
             else self._profile.standard_thickness_cm
         )
-        if eff_std_thk is None:
+        if eff_std_thk_raw is None:
             raise ValueError("standard_thickness_cm is required for 2D calibration")
-        eff_std_thk = float(eff_std_thk)
-        if not math.isfinite(eff_std_thk) or eff_std_thk <= 0:
-            raise ValueError("standard_thickness_cm must be finite and > 0")
+        eff_std_thk = coerce_positive_float("standard_thickness_cm", eff_std_thk_raw)
 
-        eff_mask_path = Path(mask_path) if mask_path is not None else (
-            Path(self._profile.mask_path) if self._profile.mask_path else None
-        )
-        eff_flat_path = Path(flat_path) if flat_path is not None else (
-            Path(self._profile.flat_path) if self._profile.flat_path else None
-        )
+        eff_mask_path = _optional_path(mask_path, self._profile.mask_path)
+        eff_flat_path = _optional_path(flat_path, self._profile.flat_path)
         mask_arr = (
             self._load_mask_array(eff_mask_path, open_image_fn=open_image_fn)
             if eff_mask_path is not None
@@ -763,23 +488,30 @@ class CalibrationSession:
             alpha=self._profile.alpha,
         )
 
-        ai = integrator if integrator is not None else self._cache.get_integrator(poni_file)
-        q, i_rel = self._integrate_2d_image(
-            ai,
-            net.image,
-            npt=self._profile.npt,
-            mask=mask_arr,
-            flat=flat_arr,
+        if integrator is not None:
+            ai = integrator
+        else:
+            assert poni_file is not None
+            ai = self._cache.get_integrator(poni_file)
+        q, i_rel, integration_method, integration_engine_version = (
+            self._integrate_2d_image_with_meta(
+                ai,
+                net.image,
+                npt=self._profile.npt,
+                mask=mask_arr,
+                flat=flat_arr,
+            )
         )
         i_per_cm = i_rel / eff_std_thk
 
-        ref_q, ref_i = self._resolve_reference_curve(None, None)
+        ref_q, ref_i = self._resolve_reference_curve(q_ref, i_ref)
         result = estimate_k_factor_robust(
             q_meas=q,
             i_meas_per_cm=i_per_cm,
             q_ref=ref_q,
             i_ref=ref_i,
             q_window=self._profile.q_window,
+            i_ref_standard_uncertainty=i_ref_standard_uncertainty,
             coverage_factor=coverage_factor,
             standard_thickness_cm=eff_std_thk,
             parallelism_relative_tolerance=parallelism_relative_tolerance,
@@ -787,8 +519,8 @@ class CalibrationSession:
 
         poni_sha = (
             self._cache.get_file_sha256(poni_file)
-            if str(poni_file).strip() and poni_file.is_file()
-            else self._profile.poni_sha256
+            if poni_file is not None and poni_file.is_file()
+            else (self._profile.poni_sha256 if poni_file is None else None)
         )
         mask_sha = (
             self._cache.get_file_sha256(eff_mask_path)
@@ -815,6 +547,8 @@ class CalibrationSession:
             bg_trans=eff_bg_trans,
             dark_exp=eff_dark_exp,
             std_thk=eff_std_thk,
+            integration_method=integration_method,
+            integration_engine_version=integration_engine_version,
         )
         self._profile = self._profile.with_calibration(
             k_factor=result.k_factor,
@@ -823,8 +557,9 @@ class CalibrationSession:
             k_standard_uncertainty=result.k_standard_uncertainty,
             k_expanded_uncertainty=result.k_expanded_uncertainty,
             coverage_factor=result.coverage_factor,
+            standard_thickness_cm=eff_std_thk,
             calibration_context=ctx,
-            poni_path=poni_file if str(poni_file).strip() else None,
+            poni_path=poni_file,
             poni_sha256=poni_sha,
             mask_path=eff_mask_path,
             mask_sha256=mask_sha,
@@ -853,6 +588,8 @@ class CalibrationSession:
         bg_trans: float | None,
         dark_exp: float,
         std_thk: float,
+        integration_method: str | None = None,
+        integration_engine_version: str | None = None,
     ) -> CalibrationContext | None:
         if poni_sha is None:
             return None
@@ -883,7 +620,7 @@ class CalibrationSession:
             standard_exposure_s=std_exp,
             background_monitors=(bg_mon,) if bg_sha else (),
             background_transmissions=(
-                (min(bg_trans, 1.0),) if bg_sha and bg_trans is not None else ()
+                (float(bg_trans),) if bg_sha and bg_trans is not None else ()
             ),
             background_exposure_s=(bg_exp,) if bg_sha else (),
             dark_exposure_s=(dark_exp,) if dark_sha else (),
@@ -895,6 +632,8 @@ class CalibrationSession:
             background_scale_alpha=self._profile.alpha,
             background_composition_rule="single_nist_blank_t_eq_1",
             integration_unit="q_A^-1",
+            integration_method=integration_method,
+            integration_engine_version=integration_engine_version,
             integration_npt=self._profile.npt,
             robust_estimator="median_mad_ratio",
             robust_mad_multiplier=3.0,
@@ -917,7 +656,7 @@ class CalibrationSession:
         )
         return (np.asarray(loaded.data) != 0).astype(np.uint8)
 
-    def _integrate_2d_image(
+    def _integrate_2d_image_with_meta(
         self,
         ai: Any,
         image: np.ndarray,
@@ -925,7 +664,7 @@ class CalibrationSession:
         npt: int,
         mask: np.ndarray | None,
         flat: np.ndarray | None,
-    ) -> tuple[np.ndarray, np.ndarray]:
+    ) -> tuple[np.ndarray, np.ndarray, str, str]:
         kwargs: dict[str, Any] = {
             "unit": "q_A^-1",
             "correctSolidAngle": bool(self._profile.correct_solid_angle),
@@ -936,7 +675,8 @@ class CalibrationSession:
         }
         if self._profile.polarization_factor is not None:
             kwargs["polarization_factor"] = float(self._profile.polarization_factor)
-        with self._integrator_lock:
+        lock = self._cache.get_integrator_lock(ai) or self._integrator_lock
+        with lock:
             res = ai.integrate1d(image, int(npt), **kwargs)
         q_raw = res.radial if hasattr(res, "radial") else res[0]
         i_raw = res.intensity if hasattr(res, "intensity") else res[1]
@@ -944,6 +684,21 @@ class CalibrationSession:
         intensity = np.asarray(i_raw, dtype=np.float64)
         if q.ndim != 1 or intensity.ndim != 1 or q.shape != intensity.shape:
             raise ValueError("2D integration returned mismatched 1D arrays")
+        method_str, engine_version = _describe_integration_engine(ai, res)
+        return q, intensity, method_str, engine_version
+
+    def _integrate_2d_image(
+        self,
+        ai: Any,
+        image: np.ndarray,
+        *,
+        npt: int,
+        mask: np.ndarray | None,
+        flat: np.ndarray | None,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        q, intensity, _, _ = self._integrate_2d_image_with_meta(
+            ai, image, npt=npt, mask=mask, flat=flat
+        )
         return q, intensity
 
     def preflight_1d(
@@ -955,86 +710,14 @@ class CalibrationSession:
         declared_intensity_state: str | None = None,
     ) -> tuple[PreflightGateSummary, list[dict[str, Any]]]:
         """Validate 1D batch inputs before running absolute-intensity scaling."""
-        paths = [Path(p) for p in inputs]
-        reports: list[dict[str, Any]] = []
-        failed = 0
-        warnings_total = 0
-        risky = 0
-
-        eff_thk = (
-            sample_thickness_cm
-            if sample_thickness_cm is not None
-            else self._profile.sample_thickness_cm
+        return run_preflight_1d(
+            self,
+            inputs,
+            sample_thickness_cm=sample_thickness_cm,
+            apply_thickness=apply_thickness,
+            declared_intensity_state=declared_intensity_state,
+            read_profile_fn=read_external_1d_profile,
         )
-        k_ok = self._profile.is_calibrated
-        thk_ok = (not apply_thickness) or (
-            eff_thk is not None and math.isfinite(float(eff_thk)) and float(eff_thk) > 0
-        )
-
-        for path in paths:
-            item_warnings: list[str] = []
-            try:
-                if not k_ok:
-                    raise ValueError("session profile is not calibrated (missing k_factor)")
-                if not thk_ok:
-                    raise ValueError(
-                        "sample_thickness_cm is required when apply_thickness=True"
-                    )
-                parsed = read_external_1d_profile(path)
-                if declared_intensity_state:
-                    prov = dict(parsed.get("operator_provenance") or {})
-                    prov["intensity_state"] = declared_intensity_state
-                    parsed = {
-                        **parsed,
-                        "intensity_state": declared_intensity_state,
-                        "operator_provenance": prov,
-                    }
-                q_arr, orig_unit, conv = _normalize_q_to_angstrom_inv(
-                    parsed, profile_label=path.name
-                )
-                required_existing = () if apply_thickness else ("thickness",)
-                corrections_to_apply = ("k", "thickness") if apply_thickness else ("k",)
-                require_relative_input_for_absolute_scaling(
-                    parsed,
-                    profile_name=path.name,
-                    corrections_to_apply=corrections_to_apply,
-                    required_existing_corrections=required_existing,
-                )
-                err = profile_uncertainty(parsed)
-                if not np.any(np.isfinite(err)):
-                    item_warnings.append("input_uncertainty_missing_kept_nan")
-                if conv != "none":
-                    item_warnings.append(f"q_converted:{orig_unit}_to_A^-1")
-                if item_warnings:
-                    warnings_total += len(item_warnings)
-                    risky += 1
-                reports.append(
-                    {
-                        "path": str(path),
-                        "status": "ok",
-                        "q_points": int(q_arr.size),
-                        "warnings": item_warnings,
-                        "error": None,
-                    }
-                )
-            except Exception as exc:
-                failed += 1
-                reports.append(
-                    {
-                        "path": str(path),
-                        "status": "failed",
-                        "q_points": None,
-                        "warnings": item_warnings,
-                        "error": str(exc),
-                    }
-                )
-        gate = evaluate_preflight_gate(
-            total_files=len(paths),
-            failed_files=failed,
-            warning_count=warnings_total,
-            risky_files=risky,
-        )
-        return gate, reports
 
     def calibrate_1d_batch(
         self,
@@ -1059,300 +742,29 @@ class CalibrationSession:
         workers: int = 1,
     ) -> BatchRunSummary:
         """Convert a batch of reduced relative 1D profiles to absolute cm^-1 scale."""
-        if not self._profile.is_calibrated or self._profile.k_factor is None:
-            raise ValueError("CalibrationSession requires a calibrated profile (k_factor > 0)")
-        k_val = float(self._profile.k_factor)
-        eff_policy = policy if policy is not None else RunPolicy()
-        eff_workers = _validate_workers(workers)
-        formats = _normalize_output_formats(output_formats)
-        if not formats:
-            raise ValueError("at least one 1D output format is required")
-        out_root = Path(output_dir).expanduser().resolve()
-
-        eff_thk = (
-            sample_thickness_cm
-            if sample_thickness_cm is not None
-            else self._profile.sample_thickness_cm
+        return run_calibrate_1d_batch(
+            self,
+            inputs,
+            output_dir,
+            item_report_cls=BatchItemReport,
+            sample_thickness_cm=sample_thickness_cm,
+            apply_thickness=apply_thickness,
+            declared_intensity_state=declared_intensity_state,
+            buffer_path=buffer_path,
+            buffer_alpha=buffer_alpha,
+            buffer_alpha_uncertainty=buffer_alpha_uncertainty,
+            fluorescence_method=fluorescence_method,
+            fluorescence_f0=fluorescence_f0,
+            fluorescence_f0_uncertainty=fluorescence_f0_uncertainty,
+            fluorescence_beta=fluorescence_beta,
+            fluorescence_beta_uncertainty=fluorescence_beta_uncertainty,
+            fluorescence_high_q_window=fluorescence_high_q_window,
+            fluorescence_path=fluorescence_path,
+            output_formats=output_formats,
+            policy=policy,
+            workers=workers,
+            read_profile_fn=read_external_1d_profile,
         )
-        if apply_thickness:
-            if eff_thk is None or not math.isfinite(float(eff_thk)) or float(eff_thk) <= 0:
-                raise ValueError(
-                    "sample_thickness_cm must be finite and > 0 when apply_thickness=True"
-                )
-            eff_thk = float(eff_thk)
-        else:
-            eff_thk = None
-
-        # Preload optional shared buffer and measured fluorescence profiles ONCE.
-        buffer_data: tuple[np.ndarray, np.ndarray, np.ndarray, dict[str, Any], str] | None = None
-        if buffer_path is not None:
-            buf_path = Path(buffer_path).expanduser().resolve()
-            buf_parsed = read_external_1d_profile(buf_path)
-            buf_q, _, _ = _normalize_q_to_angstrom_inv(buf_parsed, profile_label=buf_path.name)
-            buffer_data = (
-                buf_q,
-                profile_intensity(buf_parsed),
-                profile_uncertainty(buf_parsed),
-                buf_parsed,
-                self._cache.get_file_sha256(buf_path),
-            )
-
-        fluo_method = (
-            fluorescence_method
-            if fluorescence_method is not None
-            else self._profile.fluorescence_method
-        )
-        fluo_f0 = fluorescence_f0 if fluorescence_f0 is not None else self._profile.fluorescence_f0
-        fluo_beta = (
-            float(fluorescence_beta)
-            if fluorescence_beta is not None
-            else self._profile.fluorescence_beta
-        )
-        fluo_window = (
-            fluorescence_high_q_window
-            if fluorescence_high_q_window is not None
-            else self._profile.fluorescence_high_q_window
-        )
-        fluo_profile_data: tuple[np.ndarray, np.ndarray, np.ndarray, dict[str, Any], str] | None = None
-        if fluorescence_path is not None:
-            fp = Path(fluorescence_path).expanduser().resolve()
-            fp_parsed = read_external_1d_profile(fp)
-            fp_q, _, _ = _normalize_q_to_angstrom_inv(fp_parsed, profile_label=fp.name)
-            fluo_profile_data = (
-                fp_q,
-                profile_intensity(fp_parsed),
-                profile_uncertainty(fp_parsed),
-                fp_parsed,
-                self._cache.get_file_sha256(fp),
-            )
-
-        paths = [Path(p) for p in inputs]
-        profile_fp = self._profile.fingerprint()
-        started = time.perf_counter()
-
-        def _process_one(path: Path) -> BatchItemReport:
-            t0 = time.perf_counter()
-            item_warnings: list[str] = []
-            try:
-                parsed = read_external_1d_profile(path)
-                if declared_intensity_state:
-                    prov = dict(parsed.get("operator_provenance") or {})
-                    prov["intensity_state"] = declared_intensity_state
-                    parsed = {
-                        **parsed,
-                        "intensity_state": declared_intensity_state,
-                        "operator_provenance": prov,
-                    }
-                q_arr, orig_q_unit, q_conv = _normalize_q_to_angstrom_inv(
-                    parsed, profile_label=path.name
-                )
-                required_existing = () if apply_thickness else ("thickness",)
-                corrections_to_apply = ("k", "thickness") if apply_thickness else ("k",)
-                assessment = require_relative_input_for_absolute_scaling(
-                    parsed,
-                    profile_name=path.name,
-                    corrections_to_apply=corrections_to_apply,
-                    required_existing_corrections=required_existing,
-                )
-                i_rel = profile_intensity(parsed)
-                err_rel = profile_uncertainty(parsed)
-                scale = k_val / eff_thk if apply_thickness and eff_thk is not None else k_val
-                i_abs = i_rel * scale
-                err_stat = err_rel * scale
-                # Combined uncertainty remains unknown (NaN) because full system
-                # transmission/monitor/thickness budgets are not supplied for external 1D.
-                err_comb = np.full_like(i_abs, np.nan, dtype=np.float64)
-
-                applied_ledger = set(assessment.corrections_applied) | set(corrections_to_apply)
-                abs_profile_meta: dict[str, Any] = {
-                    "intensity_state": IntensityState.ABSOLUTE_CM_INV.value,
-                    "intensity_unit": "1/cm",
-                    "operator_provenance": {
-                        "intensity_state": IntensityState.ABSOLUTE_CM_INV.value,
-                        "intensity_unit": "1/cm",
-                        "corrections_applied": serialize_correction_ledger(applied_ledger),
-                        "do_not_repeat": serialize_correction_ledger(applied_ledger),
-                    },
-                }
-                provenance: dict[str, Any] = {
-                    "calibration_profile_name": self._profile.name,
-                    "calibration_profile_fingerprint": profile_fp,
-                    "k_factor": f"{k_val:.10g}",
-                    "formula_version": self._profile.formula_version,
-                    "monitor_mode": self._profile.monitor_mode,
-                    "intensity_state": IntensityState.ABSOLUTE_CM_INV.value,
-                    "intensity_unit": "1/cm",
-                    "q_unit_original": orig_q_unit,
-                    "q_unit_conversion": q_conv,
-                    "uncertainty_model": "statistical_propagated_combined_unknown_nan",
-                }
-                if eff_thk is not None:
-                    provenance["thickness_cm"] = f"{eff_thk:.10g}"
-                    provenance["thickness_source"] = "configured_fixed_thickness"
-                else:
-                    inherited_prov = parsed.get("operator_provenance") or {}
-                    if "thickness_cm" in inherited_prov:
-                        provenance["thickness_cm"] = inherited_prov["thickness_cm"]
-                    if "thickness_source" in inherited_prov:
-                        provenance["thickness_source"] = inherited_prov["thickness_source"]
-
-                if buffer_data is not None:
-                    prev_stat = err_stat
-                    prev_comb = err_comb
-                    buf_q, buf_i, buf_err, buf_prof, buf_sha = buffer_data
-                    buf_res = subtract_buffer(
-                        q_arr,
-                        i_abs,
-                        prev_stat,
-                        buf_q,
-                        buf_i,
-                        buf_err,
-                        alpha=buffer_alpha,
-                        alpha_uncertainty=buffer_alpha_uncertainty,
-                        sample_profile=abs_profile_meta,
-                        buffer_profile=buf_prof,
-                    )
-                    i_abs = buf_res.i_subtracted
-                    next_stat = (
-                        buf_res.err_statistical
-                        if buf_res.err_statistical is not None
-                        else buf_res.err_subtracted
-                    )
-                    err_stat, err_comb = combine_sequential_standard_uncertainties(
-                        prev_stat,
-                        prev_comb,
-                        next_stat,
-                        buf_res.err_subtracted,
-                    )
-                    applied_ledger.add("buffer")
-                    provenance["buffer_source_name"] = Path(buffer_path).name if buffer_path else ""
-                    provenance["buffer_source_sha256"] = buf_sha
-                    provenance["buffer_alpha"] = f"{buffer_alpha:.10g}"
-                    if buf_res.high_q_check_passed is False:
-                        item_warnings.append("buffer_high_q_residual_check_failed")
-                    abs_profile_meta["operator_provenance"]["corrections_applied"] = (
-                        serialize_correction_ledger(applied_ledger)
-                    )
-                    abs_profile_meta["operator_provenance"]["do_not_repeat"] = (
-                        serialize_correction_ledger(applied_ledger)
-                    )
-
-                if fluo_method is not None:
-                    prev_stat = err_stat
-                    prev_comb = err_comb
-                    fluo_res = subtract_fluorescence(
-                        q_arr,
-                        i_abs,
-                        prev_stat,
-                        sample_profile=abs_profile_meta,
-                        method=fluo_method,
-                        f0=fluo_f0,
-                        f0_uncertainty=fluorescence_f0_uncertainty,
-                        beta=fluo_beta,
-                        beta_uncertainty=fluorescence_beta_uncertainty,
-                        high_q_window=fluo_window,
-                        q_fluorescence=fluo_profile_data[0] if fluo_profile_data else None,
-                        i_fluorescence=fluo_profile_data[1] if fluo_profile_data else None,
-                        err_fluorescence=fluo_profile_data[2] if fluo_profile_data else None,
-                        fluorescence_profile=fluo_profile_data[3] if fluo_profile_data else None,
-                    )
-                    i_abs = fluo_res.i_subtracted
-                    next_stat = (
-                        fluo_res.err_statistical
-                        if fluo_res.err_statistical is not None
-                        else fluo_res.err_subtracted
-                    )
-                    err_stat, err_comb = combine_sequential_standard_uncertainties(
-                        prev_stat,
-                        prev_comb,
-                        next_stat,
-                        fluo_res.err_subtracted,
-                    )
-                    applied_ledger.add("fluorescence")
-                    provenance["fluorescence_method"] = fluo_res.method
-                    provenance["fluorescence_f0"] = f"{fluo_res.f0:.10g}"
-                    provenance["fluorescence_beta"] = f"{fluo_res.beta:.10g}"
-                    if fluo_profile_data is not None and fluorescence_path is not None:
-                        provenance["fluorescence_source_name"] = Path(fluorescence_path).name
-                        provenance["fluorescence_source_sha256"] = fluo_profile_data[4]
-                    if fluo_res.high_q_check_passed is False:
-                        item_warnings.append("fluorescence_high_q_residual_check_failed")
-
-                provenance["corrections_applied"] = serialize_correction_ledger(applied_ledger)
-                provenance["do_not_repeat"] = serialize_correction_ledger(applied_ledger)
-
-                finite_i = i_abs[np.isfinite(i_abs)]
-                neg_frac = (
-                    float(np.count_nonzero(finite_i < 0) / finite_i.size)
-                    if finite_i.size
-                    else None
-                )
-                if neg_frac is not None and neg_frac > 0.2:
-                    item_warnings.append(f"negative_fraction_above_0.2:{neg_frac:.4g}")
-
-                stem = make_sample_id(path.stem, path)
-                written_paths, was_skipped = _write_1d_outputs(
-                    output_dir=out_root,
-                    stem=stem,
-                    q=q_arr,
-                    i_abs=i_abs,
-                    err_combined=err_comb,
-                    err_statistical=err_stat,
-                    formats=formats,
-                    policy=eff_policy,
-                    provenance=provenance,
-                    sample_name=path.stem,
-                )
-                return BatchItemReport(
-                    source_path=path,
-                    status="skipped_existing" if was_skipped else "success",
-                    output_paths=written_paths,
-                    thickness_cm=eff_thk,
-                    q_points=int(q_arr.size),
-                    negative_fraction=neg_frac,
-                    warnings=tuple(item_warnings),
-                    elapsed_seconds=time.perf_counter() - t0,
-                )
-            except Exception as exc:
-                return BatchItemReport(
-                    source_path=path,
-                    status="failed",
-                    thickness_cm=eff_thk,
-                    warnings=tuple(item_warnings),
-                    error=str(exc),
-                    elapsed_seconds=time.perf_counter() - t0,
-                )
-
-        if eff_workers == 1 or len(paths) <= 1:
-            results = [_process_one(path) for path in paths]
-        else:
-            with ThreadPoolExecutor(max_workers=eff_workers) as pool:
-                results = list(pool.map(_process_one, paths))
-
-        elapsed = time.perf_counter() - started
-        succeeded = sum(1 for r in results if r.status == "success")
-        skipped = sum(1 for r in results if r.status == "skipped_existing")
-        failed = sum(1 for r in results if r.status == "failed")
-        rejected = sum(1 for r in results if r.status == "rejected")
-        summary = BatchRunSummary(
-            mode="1d_batch",
-            profile_name=self._profile.name,
-            profile_fingerprint=profile_fp,
-            k_factor=k_val,
-            output_dir=out_root,
-            total=len(results),
-            succeeded=succeeded,
-            skipped=skipped,
-            failed=failed,
-            rejected=rejected,
-            elapsed_seconds=elapsed,
-            workers_used=eff_workers,
-            cache_stats=self._cache.stats(),
-            qc_summary=_build_qc_summary(results),
-            items=tuple(results),
-        )
-        manifest_path, summary_json_path = _write_batch_reports(out_root, summary)
-        return replace(summary, manifest_path=manifest_path, summary_json_path=summary_json_path)
 
     def _resolve_2d_pairings(
         self,
@@ -1361,91 +773,18 @@ class CalibrationSession:
         backgrounds: Sequence[str | Path] | None,
         darks: Sequence[str | Path] | None,
         prefer_same_session: bool,
+        blank_transmission_tolerance: float = DEFAULT_BLANK_TRANSMISSION_TOLERANCE,
         open_image_fn: Callable[[str | Path], Any] | None,
     ) -> tuple[list[ReferencePairing], dict[str, dict[str, Any]]]:
-        bg_list = [Path(p) for p in backgrounds] if backgrounds else (
-            [Path(self._profile.background_path)] if self._profile.background_path else []
-        )
-        dark_list = [Path(p) for p in darks] if darks else (
-            [Path(self._profile.dark_path)] if self._profile.dark_path else []
-        )
-
-        sample_meta_map: dict[str, dict[str, Any]] = {}
-        if len(bg_list) <= 1 and len(dark_list) <= 1:
-            fixed_bg = bg_list[0] if bg_list else None
-            fixed_dark = dark_list[0] if dark_list else None
-            pairings = [
-                ReferencePairing(
-                    sample_path=sp,
-                    background_path=fixed_bg,
-                    dark_path=fixed_dark,
-                    background_score=0.0 if fixed_bg else None,
-                    dark_score=0.0 if fixed_dark else None,
-                    same_session_background=True,
-                    same_session_dark=True,
-                    warnings=(
-                        *(("missing_background_reference",) if fixed_bg is None else ()),
-                        *(("missing_dark_reference",) if fixed_dark is None else ()),
-                    ),
-                )
-                for sp in sample_paths
-            ]
-            return pairings, sample_meta_map
-
-        # Multi-reference smart session-aware pairing.
-        all_paths = [*sample_paths, *bg_list, *dark_list]
-        meta_by_path: dict[str, dict[str, Any]] = {}
-        ts_by_path: dict[str, float] = {}
-        for p in dict.fromkeys(all_paths):
-            meta, _ = _extract_detector_header_meta(p, open_image_fn=open_image_fn)
-            try:
-                mtime = float(p.stat().st_mtime)
-            except OSError:
-                mtime = None
-            ts = meta["acq_timestamp"] if meta["acq_timestamp"] is not None else mtime
-            if ts is not None:
-                ts_by_path[str(p)] = float(ts)
-            meta_by_path[str(p)] = {
-                "path": str(p),
-                "shape": meta["shape"],
-                "exp": meta["exposure_s"],
-                "mon": meta["monitor"],
-                "trans": meta["transmission"],
-                "mtime": ts,
-                "energy_kev": meta["energy_kev"],
-                "distance_mm": meta["distance_mm"],
-                "beam_x_px": meta["beam_x_px"],
-                "beam_y_px": meta["beam_y_px"],
-                "pixel_size_m": meta["pixel_size_m"],
-            }
-
-        groups = cluster_by_acquisition_time(
-            all_paths,
-            use_header_timestamps=True,
-            header_ts_extractor=lambda p: ts_by_path.get(str(p)),
-        )
-        group_by_resolved: dict[str, str] = {}
-        for grp in groups:
-            for member in grp.files:
-                group_by_resolved[str(Path(member).resolve())] = grp.group_id
-        for p_str, rec in meta_by_path.items():
-            rec["group_id"] = group_by_resolved.get(str(Path(p_str).resolve()))
-
-        sample_metas = [meta_by_path[str(p)] for p in sample_paths]
-        bg_metas = [meta_by_path[str(p)] for p in bg_list]
-        dark_metas = [meta_by_path[str(p)] for p in dark_list]
-        for p in sample_paths:
-            sample_meta_map[str(p)] = meta_by_path[str(p)]
-
-        pairings = pair_sample_references(
-            sample_metas,
-            bg_metas,
-            dark_metas,
+        return resolve_2d_pairings(
+            self,
+            sample_paths,
+            backgrounds=backgrounds,
+            darks=darks,
             prefer_same_session=prefer_same_session,
-            enforce_instrument_consistency=True,
-            blank_transmission_tolerance=DEFAULT_BLANK_TRANSMISSION_TOLERANCE,
+            blank_transmission_tolerance=blank_transmission_tolerance,
+            open_image_fn=open_image_fn,
         )
-        return pairings, sample_meta_map
 
     def preflight_2d(
         self,
@@ -1461,151 +800,18 @@ class CalibrationSession:
         open_image_fn: Callable[[str | Path], Any] | None = None,
     ) -> tuple[PreflightGateSummary, list[dict[str, Any]]]:
         """Run fast preflight readiness and pairing validation for a 2D batch."""
-        sample_paths = [
-            item.path if isinstance(item, DiscoveredAsset) else Path(item)
-            for item in samples
-        ]
-        pairings, _ = self._resolve_2d_pairings(
-            sample_paths,
+        return run_preflight_2d(
+            self,
+            samples,
             backgrounds=backgrounds,
             darks=darks,
+            poni_path=poni_path,
+            sample_thickness_cm=sample_thickness_cm,
+            mu_cm_inv=mu_cm_inv,
             prefer_same_session=prefer_same_session,
+            blank_transmission_tolerance=blank_transmission_tolerance,
             open_image_fn=open_image_fn,
         )
-        eff_poni = Path(poni_path or self._profile.poni_path or "")
-        eff_thk = (
-            sample_thickness_cm
-            if sample_thickness_cm is not None
-            else self._profile.sample_thickness_cm
-        )
-        eff_mu = mu_cm_inv if mu_cm_inv is not None else self._profile.mu_cm_inv
-
-        ref_header_cache: dict[Path, tuple[dict[str, Any], str | None]] = {}
-
-        def _get_ref_header(ref_path: Path) -> tuple[dict[str, Any], str | None]:
-            resolved = ref_path.expanduser().resolve()
-            if resolved not in ref_header_cache:
-                if open_image_fn is not None:
-                    loaded = self._cache.get_detector_image(
-                        resolved, dtype=np.float64, open_image_fn=open_image_fn
-                    )
-                    r_exp, r_mon, r_trans = _extract_header_exp_mon_trans(loaded.header)
-                    ref_header_cache[resolved] = (
-                        {
-                            "exposure_s": r_exp,
-                            "monitor": r_mon,
-                            "transmission": r_trans,
-                        },
-                        None,
-                    )
-                else:
-                    ref_header_cache[resolved] = _extract_detector_header_meta(resolved)
-            return ref_header_cache[resolved]
-
-        def _is_positive_finite(value: Any) -> bool:
-            if value is None or isinstance(value, (bool, np.bool_)):
-                return False
-            try:
-                num = float(value)
-            except (TypeError, ValueError):
-                return False
-            return math.isfinite(num) and num > 0.0
-
-        reports: list[dict[str, Any]] = []
-        failed = 0
-        risky = 0
-        warnings_total = 0
-
-        for pair in pairings:
-            item_warnings = list(pair.warnings)
-            try:
-                if not self._profile.is_calibrated:
-                    raise ValueError("session profile is not calibrated (missing k_factor)")
-                if not str(eff_poni).strip() or not eff_poni.is_file():
-                    raise FileNotFoundError(f"PONI file not found: {eff_poni}")
-                if pair.background_path is None or not pair.background_path.is_file():
-                    raise ValueError("no valid background reference matched")
-                if pair.dark_path is None or not pair.dark_path.is_file():
-                    raise ValueError("no valid dark reference matched")
-                if eff_thk is None and eff_mu is None:
-                    raise ValueError("provide either sample_thickness_cm or mu_cm_inv")
-                if not pair.sample_path.is_file():
-                    raise FileNotFoundError(f"sample file not found: {pair.sample_path}")
-
-                meta, warn = _extract_detector_header_meta(
-                    pair.sample_path, open_image_fn=open_image_fn
-                )
-                if warn:
-                    item_warnings.append(warn)
-                if (
-                    not _is_positive_finite(meta["exposure_s"])
-                    or not _is_positive_finite(meta["monitor"])
-                    or not _is_positive_finite(meta["transmission"])
-                ):
-                    raise ValueError(
-                        "sample header missing Exposure_time, monitor, or transmission"
-                    )
-                if float(meta["transmission"]) > 1.0:
-                    raise ValueError(
-                        f"sample transmission out of range (0, 1]: {meta['transmission']}"
-                    )
-
-                bg_meta, bg_warn = _get_ref_header(pair.background_path)
-                if bg_warn:
-                    item_warnings.append(bg_warn)
-                if not _is_positive_finite(bg_meta["exposure_s"]) or not _is_positive_finite(
-                    bg_meta["monitor"]
-                ):
-                    raise ValueError("background header missing Exposure_time or monitor")
-                if bg_meta["transmission"] is not None:
-                    validate_blank_transmission(
-                        bg_meta["transmission"], tolerance=blank_transmission_tolerance
-                    )
-
-                dark_meta, dark_warn = _get_ref_header(pair.dark_path)
-                if dark_warn:
-                    item_warnings.append(dark_warn)
-                if not _is_positive_finite(dark_meta["exposure_s"]):
-                    raise ValueError("dark header missing Exposure_time")
-
-                if eff_thk is None and eff_mu is not None:
-                    _beer_lambert_thickness_cm(meta["transmission"], eff_mu)
-
-                if item_warnings:
-                    warnings_total += len(item_warnings)
-                    risky += 1
-                reports.append(
-                    {
-                        "path": str(pair.sample_path),
-                        "status": "ok",
-                        "background_path": str(pair.background_path),
-                        "dark_path": str(pair.dark_path),
-                        "warnings": item_warnings,
-                        "error": None,
-                    }
-                )
-            except Exception as exc:
-                failed += 1
-                reports.append(
-                    {
-                        "path": str(pair.sample_path),
-                        "status": "failed",
-                        "background_path": (
-                            str(pair.background_path) if pair.background_path else None
-                        ),
-                        "dark_path": str(pair.dark_path) if pair.dark_path else None,
-                        "warnings": item_warnings,
-                        "error": str(exc),
-                    }
-                )
-
-        gate = evaluate_preflight_gate(
-            total_files=len(sample_paths),
-            failed_files=failed,
-            warning_count=warnings_total,
-            risky_files=risky,
-        )
-        return gate, reports
 
     def calibrate_2d_batch(
         self,
@@ -1636,404 +842,57 @@ class CalibrationSession:
         integrator: Any | None = None,
     ) -> BatchRunSummary:
         """Process a batch of 2D detector frames to calibrated 1D profiles and/or 2D packages."""
-        if not self._profile.is_calibrated or self._profile.k_factor is None:
-            raise ValueError("CalibrationSession requires a calibrated profile (k_factor > 0)")
-        if not export_1d and not export_2d:
-            raise ValueError("at least one of export_1d or export_2d must be True")
-        k_val = float(self._profile.k_factor)
-        eff_policy = policy if policy is not None else RunPolicy()
-        eff_workers = _validate_workers(workers)
-        formats = _normalize_output_formats(output_formats) if export_1d else ()
-        if export_1d and not formats:
-            raise ValueError("at least one 1D output format is required when export_1d=True")
-
-        eff_thk = (
-            sample_thickness_cm
-            if sample_thickness_cm is not None
-            else self._profile.sample_thickness_cm
-        )
-        eff_mu = mu_cm_inv if mu_cm_inv is not None else self._profile.mu_cm_inv
-        if eff_thk is not None and eff_mu is not None and sample_thickness_cm is not None and mu_cm_inv is not None:
-            raise ValueError("provide either sample_thickness_cm or mu_cm_inv, not both")
-        if eff_thk is None and eff_mu is None:
-            raise ValueError("provide either sample_thickness_cm or mu_cm_inv")
-        if sample_thickness_cm is not None:
-            eff_mu = None
-        elif mu_cm_inv is not None:
-            eff_thk = None
-        if eff_thk is not None:
-            eff_thk = float(eff_thk)
-            if not math.isfinite(eff_thk) or eff_thk <= 0:
-                raise ValueError("sample_thickness_cm must be finite and > 0")
-        if eff_mu is not None:
-            eff_mu = float(eff_mu)
-            if not math.isfinite(eff_mu) or eff_mu <= 0:
-                raise ValueError("mu_cm_inv must be finite and > 0")
-
-        eff_poni = Path(poni_path or self._profile.poni_path or "")
-        if (export_1d or export_2d) and integrator is None and not str(eff_poni).strip():
-            raise ValueError("poni_path is required for 2D batch processing")
-        if export_2d and (not str(eff_poni).strip() or not eff_poni.is_file()):
-            raise FileNotFoundError(f"PONI file required for calibrated 2D export: {eff_poni}")
-
-        eff_mask_path = Path(mask_path) if mask_path is not None else (
-            Path(self._profile.mask_path) if self._profile.mask_path else None
-        )
-        eff_flat_path = Path(flat_path) if flat_path is not None else (
-            Path(self._profile.flat_path) if self._profile.flat_path else None
-        )
-        mask_arr = (
-            self._load_mask_array(eff_mask_path, open_image_fn=open_image_fn)
-            if eff_mask_path is not None
-            else None
-        )
-        flat_arr = (
-            self._cache.get_detector_image(
-                eff_flat_path, dtype=np.float64, open_image_fn=open_image_fn
-            ).data
-            if eff_flat_path is not None
-            else None
-        )
-        ai = None
-        if export_1d:
-            ai = integrator if integrator is not None else self._cache.get_integrator(eff_poni)
-
-        fluo_method = (
-            fluorescence_method
-            if fluorescence_method is not None
-            else self._profile.fluorescence_method
-        )
-        fluo_f0 = fluorescence_f0 if fluorescence_f0 is not None else self._profile.fluorescence_f0
-        fluo_beta = (
-            float(fluorescence_beta)
-            if fluorescence_beta is not None
-            else self._profile.fluorescence_beta
-        )
-        fluo_window = (
-            fluorescence_high_q_window
-            if fluorescence_high_q_window is not None
-            else self._profile.fluorescence_high_q_window
-        )
-
-        sample_paths = [
-            item.path if isinstance(item, DiscoveredAsset) else Path(item)
-            for item in samples
-        ]
-        pairings, sample_meta_map = self._resolve_2d_pairings(
-            sample_paths,
+        return run_calibrate_2d_batch(
+            self,
+            samples,
+            output_dir,
+            item_report_cls=BatchItemReport,
             backgrounds=backgrounds,
             darks=darks,
+            poni_path=poni_path,
+            mask_path=mask_path,
+            flat_path=flat_path,
+            sample_thickness_cm=sample_thickness_cm,
+            mu_cm_inv=mu_cm_inv,
             prefer_same_session=prefer_same_session,
+            export_1d=export_1d,
+            export_2d=export_2d,
+            output_formats=output_formats,
+            cal2d_dtype=cal2d_dtype,
+            cal2d_apply_flat=cal2d_apply_flat,
+            fluorescence_method=fluorescence_method,
+            fluorescence_f0=fluorescence_f0,
+            fluorescence_beta=fluorescence_beta,
+            fluorescence_high_q_window=fluorescence_high_q_window,
+            blank_transmission_tolerance=blank_transmission_tolerance,
+            policy=policy,
+            workers=workers,
             open_image_fn=open_image_fn,
+            integrator=integrator,
         )
-
-        out_root = Path(output_dir).expanduser().resolve()
-        out_1d_dir = out_root / "profiles_1d" if export_2d else out_root
-        out_2d_dir = out_root / "calibrated_2d"
-        profile_fp = self._profile.fingerprint()
-        started = time.perf_counter()
-
-        def _process_one(pair: ReferencePairing) -> BatchItemReport:
-            t0 = time.perf_counter()
-            item_warnings = list(pair.warnings)
-            group_id = (sample_meta_map.get(str(pair.sample_path)) or {}).get("group_id")
-            try:
-                if pair.background_path is None:
-                    raise ValueError("no background reference matched for sample")
-                if pair.dark_path is None:
-                    raise ValueError("no dark reference matched for sample")
-
-                sample_loaded = load_detector_image(
-                    pair.sample_path, dtype=np.float64, open_image_fn=open_image_fn
-                )
-                bg_loaded = self._cache.get_detector_image(
-                    pair.background_path, dtype=np.float64, open_image_fn=open_image_fn
-                )
-                dark_loaded = self._cache.get_detector_image(
-                    pair.dark_path, dtype=np.float64, open_image_fn=open_image_fn
-                )
-
-                s_exp, s_mon, s_trans = _extract_header_exp_mon_trans(sample_loaded.header)
-                bg_exp, bg_mon, bg_trans = _extract_header_exp_mon_trans(bg_loaded.header)
-                dark_exp, _, _ = _extract_header_exp_mon_trans(dark_loaded.header)
-
-                if s_exp is None or s_mon is None or s_trans is None:
-                    raise ValueError("sample header missing Exposure_time, monitor, or transmission")
-                if bg_exp is None or bg_mon is None:
-                    raise ValueError("background header missing Exposure_time or monitor")
-                if dark_exp is None:
-                    raise ValueError("dark header missing Exposure_time")
-                if bg_trans is not None:
-                    validate_blank_transmission(bg_trans, tolerance=blank_transmission_tolerance)
-
-                thickness = (
-                    eff_thk
-                    if eff_thk is not None
-                    else _beer_lambert_thickness_cm(s_trans, float(eff_mu))
-                )
-                sample_frame = normalize_detector_frame(
-                    sample_loaded.data,
-                    dark_loaded.data,
-                    image_exposure_s=s_exp,
-                    dark_exposure_s=dark_exp,
-                    monitor=s_mon,
-                    transmission=s_trans,
-                    monitor_mode=self._profile.monitor_mode,
-                )
-                bg_frame = self._cache.get_normalized_background(
-                    pair.background_path,
-                    pair.dark_path,
-                    background_exposure_s=bg_exp,
-                    dark_exposure_s=dark_exp,
-                    background_monitor=bg_mon,
-                    monitor_mode=self._profile.monitor_mode,
-                    open_image_fn=open_image_fn,
-                )
-                net_image = sample_frame.image - self._profile.alpha * bg_frame.image
-
-                output_paths: dict[str, str] = {}
-                skipped_1d = False
-                q_points: int | None = None
-                neg_frac: float | None = None
-                sample_id = make_sample_id(pair.sample_path.stem, pair.sample_path)
-
-                if export_1d:
-                    assert ai is not None
-                    abs_for_1d = build_absolute_detector_image(
-                        net_image,
-                        k_val,
-                        thickness,
-                        flat=None,
-                        apply_flat=False,
-                    )
-                    q_arr, i_abs = self._integrate_2d_image(
-                        ai,
-                        abs_for_1d,
-                        npt=self._profile.npt,
-                        mask=mask_arr,
-                        flat=flat_arr,
-                    )
-                    q_points = int(q_arr.size)
-                    err_stat = np.full_like(i_abs, np.nan, dtype=np.float64)
-                    err_comb = np.full_like(i_abs, np.nan, dtype=np.float64)
-                    applied = {
-                        "dark",
-                        "background",
-                        "monitor",
-                        "transmission",
-                        "thickness",
-                        "k",
-                    }
-                    if self._profile.correct_solid_angle:
-                        applied.add("solid_angle")
-                    if self._profile.polarization_factor is not None:
-                        applied.add("polarization")
-                    if flat_arr is not None:
-                        applied.add("flat_field")
-                    provenance: dict[str, Any] = {
-                        "calibration_profile_name": self._profile.name,
-                        "calibration_profile_fingerprint": profile_fp,
-                        "k_factor": f"{k_val:.10g}",
-                        "formula_version": self._profile.formula_version,
-                        "monitor_mode": self._profile.monitor_mode,
-                        "correct_solid_angle": self._profile.correct_solid_angle,
-                        "polarization_factor": self._profile.polarization_factor,
-                        "thickness_cm": f"{thickness:.10g}",
-                        "thickness_source": (
-                            "configured_fixed_thickness"
-                            if eff_thk is not None
-                            else "beer_lambert_mu"
-                        ),
-                        "intensity_state": IntensityState.ABSOLUTE_CM_INV.value,
-                        "intensity_unit": "1/cm",
-                    }
-
-                    if fluo_method is not None:
-                        abs_meta = {
-                            "intensity_state": IntensityState.ABSOLUTE_CM_INV.value,
-                            "intensity_unit": "1/cm",
-                            "operator_provenance": {
-                                "intensity_state": IntensityState.ABSOLUTE_CM_INV.value,
-                                "intensity_unit": "1/cm",
-                                "corrections_applied": serialize_correction_ledger(applied),
-                                "do_not_repeat": serialize_correction_ledger(applied),
-                            },
-                        }
-                        fluo_res = subtract_fluorescence(
-                            q_arr,
-                            i_abs,
-                            None,
-                            sample_profile=abs_meta,
-                            method=fluo_method,
-                            f0=fluo_f0,
-                            beta=fluo_beta,
-                            high_q_window=fluo_window,
-                        )
-                        i_abs = fluo_res.i_subtracted
-                        applied.add("fluorescence")
-                        provenance["fluorescence_method"] = fluo_res.method
-                        provenance["fluorescence_f0"] = f"{fluo_res.f0:.10g}"
-                        provenance["fluorescence_beta"] = f"{fluo_res.beta:.10g}"
-                        if fluo_res.high_q_check_passed is False:
-                            item_warnings.append("fluorescence_high_q_residual_check_failed")
-
-                    provenance["corrections_applied"] = serialize_correction_ledger(applied)
-                    provenance["do_not_repeat"] = serialize_correction_ledger(applied)
-
-                    finite_i = i_abs[np.isfinite(i_abs)]
-                    neg_frac = (
-                        float(np.count_nonzero(finite_i < 0) / finite_i.size)
-                        if finite_i.size
-                        else None
-                    )
-                    if neg_frac is not None and neg_frac > 0.2:
-                        item_warnings.append(f"negative_fraction_above_0.2:{neg_frac:.4g}")
-
-                    written_1d, skipped_1d = _write_1d_outputs(
-                        output_dir=out_1d_dir,
-                        stem=sample_id,
-                        q=q_arr,
-                        i_abs=i_abs,
-                        err_combined=err_comb,
-                        err_statistical=err_stat,
-                        formats=formats,
-                        policy=eff_policy,
-                        provenance=provenance,
-                        sample_name=pair.sample_path.stem,
-                    )
-                    output_paths.update(written_1d)
-
-                skipped_2d = False
-                if export_2d:
-                    abs_2d = build_absolute_detector_image(
-                        net_image,
-                        k_val,
-                        thickness,
-                        flat=flat_arr,
-                        apply_flat=cal2d_apply_flat,
-                    )
-                    if neg_frac is None:
-                        valid = abs_2d[mask_arr == 0] if mask_arr is not None else abs_2d.ravel()
-                        finite_2d = valid[np.isfinite(valid)]
-                        if finite_2d.size:
-                            neg_frac = float(np.count_nonzero(finite_2d < 0) / finite_2d.size)
-
-                    cal2d_img_target = out_2d_dir / "images" / f"{sample_id}_cal2d.edf"
-                    if eff_policy.should_skip_existing(cal2d_img_target.exists()):
-                        skipped_2d = True
-                        output_paths["cal2d_edf"] = str(cal2d_img_target)
-                    else:
-                        export_sample_id = sample_id
-                        if cal2d_img_target.exists() and eff_policy.mode == "always-run":
-                            for rerun_idx in range(1, 10_000):
-                                candidate_id = f"{sample_id}_rerun{rerun_idx}"
-                                if not (out_2d_dir / "images" / f"{candidate_id}_cal2d.edf").exists():
-                                    export_sample_id = candidate_id
-                                    break
-                        export_res = write_calibrated2d_package(
-                            Calibrated2DExportConfig(
-                                root_dir=out_2d_dir,
-                                sample_id=export_sample_id,
-                                raw_sample_path=pair.sample_path,
-                                poni_path=eff_poni,
-                                image=abs_2d,
-                                mask=mask_arr,
-                                dtype=cal2d_dtype,
-                                overwrite=eff_policy.overwrite_existing,
-                                metadata={
-                                    "calibration_profile_name": self._profile.name,
-                                    "calibration_profile_fingerprint": profile_fp,
-                                    "k_factor": k_val,
-                                    "thickness_cm": thickness,
-                                    "normalization": {
-                                        "monitor_mode": self._profile.monitor_mode,
-                                        "exposure_s": s_exp,
-                                        "monitor": s_mon,
-                                        "transmission": s_trans,
-                                        "norm_sample": sample_frame.normalization_factor,
-                                    },
-                                    "background": {
-                                        "alpha": self._profile.alpha,
-                                        "norm_background": bg_frame.normalization_factor,
-                                    },
-                                    "integration_policy": {
-                                        "correctSolidAngle": self._profile.correct_solid_angle,
-                                        "polarization_applied": (
-                                            self._profile.polarization_factor is not None
-                                        ),
-                                        "polarization_factor": self._profile.polarization_factor,
-                                        "flat_applied_in_image": bool(
-                                            flat_arr is not None and cal2d_apply_flat
-                                        ),
-                                    },
-                                },
-                            )
-                        )
-                        output_paths["cal2d_edf"] = str(export_res.image_path)
-                        output_paths["cal2d_metadata"] = str(export_res.metadata_path)
-
-                all_skipped = (not export_1d or skipped_1d) and (not export_2d or skipped_2d)
-                return BatchItemReport(
-                    source_path=pair.sample_path,
-                    status="skipped_existing" if all_skipped else "success",
-                    output_paths=output_paths,
-                    thickness_cm=thickness,
-                    norm_factor=sample_frame.normalization_factor,
-                    background_path=str(pair.background_path),
-                    dark_path=str(pair.dark_path),
-                    group_id=group_id,
-                    q_points=q_points,
-                    negative_fraction=neg_frac,
-                    warnings=tuple(dict.fromkeys(item_warnings)),
-                    elapsed_seconds=time.perf_counter() - t0,
-                )
-            except Exception as exc:
-                return BatchItemReport(
-                    source_path=pair.sample_path,
-                    status="failed",
-                    background_path=str(pair.background_path) if pair.background_path else None,
-                    dark_path=str(pair.dark_path) if pair.dark_path else None,
-                    group_id=group_id,
-                    warnings=tuple(dict.fromkeys(item_warnings)),
-                    error=str(exc),
-                    elapsed_seconds=time.perf_counter() - t0,
-                )
-
-        if eff_workers == 1 or len(pairings) <= 1:
-            results = [_process_one(pair) for pair in pairings]
-        else:
-            with ThreadPoolExecutor(max_workers=eff_workers) as pool:
-                results = list(pool.map(_process_one, pairings))
-
-        elapsed = time.perf_counter() - started
-        succeeded = sum(1 for r in results if r.status == "success")
-        skipped = sum(1 for r in results if r.status == "skipped_existing")
-        failed = sum(1 for r in results if r.status == "failed")
-        rejected = sum(1 for r in results if r.status == "rejected")
-        summary = BatchRunSummary(
-            mode="2d_batch",
-            profile_name=self._profile.name,
-            profile_fingerprint=profile_fp,
-            k_factor=k_val,
-            output_dir=out_root,
-            total=len(results),
-            succeeded=succeeded,
-            skipped=skipped,
-            failed=failed,
-            rejected=rejected,
-            elapsed_seconds=elapsed,
-            workers_used=eff_workers,
-            cache_stats=self._cache.stats(),
-            qc_summary=_build_qc_summary(results),
-            items=tuple(results),
-        )
-        manifest_path, summary_json_path = _write_batch_reports(out_root, summary)
-        return replace(summary, manifest_path=manifest_path, summary_json_path=summary_json_path)
 
 
 __all__ = [
     "BatchItemReport",
     "BatchRunSummary",
     "CalibrationSession",
+    "DEFAULT_BEER_LAMBERT_MAX_T",
+    "DEFAULT_BEER_LAMBERT_MIN_T",
+    "DEFAULT_BLANK_TRANSMISSION_TOLERANCE",
     "SUPPORTED_1D_OUTPUT_FORMATS",
+    "_apply_declared_intensity_state",
+    "_atomic_write_bytes",
+    "_beer_lambert_thickness_cm",
+    "_build_qc_summary",
+    "_describe_integration_engine",
+    "_extract_header_exp_mon_trans",
+    "_format_1d_table_bytes",
+    "_normalize_output_formats",
+    "_normalize_q_to_angstrom_inv",
+    "_optional_path",
+    "_resolve_2d_thickness_policy",
+    "_sanitize_header_comment_text",
+    "_validate_workers",
+    "_write_1d_outputs",
+    "_write_batch_reports",
 ]

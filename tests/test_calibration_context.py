@@ -407,3 +407,44 @@ def test_unresolved_auto_integration_method_downgrades_provenance():
     assert _context(**values).provenance_missing_fields() == (
         "integration_method_resolved",
     )
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("background_monitors", (None,)),
+        ("background_transmissions", (None,)),
+        ("background_exposure_s", (None,)),
+        ("dark_exposure_s", (None,)),
+        ("background_transmissions", (1.5,)),
+        ("correct_solid_angle", "false"),
+        ("standard_monitor", True),
+        ("standard_transmission", True),
+        ("standard_thickness_cm", True),
+        ("polarization_factor", True),
+        ("water_temperature_C", True),
+    ],
+)
+def test_calibration_context_rejects_null_sequence_entries_bools_and_invalid_types(field, value):
+    kwargs = {field: value}
+    if field.startswith("background_"):
+        kwargs["background_data_sha256"] = ("b" * 64,)
+    elif field.startswith("dark_"):
+        kwargs["dark_data_sha256"] = ("c" * 64,)
+    with pytest.raises(ValueError):
+        _context(**kwargs)
+
+
+def test_calibration_context_canonicalizes_numeric_types_and_preserves_blank_trans_above_unity():
+    c_int = _context(standard_monitor=100, polarization_factor=0)
+    c_flt = _context(standard_monitor=100.0, polarization_factor=0.0)
+    c_str = _context(standard_monitor="100.0", polarization_factor="0.0")
+    assert c_int == c_flt == c_str
+    assert c_int.fingerprint() == c_flt.fingerprint() == c_str.fingerprint()
+    assert isinstance(c_str.standard_monitor, float)
+
+    ctx_blank = _context(
+        background_data_sha256=("b" * 64,),
+        background_transmissions=(1.008,),
+    )
+    assert ctx_blank.background_transmissions == pytest.approx((1.008,))

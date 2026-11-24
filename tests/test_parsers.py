@@ -1059,3 +1059,80 @@ def test_read_external_1d_profile_rejects_mismatched_unit_delimiters(
 
     with pytest.raises(ValueError, match="Q-unit delimiter"):
         read_external_1d_profile(f)
+
+
+def test_extract_float_and_transmission_do_not_misparsed_zero_leading_decimal_comma():
+    assert extract_float("0,050") == pytest.approx(0.05)
+    assert extract_float("0,125") == pytest.approx(0.125)
+    _, _, trans_small = parse_header_values({"Transmission": "0,050"})
+    _, _, trans_mid = parse_header_values({"Transmission": "0,125"})
+    assert trans_small == pytest.approx(0.05)
+    assert trans_mid == pytest.approx(0.125)
+
+
+def test_parse_header_values_honors_key_priority_over_insertion_order():
+    exp, _, _ = parse_header_values(
+        {"Exposure_period": "1.003 s", "Exposure_time_s": "1.000 s"}
+    )
+    assert exp == pytest.approx(1.0)
+
+
+def test_extract_acquisition_timestamp_ignores_exposure_durations_and_supports_hyphens():
+    from saxsabs.io.parsers import extract_acquisition_timestamp
+
+    fallback = 1_700_000_000.0
+    for header in (
+        {"Exposure_time": "1.0 s"},
+        {"Exposure_time": "10 s"},
+        {"acq_time": "2.5 s"},
+        {"count_time": "500 ms"},
+        {"Exposure_period": "1.003 s"},
+    ):
+        assert extract_acquisition_timestamp(header, fallback_mtime=fallback) == pytest.approx(
+            fallback
+        )
+        assert extract_acquisition_timestamp(header) is None
+
+    ts = extract_acquisition_timestamp({"start-time": "2026-05-01T12:00:00Z"})
+    assert ts == pytest.approx(1777636800.0)
+
+
+def test_read_external_1d_profile_supports_semicolon_decimal_comma_scientific_notation(
+    tmp_path: Path,
+):
+    profile = tmp_path / "semi-sci.dat"
+    profile.write_text(
+        "Q;I\n"
+        "1,25e-2;1,00e+2\n"
+        "2,50e-2;9,00e+1\n"
+        "3,75e-2;8,00e+1\n",
+        encoding="utf-8",
+    )
+    result = read_external_1d_profile(profile)
+    np.testing.assert_allclose(result["x"], [0.0125, 0.025, 0.0375])
+    np.testing.assert_allclose(result["intensity"], [100.0, 90.0, 80.0])
+
+
+def test_read_external_1d_profile_handles_quoted_semicolon_csv_apostrophe_and_tsv_comma(
+    tmp_path: Path,
+):
+    csv_semi = tmp_path / "csv_semi.csv"
+    csv_semi.write_text('"Q;A^-1",I\n0.1,100\n0.2,90\n0.3,80\n', encoding="utf-8")
+    res_csv = read_external_1d_profile(csv_semi)
+    np.testing.assert_allclose(res_csv["x"], [0.1, 0.2, 0.3])
+    np.testing.assert_allclose(res_csv["intensity"], [100.0, 90.0, 80.0])
+
+    apos = tmp_path / "apos.dat"
+    apos.write_text(
+        "Q I note\n0.1 100 sample's\n0.2 90 sample's\n0.3 80 sample's\n",
+        encoding="utf-8",
+    )
+    res_apos = read_external_1d_profile(apos)
+    np.testing.assert_allclose(res_apos["x"], [0.1, 0.2, 0.3])
+    np.testing.assert_allclose(res_apos["intensity"], [100.0, 90.0, 80.0])
+
+    tsv = tmp_path / "tsv_comma.tsv"
+    tsv.write_text("Q\tI\tnote\n0.1\t100\tok\n0.2\t90\ta,b\n0.3\t80\tok\n", encoding="utf-8")
+    res_tsv = read_external_1d_profile(tsv)
+    np.testing.assert_allclose(res_tsv["x"], [0.1, 0.2, 0.3])
+    np.testing.assert_allclose(res_tsv["intensity"], [100.0, 90.0, 80.0])

@@ -73,6 +73,17 @@ def test_mu_batch_format_preserves_precision_and_rejects_invalid_values():
 
     assert text == "20.9899801235"
     assert float(text) == pytest.approx(20.989980123456, rel=1e-11)
-    for invalid in (0, -1, float("nan"), float("inf")):
+    for invalid in (0, -1, float("nan"), float("inf"), True):
         with pytest.raises(ValueError):
             format_mu_for_batch(invalid)
+
+
+def test_window_geometry_and_fingerprint_reject_booleans_floats_and_dataclass_types():
+    from saxsabs.core.workbench_preflight_gate import WindowGeometry
+
+    with pytest.raises(ValueError):
+        choose_initial_window_geometry(True, 700)
+    with pytest.raises(ValueError):
+        choose_initial_window_geometry(1024.5, 700)
+    with pytest.raises(TypeError, match="Unsupported preflight configuration value"):
+        configuration_fingerprint({"cls": WindowGeometry})

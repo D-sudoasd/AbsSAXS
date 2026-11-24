@@ -314,6 +314,71 @@ class TestCanSAS1DXML:
         with pytest.raises(ValueError, match="Idev"):
             read_cansas1d_xml(xml_path)
 
+    def test_list_correction_ledger_roundtrips_in_xml(self, tmp_path):
+        q, i_abs, err = self._make_data(4)
+        xml_path = tmp_path / "list-ledger.xml"
+        write_cansas1d_xml(
+            xml_path,
+            q,
+            i_abs,
+            err,
+            metadata=_meta(
+                run=42,
+                corrections_applied=["k", "thickness"],
+                do_not_repeat=["k", "thickness"],
+            ),
+        )
+        result = read_cansas1d_xml(xml_path)
+        assert result["intensity_state"] == "absolute_cm^-1"
+        assert result["operator_provenance"]["corrections_applied"] == '["k","thickness"]'
+        assert result["operator_provenance"]["do_not_repeat"] == '["k","thickness"]'
+
+    def test_empty_top_level_intensity_unit_does_not_shadow_nested_provenance(self, tmp_path):
+        q, i_abs, _ = self._make_data(3)
+        xml_path = tmp_path / "nested-unit.xml"
+        write_cansas1d_xml(
+            xml_path,
+            q,
+            i_abs,
+            metadata={
+                "intensity_state": "absolute_cm^-1",
+                "intensity_unit": "",
+                "operator_provenance": {"intensity_unit": "1/cm"},
+            },
+        )
+        assert xml_path.is_file()
+
+    def test_reader_scopes_multi_entry_xml_to_first_entry_and_data(self, tmp_path):
+        xml_path = tmp_path / "multi-entry.xml"
+        xml_path.write_text(
+            '<?xml version="1.0" encoding="utf-8"?>'
+            '<SASroot version="1.1" xmlns="urn:cansas1d:1.1">'
+            '<SASentry name="entry01">'
+            "<SASdata>"
+            '<Idata><Q unit="1/A">0.01</Q><I unit="1/cm">100</I></Idata>'
+            '<Idata><Q unit="1/A">0.02</Q><I unit="1/cm">90</I></Idata>'
+            "</SASdata>"
+            '<SASprocess><term name="k_factor">2.0</term></SASprocess>'
+            "</SASentry>"
+            '<SASentry name="entry02">'
+            "<SASdata>"
+            '<Idata><Q unit="1/A">0.015</Q><I unit="1/cm">1</I></Idata>'
+            '<Idata><Q unit="1/A">0.025</Q><I unit="1/cm">2</I></Idata>'
+            "</SASdata>"
+            '<SASprocess><term name="k_factor">9.9</term></SASprocess>'
+            "</SASentry>"
+            "</SASroot>",
+            encoding="utf-8",
+        )
+        result = read_cansas1d_xml(xml_path)
+        np.testing.assert_allclose(result["x"], [0.01, 0.02])
+        np.testing.assert_allclose(result["i_abs"], [100.0, 90.0])
+        assert result["operator_provenance"]["k_factor"] == "2.0"
+
+    def test_missing_xml_raises_file_not_found_via_external_reader(self, tmp_path):
+        with pytest.raises(FileNotFoundError):
+            read_external_1d_profile(tmp_path / "does-not-exist.xml")
+
 
 # ---------------------------------------------------------------------------
 # NXcanSAS HDF5 round-trip (skip only these tests if h5py is unavailable)
@@ -571,3 +636,44 @@ class TestNXcanSASHDF5:
             e_ds.attrs["units"] = "1/cm"
         with pytest.raises(ValueError, match="Idev"):
             read_nxcansas_h5(path)
+
+    def test_list_correction_ledger_and_detector_metadata_roundtrip_in_h5(self, tmp_path):
+        q, i_abs, err = self._make_data(4)
+        h5_path = tmp_path / "list-ledger.h5"
+        write_nxcansas_h5(
+            h5_path,
+            q,
+            i_abs,
+            err,
+            metadata=_meta(
+                run=7,
+                detector_name="Pilatus2M",
+                sdd_m=3.0,
+                process_note="calibrated",
+                note="test note",
+                corrections_applied=["k", "thickness"],
+                do_not_repeat=["k", "thickness"],
+            ),
+        )
+        result = read_nxcansas_h5(h5_path)
+        assert result["intensity_state"] == "absolute_cm^-1"
+        assert result["operator_provenance"]["corrections_applied"] == '["k","thickness"]'
+        with h5py.File(h5_path, "r") as f:
+            det = f["sasentry01/sasinstrument01/sasdetector01"]
+            assert float(det["SDD"][()]) == pytest.approx(3.0)
+            assert det["SDD"].attrs["units"] == "m"
+            assert det["name"][()].decode("utf-8") == "Pilatus2M"
+
+    def test_h5_writer_validates_sdd_before_creating_parent_directory(self, tmp_path):
+        q, i_abs, _ = self._make_data(3)
+        nested_target = tmp_path / "uncreated" / "bad-sdd.h5"
+        with pytest.raises(ValueError, match="sdd_m"):
+            write_nxcansas_h5(nested_target, q, i_abs, metadata=_meta(sdd_m=-1.0))
+        assert not nested_target.parent.exists()
+
+    def test_reader_reports_missing_sasdata_before_q_unit_check(self, tmp_path):
+        h5_path = tmp_path / "not-nxcansas.h5"
+        with h5py.File(h5_path, "w") as f:
+            f.create_group("entry").create_dataset("I_abs_2d", data=np.ones((2, 2)))
+        with pytest.raises(ValueError, match="Cannot find SASdata/Q,I datasets"):
+            read_nxcansas_h5(h5_path)

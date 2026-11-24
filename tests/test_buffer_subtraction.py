@@ -331,3 +331,26 @@ def test_subtract_buffer_rejects_empty_public_arrays():
             np.array([]),
             np.array([]),
         )
+
+
+def test_subtract_buffer_overflow_not_masked_by_nan_and_rejects_booleans():
+    q = np.array([0.01, 0.02, 0.03])
+    with pytest.raises(ValueError, match="overflowed"):
+        _sub(
+            q,
+            np.ones(3),
+            None,
+            q,
+            np.ones(3),
+            np.full(3, 1.0e150),
+            alpha=1.0e100,
+            alpha_uncertainty=0.0,
+        )
+    with pytest.raises(ValueError, match="alpha"):
+        validate_alpha(True)
+    with pytest.raises(ValueError, match="alpha"):
+        validate_alpha("not-a-number")
+    with pytest.raises(ValueError, match="alpha_uncertainty"):
+        _sub(q, np.ones(3), np.zeros(3), q, np.ones(3), np.zeros(3), alpha_uncertainty=True)
+    res = _sub(q, np.ones(3), np.zeros(3), q, np.ones(3), np.zeros(3), alpha=1, alpha_uncertainty=0.0)
+    assert type(res.alpha) is float

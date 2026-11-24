@@ -3229,3 +3229,406 @@ def test_control_inputs_bind_one_folder_copy_hash_and_rerun_paths(tmp_path: Path
     )
     with pytest.raises(ValueError, match='folder does not match input_root'):
         bl19b2._load_run_control_inputs(config)
+
+
+def test_parse_pydidas_cali_yaml_accepts_utf8_bom(tmp_path: Path):
+    cali = tmp_path / "Cali_bom.yaml"
+    cali.write_text(
+        "\ufeffdetector_dist: 3.0\n"
+        "detector_pxsizex: 172\n"
+        "detector_pxsizey: 172\n"
+        "xray_wavelength: 0.41328\n"
+        "detector_poni1: 0.1\n"
+        "detector_poni2: 0.1\n",
+        encoding="utf-8",
+    )
+    geometry = bl19b2.parse_pydidas_cali_yaml(cali)
+    assert geometry.distance_m == pytest.approx(3.0)
+
+
+def test_read_tiff_header_decodes_bytes_image_description(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from types import SimpleNamespace
+
+    class FakeTiff:
+        def __init__(self, _path: str) -> None:
+            self.pages = [
+                SimpleNamespace(
+                    tags={
+                        "ImageDescription": SimpleNamespace(
+                            value=b"# Exposure_time 2.0 s\n# MON = 1000\n# ABS = 0.5\n"
+                        )
+                    }
+                )
+            ]
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    monkeypatch.setitem(sys.modules, "tifffile", SimpleNamespace(TiffFile=FakeTiff))
+    header = bl19b2.read_tiff_header(tmp_path / "bytes_desc.tif")
+    assert header.exposure_s == pytest.approx(2.0)
+    assert header.monitor == pytest.approx(1000.0)
+    assert header.transmission == pytest.approx(0.5)
+    assert header.raw_fields["EXPOSURETIME"] == "2.0 s"
+    assert header.raw_fields["ABS"] == "0.5"
+
+
+def test_build_rerun_command_preserves_full_float_precision(tmp_path: Path):
+    thickness = 0.012345678912345
+    config = BL19B2Abs2DConfig(
+        input_root=tmp_path / "dat001",
+        poni_path=tmp_path / "geom.poni",
+        output_root=tmp_path / "out",
+        monitor_mode="rate",
+        sample_thickness_cm=thickness,
+    )
+    command = build_rerun_command(config)
+    assert f"--sample-thickness-cm {thickness!r}" in command
+
+
+def test_find_reference_paths_returns_none_for_missing_optional_direct_beam(tmp_path: Path):
+    root = tmp_path / "dat001"
+    _write_required_reference_files(root / "reference_saxs")
+    refs = find_reference_paths(root)
+    assert refs.direct is None
+
+
+@pytest.mark.parametrize(
+    ("extra", "error_match"),
+    [
+        ({"dtype": "int16"}, "dtype"),
+        ({"max_frames": -1}, "max_frames"),
+        ({"max_frames": True}, "max_frames"),
+        ({"standard_key": "UNKNOWN_STD", "standard_thickness_cm": 0.1}, "Unknown|standard"),
+    ],
+)
+def test_validate_config_rejects_invalid_dtype_max_frames_or_standard_key(
+    tmp_path: Path, extra: dict[str, object], error_match: str
+):
+    config = BL19B2Abs2DConfig(
+        input_root=tmp_path / "dat001",
+        poni_path=tmp_path / "geom.poni",
+        monitor_mode="rate",
+        mu_cm_inv=20.2,
+        **extra,
+    )
+    with pytest.raises((ValueError, KeyError), match=error_match):
+        validate_config(config)
+
+
+def test_update_metadata_provenance_stages_atomically(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    metadata_path = tmp_path / "frame_abs2d.json"
+    metadata_path.write_text(json.dumps({"schema": SCHEMA_VERSION}), encoding="utf-8")
+    replaced: list[tuple[Path, Path]] = []
+    real_replace = Path.replace
+
+    def track_replace(self_path: Path, target: Path):
+        replaced.append((self_path, Path(target)))
+        return real_replace(self_path, target)
+
+    monkeypatch.setattr(Path, "replace", track_replace)
+    provenance_paths = bl19b2._provenance_paths(tmp_path)
+    bl19b2.update_metadata_provenance(
+        metadata_path,
+        provenance_paths=provenance_paths,
+        software_versions={"python": "3.12"},
+        code_state={"status": "clean"},
+    )
+    assert replaced == [(bl19b2._staged_frame_path(metadata_path), metadata_path)]
+    assert not bl19b2._staged_frame_path(metadata_path).exists()
+    assert "last_resume_validation" in json.loads(metadata_path.read_text(encoding="utf-8"))
+
+
+def test_overwrite_false_mismatch_does_not_mutate_existing_package_and_manifest_schema_matches(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    tifffile = pytest.importorskip("tifffile")
+    pyFAI = pytest.importorskip("pyFAI")
+    pytest.importorskip("fabio")
+    pytest.importorskip("h5py")
+    from types import SimpleNamespace
+    from pyFAI.integrator.azimuthal import AzimuthalIntegrator
+
+    raw = tmp_path / "raw"
+    (raw / "reference_saxs").mkdir(parents=True)
+    (raw / "sampleA").mkdir(parents=True)
+    ai = AzimuthalIntegrator(
+        dist=1.0, poni1=0.001, poni2=0.001, pixel1=1e-4, pixel2=1e-4, wavelength=1e-10
+    )
+    ai.detector.max_shape = (8, 8)
+    ai.detector.shape = (8, 8)
+    poni = tmp_path / "geom.poni"
+    ai.save(str(poni))
+    fit2d = ai.getFit2D()
+    energy_kev = 12.398419843320026 / (1e-10 * 1e10)
+
+    def write_tif(path: Path, data: np.ndarray, abs_t: float) -> None:
+        desc = (
+            "# Exposure_time 1.0 s\n# MON = 100.0\n"
+            f"# ABS = {abs_t}\n# E0 = {energy_kev:.10f}\n# CAML = 1000.0\n"
+            f"# DRTX = {fit2d['centerX']:.6f}\n# DRTY = {fit2d['centerY']:.6f}\n"
+            "# Pixel_size 1e-4 m x 1e-4 m\n"
+        )
+        tifffile.imwrite(str(path), data.astype(np.float32), description=desc)
+
+    dark_arr = np.full((8, 8), 1.0, dtype=np.float32)
+    dark_arr[0, 0] = 8.0
+    write_tif(raw / "reference_saxs" / "dark001.tif", dark_arr, 1.0)
+    write_tif(raw / "reference_saxs" / "BG001.tif", np.full((8, 8), 10.0), 1.0)
+    write_tif(raw / "reference_saxs" / "GC001.tif", np.full((8, 8), 500.0), 0.5)
+    write_tif(raw / "sampleA" / "s001.tif", np.full((8, 8), 200.0), 0.5)
+
+    real_load = pyFAI.load
+
+    def fake_load(path: str):
+        obj = real_load(path)
+        obj.detector.shape = (8, 8)
+        obj.detector.max_shape = (8, 8)
+        return obj
+
+    def fake_est_k(**kw):
+        val = float(np.nanmean(np.asarray(kw["i_meas_per_cm"], dtype=float)))
+        return SimpleNamespace(
+            k_factor=10.0 / max(val, 1e-9),
+            k_std=0.01,
+            q_min_overlap=0.01,
+            q_max_overlap=0.2,
+            points_used=10,
+            points_total=10,
+            k_statistical_standard_uncertainty=0.005,
+            k_standard_uncertainty=0.01,
+            k_expanded_uncertainty=0.02,
+            coverage_factor=2.0,
+            reference_coverage_factor=2.0,
+            parallelism_max_relative_deviation=0.01,
+            parallelism_relative_tolerance=0.05,
+            parallelism_check_passed=True,
+        )
+
+    monkeypatch.setattr(pyFAI, "load", fake_load)
+    monkeypatch.setattr(bl19b2, "estimate_k_factor_robust", fake_est_k)
+    monkeypatch.setattr(bl19b2, "validate_instrument_consistency", lambda *a, **kw: ())
+
+    out_root = tmp_path / "out"
+    base_cfg = BL19B2Abs2DConfig(
+        input_root=raw,
+        poni_path=poni,
+        output_root=out_root,
+        monitor_mode="rate",
+        sample_thickness_cm=0.1,
+        dark_hot_pixel_threshold=10.0,
+        write_preview=False,
+    )
+    res1 = run_bl19b2_abs2d(base_cfg)
+    assert res1["status"] == "complete"
+    with (out_root / "manifests" / "processing_manifest.csv").open(encoding="utf-8-sig") as s:
+        fresh_reader = csv.DictReader(s)
+        fresh_cols = list(fresh_reader.fieldnames or [])
+        fresh_row = next(fresh_reader)
+    assert fresh_row["mask"] == "masks/bl19b2_mask.npy"
+
+    mask_before = (out_root / "masks" / "bl19b2_mask.npy").read_bytes()
+    cfg_before = (out_root / "config" / "processing_config.yml").read_text(encoding="utf-8")
+
+    # Resumed run produces identical manifest schema & relative mask path.
+    res_resume = run_bl19b2_abs2d(base_cfg)
+    assert res_resume["skipped"] == 1
+    with (out_root / "manifests" / "processing_manifest.csv").open(encoding="utf-8-sig") as s:
+        resumed_reader = csv.DictReader(s)
+        resumed_cols = list(resumed_reader.fieldnames or [])
+        resumed_row = next(resumed_reader)
+    assert set(fresh_cols) == set(resumed_cols)
+    assert resumed_row["mask"] == "masks/bl19b2_mask.npy"
+
+    # Mismatched overwrite=False reruns (mask change AND thickness change) leave package untouched.
+    with pytest.raises(ValueError, match="mask differs"):
+        run_bl19b2_abs2d(
+            BL19B2Abs2DConfig(
+                input_root=raw,
+                poni_path=poni,
+                output_root=out_root,
+                monitor_mode="rate",
+                sample_thickness_cm=0.1,
+                dark_hot_pixel_threshold=5.0,
+                overwrite=False,
+                write_preview=False,
+            )
+        )
+    assert (out_root / "masks" / "bl19b2_mask.npy").read_bytes() == mask_before
+    assert (out_root / "config" / "processing_config.yml").read_text(encoding="utf-8") == cfg_before
+    assert not (out_root / ".saxsabs-incomplete").exists()
+
+    with pytest.raises(ValueError, match="processing_signature mismatch"):
+        run_bl19b2_abs2d(
+            BL19B2Abs2DConfig(
+                input_root=raw,
+                poni_path=poni,
+                output_root=out_root,
+                monitor_mode="rate",
+                sample_thickness_cm=0.2,
+                dark_hot_pixel_threshold=10.0,
+                overwrite=False,
+                write_preview=False,
+            )
+        )
+    assert (out_root / "masks" / "bl19b2_mask.npy").read_bytes() == mask_before
+    assert (out_root / "config" / "processing_config.yml").read_text(encoding="utf-8") == cfg_before
+    assert not (out_root / ".saxsabs-incomplete").exists()
+
+
+def test_write_preview_png_uses_oo_matplotlib_without_pyplot(tmp_path: Path):
+    import os
+    import subprocess
+    import sys
+
+    out_png = tmp_path / "preview.png"
+    src_dir = Path(__file__).resolve().parents[1] / "src"
+    env = {**os.environ, "PYTHONPATH": str(src_dir)}
+    code = (
+        "import sys; from pathlib import Path; import numpy as np; "
+        "from saxsabs.workflows.bl19b2_abs2d import write_preview_png; "
+        "img = np.linspace(1.0, 10.0, 16, dtype=np.float64).reshape(4, 4); "
+        "mask = np.zeros((4, 4), dtype=np.uint8); mask[0, 0] = 1; "
+        f"ok = write_preview_png(Path({str(out_png)!r}), img, detector_mask=mask); "
+        "assert ok is True; "
+        "assert 'matplotlib.pyplot' not in sys.modules, 'pyplot should not be imported'"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr or proc.stdout
+    assert out_png.is_file() and out_png.stat().st_size > 100
+
+
+def test_run_bl19b2_abs2d_loads_control_inputs_and_references_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    raw = tmp_path / "dat001"
+    ref_dir = raw / "reference_saxs"
+    ref_dir.mkdir(parents=True)
+    for name in ("dark001.tif", "BG001.tif", "GC001.tif"):
+        (ref_dir / name).write_bytes(b"placeholder")
+    sample = raw / "sample_001.tif"
+    sample.write_bytes(b"placeholder")
+    poni = tmp_path / "geometry.poni"
+    poni.write_text("Distance: 1.0\n", encoding="utf-8")
+    manifest = tmp_path / "include.csv"
+    manifest.write_text("relative_path\nsample_001.tif\n", encoding="utf-8")
+
+    orig_load_controls = bl19b2._load_run_control_inputs
+    orig_find_refs = bl19b2.find_reference_paths
+    counts = {"controls": 0, "refs": 0}
+
+    def counted_controls(cfg):
+        counts["controls"] += 1
+        return orig_load_controls(cfg)
+
+    def counted_refs(*args, **kwargs):
+        counts["refs"] += 1
+        return orig_find_refs(*args, **kwargs)
+
+    header = BL19B2Header(
+        exposure_s=1.0,
+        monitor=100.0,
+        transmission=0.5,
+        energy_kev=18.0,
+        distance_mm=1000.0,
+        beam_x_px=1.0,
+        beam_y_px=1.0,
+        pixel_size_m=1.72e-4,
+    )
+    monkeypatch.setattr(bl19b2, "_load_run_control_inputs", counted_controls)
+    monkeypatch.setattr(bl19b2, "find_reference_paths", counted_refs)
+    monkeypatch.setattr(bl19b2, "read_tiff_header", lambda _path: header)
+
+    result = run_bl19b2_abs2d(
+        BL19B2Abs2DConfig(
+            input_root=raw,
+            poni_path=poni,
+            output_root=tmp_path / "out_dry",
+            include_manifest_path=manifest,
+            monitor_mode="rate",
+            sample_thickness_cm=0.1,
+            dry_run=True,
+        )
+    )
+    assert result["status"] == "dry-run"
+    assert counts == {"controls": 1, "refs": 1}
+
+
+def test_compute_bl19b2_uncertainty_budget_reuses_precomputed_arrays_with_mask():
+    sample = np.array([[120.0, 220.0], [320.0, -5.0]], dtype=np.float64)
+    bg = np.array([[30.0, 40.0], [50.0, -2.0]], dtype=np.float64)
+    dark = np.array([[2.0, 2.0], [2.0, -1.0]], dtype=np.float64)
+    mask = np.array([[0, 0], [0, 1]], dtype=np.uint8)
+    s_norm = (sample - dark * 2.0) / 10.0
+    b_norm = (bg - dark * 1.0) / 5.0
+    i_abs = (s_norm - 1.0 * b_norm) * (2.5 / 0.1)
+    # Place non-finite sentinels on masked pixels to prove masking sanitizes them cleanly.
+    s_norm_pre = s_norm.copy()
+    b_norm_pre = b_norm.copy()
+    s_norm_pre[1, 1] = np.nan
+    b_norm_pre[1, 1] = np.inf
+
+    common = dict(
+        sample_raw=sample,
+        background_raw=bg,
+        dark_raw=dark,
+        sample_exposure_s=2.0,
+        background_exposure_s=1.0,
+        dark_exposure_s=1.0,
+        norm_sample=10.0,
+        norm_background=5.0,
+        alpha=1.0,
+        k_factor=2.5,
+        thickness_cm=0.1,
+        transmission=0.5,
+        mu_cm_inv=None,
+        k_statistical_standard_uncertainty=0.01,
+        k_standard_uncertainty=0.05,
+        standard_thickness_relative_standard_uncertainty=0.0,
+        transmission_abs_uncertainty=0.005,
+        monitor_relative_standard_uncertainty=0.002,
+        thickness_relative_standard_uncertainty=0.01,
+        mu_relative_standard_uncertainty=None,
+        alpha_standard_uncertainty=0.0,
+        coverage_factor=2.0,
+        k_independent_standard_uncertainty=0.05,
+        k_alpha_relative_sensitivity=0.1,
+        k_calibration_background_monitor_relative_sensitivity=0.1,
+        calibration_background_monitor_relative_standard_uncertainty=0.002,
+        detector_mask=mask,
+    )
+    b_ref = bl19b2.compute_bl19b2_uncertainty_budget(i_abs, **common)
+    b_fast = bl19b2.compute_bl19b2_uncertainty_budget(
+        i_abs,
+        **common,
+        precomputed_sample_normed=s_norm_pre,
+        precomputed_background_normed=b_norm_pre,
+    )
+    np.testing.assert_array_equal(
+        b_fast.combined_standard_uncertainty, b_ref.combined_standard_uncertainty
+    )
+    np.testing.assert_array_equal(b_fast.transmission, b_ref.transmission)
+    np.testing.assert_array_equal(b_fast.monitor, b_ref.monitor)
+    assert b_fast.combined_standard_uncertainty[1, 1] == 0.0
+
+    # Verify the precomputed branch is genuinely used (not silently recomputed) when masked.
+    perturbed_s = s_norm_pre.copy()
+    perturbed_s[0, 0] *= 2.0
+    b_perturbed = bl19b2.compute_bl19b2_uncertainty_budget(
+        i_abs,
+        **common,
+        precomputed_sample_normed=perturbed_s,
+        precomputed_background_normed=b_norm_pre,
+    )
+    assert b_perturbed.monitor[0, 0] > b_ref.monitor[0, 0]
