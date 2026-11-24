@@ -9,6 +9,7 @@ remote CI are reported as manual gates rather than guessed from local files.
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import re
@@ -18,16 +19,32 @@ import sys
 from datetime import date, datetime
 from pathlib import Path
 
-try:
-    import tomllib
-except ModuleNotFoundError:  # pragma: no cover - exercised by Python 3.10
-    import tomli as tomllib
 
+def _load_metadata_helper():
+    if __package__:
+        from . import _metadata
+
+        return _metadata
+    cached = sys.modules.get("_saxsabs_scripts_metadata")
+    if cached is not None:
+        return cached
+    helper_path = Path(__file__).resolve().with_name("_metadata.py")
+    spec = importlib.util.spec_from_file_location("_saxsabs_scripts_metadata", helper_path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load shared metadata helper from {helper_path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+_metadata = _load_metadata_helper()
 
 ROOT = Path(__file__).resolve().parents[1]
 PAPER = ROOT / "paper" / "paper.md"
 EARLIEST_SUBMISSION_DATE = date(2026, 8, 26)
-CANONICAL_REPOSITORY = "https://github.com/D-sudoasd/AbsSAXS"
+CANONICAL_REPOSITORY = _metadata.CANONICAL_REPOSITORY
+CONCEPT_DOI = _metadata.CONCEPT_DOI
 
 REQUIRED_SECTIONS = (
     "Summary",
@@ -77,32 +94,15 @@ def current_date() -> date:
 
 
 def project_version() -> str:
-    pyproject = tomllib.loads(read(ROOT / "pyproject.toml"))
-    try:
-        version = pyproject["project"]["version"]
-    except KeyError as exc:
-        raise ValueError("pyproject.toml has no [project] version") from exc
-    if not isinstance(version, str) or not version.strip():
-        raise ValueError("pyproject.toml [project] version must be a non-empty string")
-    return version.strip()
+    return _metadata.read_pyproject_version(ROOT, reader=read)
 
 
 def package_version() -> str | None:
-    init_path = ROOT / "src" / "saxsabs" / "__init__.py"
-    if not init_path.is_file():
-        return None
-    match = re.search(r'(?m)^__version__\s*=\s*(["\'])([^"\']+)\1\s*$', read(init_path))
-    return match.group(2) if match else None
+    return _metadata.read_package_version(ROOT, reader=read)
 
 
 def _yaml_scalar(text: str, key: str) -> str | None:
-    match = re.search(rf"(?m)^{re.escape(key)}:\s*(.+?)\s*$", text)
-    if match is None:
-        return None
-    value = match.group(1).strip()
-    if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
-        value = value[1:-1]
-    return value or None
+    return _metadata.parse_yaml_scalar(text, key)
 
 
 def _strip_fenced_code_blocks(markdown: str) -> str:
@@ -264,12 +264,12 @@ def main() -> int:
     failures: list[str] = []
     paper = read(PAPER)
     version = project_version()
-    front_matter_match = re.match(r"\A---\s*\n(.*?)\n---\s*\n", paper, re.DOTALL)
-    if front_matter_match is None:
+    extracted_front_matter = _metadata.extract_paper_front_matter(paper)
+    if extracted_front_matter is None:
         failures.append("paper has no parseable YAML front matter")
         front_matter = ""
     else:
-        front_matter = front_matter_match.group(1)
+        front_matter = extracted_front_matter
 
     if as_of < EARLIEST_SUBMISSION_DATE:
         failures.append(
@@ -282,26 +282,20 @@ def main() -> int:
             f"runtime date is {runtime_date.isoformat()}"
         )
 
-    paper_title_match = re.search(r"(?m)^title:\s*(.+?)\s*$", front_matter)
-    if paper_title_match is None:
+    parsed_title = _yaml_scalar(front_matter, "title")
+    if parsed_title is None:
         failures.append("paper front matter has no title")
         paper_title = ""
     else:
-        paper_title = paper_title_match.group(1).strip()
-        if (
-            len(paper_title) >= 2
-            and paper_title[0] == paper_title[-1]
-            and paper_title[0] in {"'", '"'}
-        ):
-            paper_title = paper_title[1:-1]
+        paper_title = parsed_title
 
-    paper_date_match = re.search(r"(?m)^date:\s*(.+?)\s*$", front_matter)
-    if paper_date_match is None:
+    parsed_date_text = _yaml_scalar(front_matter, "date")
+    if parsed_date_text is None:
         failures.append("paper front matter has no date")
         paper_date = None
     else:
         try:
-            paper_date = datetime.strptime(paper_date_match.group(1), "%d %B %Y").date()
+            paper_date = datetime.strptime(parsed_date_text, "%d %B %Y").date()
         except ValueError:
             failures.append("paper date must use the JOSS format 'D Month YYYY'")
             paper_date = None
@@ -410,8 +404,8 @@ def main() -> int:
         failures.append(f"README has missing local anchors: {sorted(missing_anchors)}")
 
     citation_text = read(ROOT / "CITATION.cff")
-    codemeta = json.loads(read(ROOT / "codemeta.json"))
-    zenodo = json.loads(read(ROOT / ".zenodo.json"))
+    codemeta = _metadata.read_json_object(ROOT / "codemeta.json", reader=read)
+    zenodo = _metadata.read_json_object(ROOT / ".zenodo.json", reader=read)
     pkg_version = package_version()
     if pkg_version is None:
         failures.append("src/saxsabs/__init__.py has no __version__")
@@ -432,7 +426,7 @@ def main() -> int:
         failures.append("CITATION.cff does not use the canonical repository")
     if _yaml_scalar(citation_text, "url") != canonical:
         failures.append("CITATION.cff URL does not identify the candidate repository")
-    if "10.5281/zenodo.19687103" in citation_text:
+    if CONCEPT_DOI in citation_text:
         failures.append("CITATION.cff presents the concept DOI as an unreleased version DOI")
     if codemeta.get("identifier") != canonical or codemeta.get("url") != canonical:
         failures.append("CodeMeta candidate identity does not use the canonical repository")
@@ -441,7 +435,7 @@ def main() -> int:
     related = zenodo.get("related_identifiers", [])
     expected_relations = {
         ("isSupplementTo", canonical, ""),
-        ("isVersionOf", "10.5281/zenodo.19687103", "doi"),
+        ("isVersionOf", CONCEPT_DOI, "doi"),
     }
     actual_relations = {
         (

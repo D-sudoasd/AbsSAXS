@@ -103,7 +103,7 @@ On Windows, the desktop interface can be exercised without taking focus from
 the user's desktop:
 
 ```powershell
-py -3.13 scripts/check_workbench_ui.py --synthetic-run --context-help
+py -3 scripts/check_workbench_ui.py --synthetic-run --context-help
 ```
 
 The script creates an isolated Windows desktop, captures only the application

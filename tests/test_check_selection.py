@@ -42,16 +42,24 @@ def selector_text():
         ("README.md", False, 2, False, True),
         ("src/saxsabs/cli.py", False, 3, False, True),
         ("src/saxsabs/workbench_launcher.py", False, 1, False, True),
+        ("scripts/_metadata.py", False, 4, False, False),
         ("scripts/benchmark_bl19b2.py", False, 1, False, False),
         ("scripts/check_workbench_ui.py", False, 2, False, False),
         ("scripts/check_submission_readiness.py", False, 2, False, False),
+        ("src/saxsabs/workbench/app.py", False, 9, False, True),
+        ("src/saxsabs/workbench/i18n.py", False, 9, False, True),
         ("paper/fig_workflow.svg", False, 0, True, False),
         ("tests/test_parsers.py", False, 1, False, False),
         ("saxs_gui_help.py", True, 1, False, True),
         ("src/saxsabs/workbench_help_text.py", True, 1, False, True),
         ("examples/minimal_2d/run_minimal_2d_pipeline.py", True, 1, False, True),
         ("src/saxsabs/io/parsers.py", True, 1, False, True),
+        ("src/saxsabs/io/_parsers/headers.py", True, 1, False, True),
+        ("src/saxsabs/workflows/_bl19b2/common.py", True, 1, False, True),
         ("src/saxsabs/core/calibration.py", True, 1, False, True),
+        ("src/saxsabs/core/_profile_math.py", True, 1, False, True),
+        ("src/saxsabs/core/_atomic.py", True, 1, False, True),
+        ("src/saxsabs/core/_engine_io.py", True, 1, False, True),
         ("tests/conftest.py", True, 1, False, True),
         ("pyproject.toml", True, 1, False, True),
         (".github/workflows/ci.yml", True, 1, True, True),
@@ -99,6 +107,36 @@ def test_full_lint_covers_all_shipped_and_unmapped_python_files():
             path in lint_set
             or any(path.startswith(f"{entry}/") for entry in lint_set)
         ), f"full-suite lint dropped changed Python file {path}: {plan['lint']}"
+
+
+def test_modularized_subpackages_and_shared_metadata_routing():
+    meta_plan = checks.select_checks(["scripts/_metadata.py"])
+    assert meta_plan["full"] is False
+    assert meta_plan["package"] is False
+    assert meta_plan["lint"] == ["scripts/_metadata.py"]
+    assert meta_plan["tests"] == [
+        "tests/test_release_metadata.py",
+        "tests/test_release_notes.py",
+        "tests/test_submission_readiness.py",
+        "tests/test_version_metadata.py",
+    ]
+
+    wb_plan = checks.select_checks(["src/saxsabs/workbench/tab_batch.py"])
+    assert wb_plan["full"] is False
+    assert wb_plan["package"] is True
+    assert wb_plan["lint"] == ["src/saxsabs/workbench/tab_batch.py"]
+    assert set(wb_plan["tests"]) == {f"tests/{name}.py" for name in checks.WORKBENCH_TESTS}
+
+    for shared_path in (
+        "src/saxsabs/io/_parsers/cansas.py",
+        "src/saxsabs/workflows/_bl19b2/outputs.py",
+        "src/saxsabs/core/_profile_math.py",
+    ):
+        plan = checks.select_checks([shared_path])
+        assert plan["full"] is True
+        assert plan["package"] is True
+        assert plan["tests"] == ["tests"]
+        assert "src" in plan["lint"]
 
 
 def test_plan_unions_related_tests_and_normalizes_paths():

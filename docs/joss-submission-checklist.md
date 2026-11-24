@@ -95,10 +95,10 @@ final candidate and recording the successful Actions URL:
 
 ```powershell
 $env:PANDOC = ".audit-work/tools/pandoc-3.11/pandoc-3.11/pandoc.exe"
-py -3.12 scripts/check_submission_readiness.py `
+py -3 scripts/check_submission_readiness.py `
   --as-of YYYY-MM-DD `
   --manual-confirmations "D:\path\to\submission-confirmations.json"
-py -3.12 scripts/check_public_candidate.py `
+py -3 scripts/check_public_candidate.py `
   --confirmations "D:\path\to\submission-confirmations.json"
 ```
 

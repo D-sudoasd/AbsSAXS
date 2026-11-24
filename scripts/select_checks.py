@@ -29,6 +29,12 @@ FOCUSED = {
     "saxsabs_workbench.pyw": ["test_workbench_launcher"],
     "Start_SAXSAbs_Workbench.bat": ["test_workbench_launcher"],
     "src/saxsabs/core/session_grouper.py": ["test_session_grouper", "test_workbench_scientific"],
+    "scripts/_metadata.py": [
+        "test_version_metadata",
+        "test_submission_readiness",
+        "test_release_metadata",
+        "test_release_notes",
+    ],
     "scripts/benchmark_bl19b2.py": ["test_benchmark_bl19b2"],
     "scripts/check_workbench_ui.py": ["test_workbench_ui", "test_gui_help"],
     "scripts/check_submission_readiness.py": ["test_submission_readiness", "test_version_metadata"],
@@ -38,6 +44,17 @@ FOCUSED = {
     "README.md": ["test_readme_homepage", "test_version_metadata"],
     "docs/api.md": ["test_public_exports", "test_readme_homepage"],
 }
+WORKBENCH_TESTS = (
+    "test_gui_help",
+    "test_plot_style",
+    "test_version_metadata",
+    "test_workbench_launcher",
+    "test_workbench_output_paths",
+    "test_workbench_preflight_gate",
+    "test_workbench_redesign",
+    "test_workbench_scientific",
+    "test_workbench_ui",
+)
 METADATA = {"CITATION.cff", "codemeta.json", ".zenodo.json", "CHANGELOG.md"}
 INSTRUCTIONS = {"AGENTS.md", "CONTRIBUTING.md", "CODE_OF_CONDUCT.md", ".gitignore"}
 FULL_LINT = [
@@ -77,6 +94,8 @@ def select_checks(paths: list[str], *, full: bool = False) -> dict:
         paper |= path.startswith("paper/")
         if path in FOCUSED:
             tests.update(f"tests/{name}.py" for name in FOCUSED[path])
+        elif path.startswith("src/saxsabs/workbench/") and path.endswith(".py"):
+            tests.update(f"tests/{name}.py" for name in WORKBENCH_TESTS)
         elif path in METADATA or path in {"paper/paper.md", "paper/paper.bib"}:
             tests.update(
                 f"tests/{name}.py"
