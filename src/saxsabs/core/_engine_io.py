@@ -452,14 +452,33 @@ def format_1d_table_bytes(
             "Error_Statistical",
         ]
     )
-    for q_v, i_v, ec_v, es_v in zip(q, i_abs, err_combined, err_statistical, strict=True):
-        writer.writerow(
-            [
+    q_list = np.asarray(q, dtype=np.float64).tolist()
+    i_list = np.asarray(i_abs, dtype=np.float64).tolist()
+    ec_list = np.asarray(err_combined, dtype=np.float64).tolist()
+    es_list = np.asarray(err_statistical, dtype=np.float64).tolist()
+    isfinite = math.isfinite
+    if delimiter in {",", "\t"}:
+        buf.write(
+            "".join(
+                f"{q_v:.10g}{delimiter}{i_v:.10g}{delimiter}"
+                f"{'NaN' if not isfinite(ec_v) else f'{ec_v:.10g}'}{delimiter}"
+                f"{'NaN' if not isfinite(es_v) else f'{es_v:.10g}'}\n"
+                for q_v, i_v, ec_v, es_v in zip(
+                    q_list, i_list, ec_list, es_list, strict=True
+                )
+            )
+        )
+    else:
+        writer.writerows(
+            (
                 f"{q_v:.10g}",
                 f"{i_v:.10g}",
-                "NaN" if not math.isfinite(ec_v) else f"{ec_v:.10g}",
-                "NaN" if not math.isfinite(es_v) else f"{es_v:.10g}",
-            ]
+                "NaN" if not isfinite(ec_v) else f"{ec_v:.10g}",
+                "NaN" if not isfinite(es_v) else f"{es_v:.10g}",
+            )
+            for q_v, i_v, ec_v, es_v in zip(
+                q_list, i_list, ec_list, es_list, strict=True
+            )
         )
     return buf.getvalue().encode("utf-8")
 

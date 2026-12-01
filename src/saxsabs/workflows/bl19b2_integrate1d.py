@@ -22,10 +22,12 @@ import numpy as np
 
 from saxsabs.core.compute import (
     ComputePolicy,
+    PyFAIMethodResolution,
     blas_thread_guard,
     integrate1d_with_policy,
     resolve_compute_policy,
     resolve_workers,
+    summarize_batch_compute,
 )
 from saxsabs.io.detector_images import load_detector_image, load_detector_pixels
 from saxsabs.workflows._bl19b2.common import (
@@ -543,15 +545,15 @@ def _load_validate_edf(item: _InputRow, metadata: dict[str, Any], mask: np.ndarr
     return image
 
 
-def _integrate(
+def _integrate_with_meta(
     ai: Any,
     image: np.ndarray,
     mask: np.ndarray,
     config: Integrate1DConfig,
     *,
     policy: ComputePolicy | None = None,
-) -> tuple[np.ndarray, np.ndarray]:
-    result, _resolved = integrate1d_with_policy(
+) -> tuple[np.ndarray, np.ndarray, PyFAIMethodResolution]:
+    result, resolved = integrate1d_with_policy(
         ai,
         image,
         config.npt,
@@ -575,6 +577,18 @@ def _integrate(
         raise ValueError("pyFAI returned an unexpected 1D shape")
     if not np.all(np.isfinite(q)) or not np.all(np.isfinite(intensity)) or np.any(np.diff(q) <= 0):
         raise ValueError("pyFAI returned non-finite or non-monotonic 1D data")
+    return q, intensity, resolved
+
+
+def _integrate(
+    ai: Any,
+    image: np.ndarray,
+    mask: np.ndarray,
+    config: Integrate1DConfig,
+    *,
+    policy: ComputePolicy | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    q, intensity, _ = _integrate_with_meta(ai, image, mask, config, policy=policy)
     return q, intensity
 
 
@@ -783,7 +797,17 @@ def _run_bl19b2_integrate1d_locked(config: Integrate1DConfig) -> dict[str, Any]:
 
     def _process_item(
         item: _InputRow,
-    ) -> tuple[_InputRow, np.ndarray, np.ndarray, dict[str, Any], dict[str, Any], bool]:
+    ) -> tuple[
+        _InputRow,
+        np.ndarray,
+        np.ndarray,
+        dict[str, Any],
+        dict[str, Any],
+        bool,
+        str,
+        str | None,
+        str | None,
+    ]:
         metadata, metadata_scientific_sha, edf_sha, _item_contract = validated_inputs[
             item.relative_path
         ]
@@ -835,10 +859,18 @@ def _run_bl19b2_integrate1d_locked(config: Integrate1DConfig) -> dict[str, Any]:
                 )
             q, intensity = _read_profile(profile, config.npt)
             was_skipped = True
+            exec_backend = "skipped"
+            exec_gpu_device: str | None = None
+            exec_fallback: str | None = None
         else:
             image = _load_validate_edf(item, metadata, mask)
             with ai_lock:
-                q, intensity = _integrate(ai, image, mask, effective_config, policy=compute_policy)
+                q, intensity, resolved = _integrate_with_meta(
+                    ai, image, mask, effective_config, policy=compute_policy
+                )
+            exec_backend = resolved.backend if resolved.gpu_active else "cpu"
+            exec_gpu_device = resolved.device_name if resolved.gpu_active else None
+            exec_fallback = resolved.fallback_reason
             intensity, fluorescence_diag = _apply_optional_fluorescence(
                 q, intensity, effective_config
             )
@@ -887,7 +919,17 @@ def _run_bl19b2_integrate1d_locked(config: Integrate1DConfig) -> dict[str, Any]:
             "q_min_A^-1": f"{q[0]:.17g}",
             "q_max_A^-1": f"{q[-1]:.17g}",
         }
-        return item, q, intensity, side_doc, manifest_row, was_skipped
+        return (
+            item,
+            q,
+            intensity,
+            side_doc,
+            manifest_row,
+            was_skipped,
+            exec_backend,
+            exec_gpu_device,
+            exec_fallback,
+        )
 
     if eff_workers == 1 or len(items) <= 1:
         item_results = [_process_item(item) for item in items]
@@ -897,13 +939,30 @@ def _run_bl19b2_integrate1d_locked(config: Integrate1DConfig) -> dict[str, Any]:
 
     processed = 0
     skipped = 0
+    executed_backends: list[str] = []
+    executed_gpu_devices: list[str | None] = []
+    executed_fallbacks: list[str | None] = []
     profiles: dict[Path, list[tuple[_InputRow, np.ndarray, np.ndarray, dict[str, Any]]]] = {}
     manifest_rows: list[dict[str, Any]] = []
-    for item, q, intensity, side_doc, manifest_row, was_skipped in item_results:
+    for (
+        item,
+        q,
+        intensity,
+        side_doc,
+        manifest_row,
+        was_skipped,
+        exec_backend,
+        exec_gpu_device,
+        exec_fallback,
+    ) in item_results:
         if was_skipped:
             skipped += 1
         else:
             processed += 1
+            executed_backends.append(exec_backend)
+            executed_gpu_devices.append(exec_gpu_device)
+            if exec_fallback:
+                executed_fallbacks.append(exec_fallback)
         group = item.relative_path.parent
         profiles.setdefault(group, []).append((item, q, intensity, side_doc))
         manifest_rows.append(manifest_row)
@@ -977,6 +1036,14 @@ def _run_bl19b2_integrate1d_locked(config: Integrate1DConfig) -> dict[str, Any]:
     }
     _write_new_or_verify(completion_path, _json_bytes(completion))
     incomplete.unlink()
+    exec_summary = summarize_batch_compute(
+        executed_backends,
+        gpu_devices=executed_gpu_devices,
+        skipped_count=skipped,
+        policy=compute_policy,
+        policy_backend=compute_policy.pyfai_backend,
+        fallback_reasons=executed_fallbacks,
+    )
     return {
         "status": "complete",
         "package_root": str(package),
@@ -987,10 +1054,13 @@ def _run_bl19b2_integrate1d_locked(config: Integrate1DConfig) -> dict[str, Any]:
         "processed": processed,
         "skipped": skipped,
         "workers_used": eff_workers,
-        "compute_backend": compute_policy.pyfai_backend,
-        "gpu_device": (
-            compute_policy.gpu_device_name if compute_policy.pyfai_backend == "opencl" else None
-        ),
+        "compute_backend": exec_summary["compute_backend"],
+        "gpu_device": exec_summary["gpu_device"],
+        "policy_backend": exec_summary["policy_backend"],
+        "gpu_frames": exec_summary["gpu_frames"],
+        "cpu_frames": exec_summary["cpu_frames"],
+        "fallback_reasons": list(exec_summary["fallback_reasons"]),
+        "fallback_reason": exec_summary["fallback_reason"],
         "manifest": str(integration_manifest),
         "checksums": str(checksum_path),
     }

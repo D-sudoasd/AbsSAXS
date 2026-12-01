@@ -16,6 +16,7 @@ from saxsabs import CalibrationProfile, CalibrationSession
 from saxsabs.cli import build_parser, main as cli_main
 from saxsabs.core import compute as compute_mod
 from saxsabs.core.compute import (
+    ArrayExecutionDetails,
     ComputeCapabilities,
     GPUDeviceInfo,
     assess_blackwell_sm120_readiness,
@@ -30,6 +31,7 @@ from saxsabs.core.compute import (
     resolve_pyfai_method,
     resolve_workers,
     score_gpu_device,
+    summarize_batch_compute,
 )
 from saxsabs.core.detector_reduction import build_nist_net_image, normalize_detector_frame
 from saxsabs.io.calibrated2d import build_absolute_detector_image
@@ -910,3 +912,578 @@ def test_import_saxsabs_and_compute_loads_zero_optional_gpu_dependencies():
     )
     proc = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True)
     assert proc.returncode == 0, proc.stderr or proc.stdout
+
+
+# ---------------------------------------------------------------------------
+# 5. Round-2 hardening: honest backend reporting, dynamic sizing, & workbench wiring
+# ---------------------------------------------------------------------------
+
+
+def test_batch_1d_is_strictly_cpu_only_and_never_claims_gpu(tmp_path: Path):
+    from saxsabs.core.execution_policy import RunPolicy
+
+    q = np.linspace(0.01, 0.20, 25)
+    p1 = tmp_path / "rel_001.csv"
+    p1.write_text(
+        "# intensity_state: relative\n"
+        "Q_A^-1,I_rel,err_rel\n"
+        + "\n".join(f"{x:.6f},{10.0 + x:.6f},0.1" for x in q)
+        + "\n",
+        encoding="utf-8",
+    )
+    profile = CalibrationProfile(
+        name="cpu_only_1d_test",
+        k_factor=2.5,
+        sample_thickness_cm=0.1,
+    )
+    sess = CalibrationSession(profile)
+    out_dir = tmp_path / "out_1d"
+
+    for compute_req in ("auto", "gpu", "opencl"):
+        res = sess.calibrate_1d_batch(
+            [p1],
+            out_dir / compute_req,
+            workers="auto",
+            compute=compute_req,
+        )
+        assert res.succeeded == 1
+        assert res.compute_backend == "cpu"
+        assert res.gpu_device is None
+        assert res.gpu_frames == 0
+        assert res.cpu_frames == 1
+        assert res.fallback_reasons
+        assert "CPU-only" in res.fallback_reasons[0]
+        assert res.to_dict()["compute_backend"] == "cpu"
+        assert res.to_dict()["gpu_device"] is None
+
+    # All-skipped 1D batch also never claims GPU
+    res_skip = sess.calibrate_1d_batch(
+        [p1],
+        out_dir / "auto",
+        policy=RunPolicy(resume_enabled=True, overwrite_existing=False),
+        compute="auto",
+    )
+    assert res_skip.skipped == 1
+    assert res_skip.succeeded == 0
+    assert res_skip.compute_backend == "cpu"
+    assert res_skip.gpu_device is None
+    assert res_skip.gpu_frames == 0
+
+
+def test_batch_2d_all_skipped_and_runtime_opencl_fallback_report_honestly(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    pytest.importorskip("pyFAI")
+    tifffile = pytest.importorskip("tifffile")
+    from pyFAI.integrator.azimuthal import AzimuthalIntegrator
+    from saxsabs.core.execution_policy import RunPolicy
+
+    poni = tmp_path / "setup.poni"
+    ai = AzimuthalIntegrator(
+        dist=1.0,
+        poni1=0.0055,
+        poni2=0.0055,
+        pixel1=172e-6,
+        pixel2=172e-6,
+        wavelength=1e-10,
+    )
+    ai.save(str(poni))
+
+    shape = (64, 64)
+    dark_p = tmp_path / "dark.tif"
+    bg_p = tmp_path / "bg.tif"
+    s1_p = tmp_path / "s1.tif"
+    s2_p = tmp_path / "s2.tif"
+    tifffile.imwrite(dark_p, np.full(shape, 2.0, dtype=np.float32), description="# Exposure_time 1.0 s\n")
+    tifffile.imwrite(
+        bg_p,
+        np.full(shape, 12.0, dtype=np.float32),
+        description="# Exposure_time 1.0 s\n# MON = 10\n# ABS = 1.0\n",
+    )
+    tifffile.imwrite(
+        s1_p,
+        np.full(shape, 62.0, dtype=np.float32),
+        description="# Exposure_time 1.0 s\n# MON = 10\n# ABS = 0.5\n",
+    )
+    tifffile.imwrite(
+        s2_p,
+        np.full(shape, 82.0, dtype=np.float32),
+        description="# Exposure_time 1.0 s\n# MON = 10\n# ABS = 0.5\n",
+    )
+
+    profile = CalibrationProfile(
+        name="honest_2d_test",
+        k_factor=2.0,
+        sample_thickness_cm=0.1,
+        poni_path=str(poni),
+        background_path=str(bg_p),
+        dark_path=str(dark_p),
+        npt=50,
+        correct_solid_angle=False,
+    )
+    sess = CalibrationSession(profile)
+    out_dir = tmp_path / "out_2d"
+
+    # First run populates outputs
+    first = sess.calibrate_2d_batch([s1_p, s2_p], out_dir, compute="auto", workers=1)
+    assert first.succeeded == 2
+
+    # Second run skips everything -> MUST report "skipped", gpu_device=None, NEVER "opencl"
+    second = sess.calibrate_2d_batch(
+        [s1_p, s2_p],
+        out_dir,
+        policy=RunPolicy(resume_enabled=True, overwrite_existing=False),
+        compute="auto",
+        workers="auto",
+    )
+    assert second.skipped == 2
+    assert second.succeeded == 0
+    assert second.compute_backend == "skipped"
+    assert second.gpu_device is None
+    assert second.gpu_frames == 0
+    assert second.cpu_frames == 0
+
+    # Empty sample list -> reports "none", gpu_device=None
+    empty = sess.calibrate_2d_batch([], tmp_path / "out_empty", compute="auto")
+    assert empty.compute_backend == "none"
+    assert empty.gpu_device is None
+    assert empty.gpu_frames == 0
+
+    # Runtime OpenCL fallback on EVERY processed frame -> MUST report "cpu", gpu_device=None,
+    # and non-empty fallback_reasons (NEVER claiming GPU!)
+    nv_dev = compute_mod._make_gpu_device_info(
+        backend="opencl",
+        device_id="0:0",
+        name="NVIDIA GeForce Test GPU",
+        vendor="NVIDIA Corporation",
+        platform_name="NVIDIA CUDA",
+        platform_index=0,
+        device_index=0,
+        compute_units=16,
+        memory_mb=8192,
+        fp64_supported=True,
+    )
+    gpu_caps = _make_caps(opencl_devices=(nv_dev,))
+    fake_gpu_policy = resolve_compute_policy("auto", capabilities=gpu_caps)
+    assert fake_gpu_policy.gpu_active is True
+
+    class _AlwaysFailingOpenCLIntegrator:
+        __module__ = "pyFAI.integrator.azimuthal"
+
+        def integrate1d(self, image, npt, **kwargs):
+            method = kwargs.get("method")
+            if "opencl" in str(method).lower():
+                raise RuntimeError("simulated OpenCL kernel failure")
+            return SimpleNamespace(
+                radial=np.linspace(0.01, 0.5, int(npt)),
+                intensity=np.full(int(npt), 12.0, dtype=np.float64),
+                method="cython-fallback",
+            )
+
+    monkeypatch.setattr(sess, "resolve_compute_policy", lambda **_kw: fake_gpu_policy)
+    monkeypatch.setattr(
+        compute_mod,
+        "resolve_pyfai_method",
+        lambda *_a, **_kw: compute_mod.PyFAIMethodResolution(
+            method="opencl-simulated",
+            fallback_method=("bbox", "csr", "cython"),
+            backend="opencl",
+            gpu_active=True,
+            opencl_device=(0, 0),
+            device_name="NVIDIA GeForce Test GPU",
+        ),
+    )
+
+    fb_res = sess.calibrate_2d_batch(
+        [s1_p, s2_p],
+        tmp_path / "out_fallback",
+        compute="auto",
+        workers=1,
+        integrator=_AlwaysFailingOpenCLIntegrator(),
+    )
+    assert fb_res.succeeded == 2
+    assert fb_res.compute_backend == "cpu"
+    assert fb_res.gpu_device is None
+    assert fb_res.gpu_frames == 0
+    assert fb_res.cpu_frames == 2
+    assert fb_res.fallback_reasons
+    assert any("fell back to CPU" in msg for msg in fb_res.fallback_reasons)
+    assert fb_res.to_dict()["compute_backend"] == "cpu"
+    assert fb_res.to_dict()["gpu_device"] is None
+
+
+def test_bl19b2_integrate1d_all_skipped_and_runtime_fallback_report_honestly(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    pytest.importorskip("pyFAI")
+    pytest.importorskip("fabio")
+    import csv
+    import hashlib
+    from pyFAI.integrator.azimuthal import AzimuthalIntegrator
+    from saxsabs.workflows import bl19b2_integrate1d as integration
+    from saxsabs.workflows._bl19b2.common import _array_sha256, _write_edf_array
+
+    pkg = tmp_path / "pkg"
+    rel = Path("series") / "frame_001.tif"
+    edf = pkg / "images_edf" / rel.parent / "frame_001_abs2d_cm-1.edf"
+    meta_path = pkg / "metadata" / rel.parent / "frame_001_abs2d.json"
+    mask_path = pkg / "masks" / "bl19b2_mask.npy"
+    poni_path = pkg / "config" / "geometry" / "geometry.poni"
+    manifest = pkg / "manifests" / "processing_manifest.csv"
+    for p in (edf, meta_path, mask_path, poni_path, manifest):
+        p.parent.mkdir(parents=True, exist_ok=True)
+
+    shape = (32, 32)
+    ai = AzimuthalIntegrator(
+        dist=1.5,
+        poni1=shape[0] * 172e-6 * 0.5,
+        poni2=shape[1] * 172e-6 * 0.5,
+        pixel1=172e-6,
+        pixel2=172e-6,
+        wavelength=4.13e-11,
+    )
+    ai.save(str(poni_path))
+    mask = np.zeros(shape, dtype=np.uint8)
+    np.save(mask_path, mask)
+    img = np.full(shape, 15.0, dtype=np.float32)
+
+    poni_sha = hashlib.sha256(poni_path.read_bytes()).hexdigest()
+    proc_payload = {
+        "safe_poni_checksum_sha256": poni_sha,
+        "correct_solid_angle_for_k": True,
+        "polarization_factor": None,
+    }
+    proc_sig = integration._processing_signature_digest(proc_payload)
+    frame_sig = "frame-sig-honest"
+    _write_edf_array(
+        edf,
+        img,
+        header={
+            "ProcessingSignature": proc_sig,
+            "FrameSignature": frame_sig,
+            "IntensityUnit": "cm^-1",
+        },
+    )
+    edf_sha = hashlib.sha256(edf.read_bytes()).hexdigest()
+    meta_doc = {
+        "schema": "saxsabs.bl19b2_abs2d.v4",
+        "processing_signature": proc_sig,
+        "processing_signature_payload": proc_payload,
+        "frame_signature": frame_sig,
+        "intensity_unit": "cm^-1",
+        "outputs": {"edf": edf.relative_to(pkg).as_posix(), "edf_sha256": edf_sha},
+        "output_image": {"sha256": _array_sha256(img)},
+        "mask": {
+            "npy": mask_path.relative_to(pkg).as_posix(),
+            "checksum_sha256": integration._mask_checksum(mask),
+        },
+        "geometry": {"poni": poni_path.relative_to(pkg).as_posix()},
+        "corrections_applied_in_image": {
+            "dark": True,
+            "background": True,
+            "monitor": True,
+            "transmission": True,
+            "absolute_k": True,
+            "thickness": True,
+            "mask": False,
+            "solid_angle": False,
+            "polarization": False,
+        },
+        "recommended_reintegration": {
+            "dark": None,
+            "flat": None,
+            "normalization_factor": 1.0,
+            "correctSolidAngle": True,
+            "polarization_factor": None,
+            "do_not_repeat": ["dark", "background", "transmission", "monitor", "thickness", "K"],
+        },
+    }
+    meta_path.write_text(json.dumps(meta_doc), encoding="utf-8")
+    with manifest.open("w", newline="", encoding="utf-8") as stream:
+        writer = csv.DictWriter(
+            stream,
+            fieldnames=["relative_path", "status", "edf", "metadata", "processing_signature"],
+        )
+        writer.writeheader()
+        writer.writerow(
+            {
+                "relative_path": rel.as_posix(),
+                "status": "processed",
+                "edf": edf.relative_to(pkg).as_posix(),
+                "metadata": meta_path.relative_to(pkg).as_posix(),
+                "processing_signature": proc_sig,
+            }
+        )
+
+    # Simulate an OpenCL runtime failure during integration -> MUST report "cpu", gpu_device=None
+    nv_dev = compute_mod._make_gpu_device_info(
+        backend="opencl",
+        device_id="0:0",
+        name="NVIDIA GeForce Test GPU",
+        vendor="NVIDIA Corporation",
+        platform_name="NVIDIA CUDA",
+        platform_index=0,
+        device_index=0,
+        compute_units=16,
+        memory_mb=8192,
+        fp64_supported=True,
+    )
+    gpu_policy = resolve_compute_policy("auto", capabilities=_make_caps(opencl_devices=(nv_dev,)))
+
+    class _FlakyAI:
+        __module__ = "pyFAI.integrator.azimuthal"
+
+        def integrate1d(self, _image, npt, **kwargs):
+            if "opencl" in str(kwargs.get("method")).lower():
+                raise RuntimeError("simulated BL19B2 OpenCL failure")
+            return SimpleNamespace(
+                radial=np.linspace(0.01, 0.5, int(npt)),
+                intensity=np.full(int(npt), 15.0, dtype=np.float64),
+            )
+
+    monkeypatch.setattr(integration, "resolve_compute_policy", lambda *_a, **_kw: gpu_policy)
+    monkeypatch.setattr(integration, "_load_integrator", lambda _p: _FlakyAI())
+    monkeypatch.setattr(
+        compute_mod,
+        "resolve_pyfai_method",
+        lambda *_a, **_kw: compute_mod.PyFAIMethodResolution(
+            method="opencl-simulated",
+            fallback_method=("bbox", "csr", "cython"),
+            backend="opencl",
+            gpu_active=True,
+            opencl_device=(0, 0),
+            device_name="NVIDIA GeForce Test GPU",
+        ),
+    )
+
+    first = integration.run_bl19b2_integrate1d(
+        integration.Integrate1DConfig(pkg, compute="auto", workers=1)
+    )
+    assert first["processed"] == 1
+    assert first["compute_backend"] == "cpu"
+    assert first["gpu_device"] is None
+    assert first["gpu_frames"] == 0
+    assert first["cpu_frames"] == 1
+    assert "fell back to CPU" in (first["fallback_reason"] or "")
+
+    # Second run skips all frames -> MUST report "skipped", gpu_device=None
+    resumed = integration.run_bl19b2_integrate1d(
+        integration.Integrate1DConfig(pkg, compute="auto", workers="auto", resume=True)
+    )
+    assert resumed["skipped"] == 1
+    assert resumed["processed"] == 0
+    assert resumed["compute_backend"] == "skipped"
+    assert resumed["gpu_device"] is None
+    assert resumed["gpu_frames"] == 0
+    assert resumed["cpu_frames"] == 0
+
+
+def test_reduce_detector_frame_gpu_runtime_fallback_details_and_batch_summary(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    nv_dev = compute_mod._make_gpu_device_info(
+        backend="opencl",
+        device_id="0:0",
+        name="NVIDIA GeForce Test GPU",
+        vendor="NVIDIA Corporation",
+        platform_name="NVIDIA CUDA",
+        platform_index=0,
+        device_index=0,
+        compute_units=16,
+        memory_mb=8192,
+        fp64_supported=True,
+    )
+    gpu_policy = resolve_compute_policy("auto", capabilities=_make_caps(opencl_devices=(nv_dev,)))
+    monkeypatch.setattr(
+        compute_mod,
+        "_get_opencl_executor",
+        lambda _target: (_ for _ in ()).throw(RuntimeError("simulated OCL OOM")),
+    )
+    sample = np.full((32, 32), 50.0, dtype=np.float64)
+    dark = np.full((32, 32), 2.0, dtype=np.float64)
+    out, details = reduce_detector_frame_gpu(
+        sample,
+        dark,
+        dark_scale_sample=1.0,
+        norm_sample=4.0,
+        policy=gpu_policy,
+        min_pixels=0,
+        return_details=True,
+    )
+    assert isinstance(details, ArrayExecutionDetails)
+    assert details.backend == "cpu"
+    assert details.gpu_active is False
+    assert details.device_name is None
+    assert "fell back to CPU" in (details.fallback_reason or "")
+    np.testing.assert_allclose(out, 12.0)
+
+    # Verify summarize_batch_compute across mixed/skipped/cpu/gpu cases
+    mixed = summarize_batch_compute(
+        ["opencl", "cpu"],
+        gpu_devices=["NVIDIA GeForce GTX 1070", None],
+        policy=gpu_policy,
+        fallback_reasons=["frame 2 fell back"],
+    )
+    assert mixed["compute_backend"] == "mixed"
+    assert mixed["gpu_frames"] == 1
+    assert mixed["cpu_frames"] == 1
+    assert mixed["gpu_device"] == "NVIDIA GeForce GTX 1070"
+
+    skipped_only = summarize_batch_compute([], skipped_count=5, policy=gpu_policy)
+    assert skipped_only["compute_backend"] == "skipped"
+    assert skipped_only["gpu_device"] is None
+    assert skipped_only["gpu_frames"] == 0
+
+
+def test_dynamic_worker_and_vram_sizing_scales_from_queried_hardware():
+    # 32-core / 128 GiB host CPU scales beyond 16 up to physical cores (no hardcoded 16!)
+    caps_32 = ComputeCapabilities(
+        **{
+            **_make_caps(physical_cores=32, logical_cores=64).__dict__,
+            "host_memory_mb": 131_072,
+        }
+    )
+    assert resolve_workers("auto", n_items=100, gpu_active=False, capabilities=caps_32) == 32
+
+    # 16-core / 4 GiB RAM host caps CPU workers dynamically by host RAM
+    caps_low_ram = ComputeCapabilities(
+        **{
+            **_make_caps(physical_cores=16, logical_cores=32).__dict__,
+            "host_memory_mb": 4096,
+        }
+    )
+    assert resolve_workers("auto", n_items=100, gpu_active=False, capabilities=caps_low_ram) == 4
+
+    # 16-core / 64 GiB host + 4 GiB VRAM discrete GPU caps GPU workers to 4 from queried VRAM
+    gpu_4gb = compute_mod._make_gpu_device_info(
+        backend="opencl",
+        device_id="0:0",
+        name="NVIDIA GeForce GTX 1650",
+        vendor="NVIDIA Corporation",
+        platform_name="NVIDIA CUDA",
+        platform_index=0,
+        device_index=0,
+        compute_units=14,
+        memory_mb=4096,
+        fp64_supported=True,
+    )
+    caps_4gb = ComputeCapabilities(
+        **{
+            **_make_caps(physical_cores=16, logical_cores=32, opencl_devices=(gpu_4gb,)).__dict__,
+            "host_memory_mb": 65_536,
+        }
+    )
+    assert resolve_workers("auto", n_items=100, gpu_active=True, capabilities=caps_4gb) == 4
+
+    # Blackwell readiness distinguishes verified host GPU vs installed Blackwell GPU
+    gtx_1070 = compute_mod._make_gpu_device_info(
+        backend="opencl",
+        device_id="0:0",
+        name="NVIDIA GeForce GTX 1070",
+        vendor="NVIDIA Corporation",
+        platform_name="NVIDIA CUDA",
+        platform_index=0,
+        device_index=0,
+        compute_units=15,
+        memory_mb=8191,
+        fp64_supported=True,
+    )
+    status_1070 = assess_blackwell_sm120_readiness(
+        opencl_devices=(gtx_1070,),
+        cupy_meta={"sm120_ready": False},
+        torch_meta={"sm120_ready": False},
+    )
+    assert status_1070["ready"] is True
+    assert status_1070["host_blackwell_gpu_present"] is False
+    assert status_1070["verified_host_gpus"] == ["NVIDIA GeForce GTX 1070"]
+
+
+def test_workbench_default_workers_and_integrate1d_sector_use_compute_policy(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    pytest.importorskip("fabio")
+    pytest.importorskip("pyFAI")
+    import importlib.util
+
+    script_path = Path(__file__).resolve().parents[1] / "SASAbs.py"
+    spec = importlib.util.spec_from_file_location("saxsabs_workbench_gpu_test", script_path)
+    assert spec is not None and spec.loader is not None
+    wb_mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = wb_mod
+    spec.loader.exec_module(wb_mod)
+
+    app = wb_mod.SAXSAbsWorkbenchApp.__new__(wb_mod.SAXSAbsWorkbenchApp)
+
+    # 1. default_batch_workers derives dynamically from compute policy & resolve_workers
+    caps_gpu = _make_caps(
+        physical_cores=16,
+        logical_cores=32,
+        opencl_devices=(
+            compute_mod._make_gpu_device_info(
+                backend="opencl",
+                device_id="0:0",
+                name="NVIDIA GeForce GTX 1070",
+                vendor="NVIDIA Corporation",
+                platform_name="NVIDIA CUDA",
+                platform_index=0,
+                device_index=0,
+                compute_units=15,
+                memory_mb=8191,
+                fp64_supported=True,
+            ),
+        ),
+    )
+    pol_gpu = resolve_compute_policy("auto", capabilities=caps_gpu)
+    monkeypatch.setattr(wb_mod, "resolve_compute_policy", lambda *_a, **_kw: pol_gpu)
+    monkeypatch.setattr(
+        wb_mod,
+        "resolve_workers",
+        lambda w, n=None, **kw: resolve_workers(w, n, capabilities=caps_gpu, **kw),
+    )
+    assert app.default_batch_workers() == 8
+
+    # 2. integrate1d_sector routes through integrate1d_with_policy (single & wrapped segments)
+    policy_calls: list[dict[str, object]] = []
+
+    def _spy_integrate1d(ai, img, npt, **kwargs):
+        policy_calls.append({"ai": ai, "npt": npt, **kwargs})
+        res = SimpleNamespace(
+            radial=np.array([0.01, 0.02, 0.03]),
+            intensity=np.array([4.0, 5.0, 6.0]),
+            sigma=np.array([0.1, 0.1, 0.1]),
+            count=np.array([10.0, 10.0, 10.0]),
+        )
+        meta = compute_mod.PyFAIMethodResolution(
+            method="opencl-test",
+            fallback_method=("bbox", "csr", "cython"),
+            backend="opencl",
+            gpu_active=True,
+            opencl_device=(0, 0),
+            device_name="NVIDIA GeForce GTX 1070",
+        )
+        return res, meta
+
+    monkeypatch.setattr(wb_mod, "integrate1d_with_policy", _spy_integrate1d)
+    fake_ai = object()
+    img = np.ones((8, 8), dtype=np.float64)
+
+    res1, s1, s2, wrap1, metas1 = app.integrate1d_sector(
+        fake_ai, img, 100, -20.0, 20.0, return_resolution=True
+    )
+    assert wrap1 is False
+    assert (s1, s2) == (-20.0, 20.0)
+    assert len(metas1) == 1 and metas1[0].backend == "opencl"
+    assert len(policy_calls) == 1
+    assert policy_calls[0]["compute"] == "auto"
+    assert policy_calls[0]["azimuth_range"] == (-20.0, 20.0)
+
+    # Wrapped sector across +-180 splits into 2 policy-routed segments and merges them
+    res2, _, _, wrap2, metas2 = app.integrate1d_sector(
+        fake_ai, img, 100, 170.0, -170.0, return_resolution=True
+    )
+    assert wrap2 is True
+    assert len(metas2) == 2
+    assert len(policy_calls) == 3
+    np.testing.assert_allclose(res2.intensity, [4.0, 5.0, 6.0])

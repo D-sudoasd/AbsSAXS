@@ -67,6 +67,13 @@ from ..core.calibration_record import (  # noqa: F401
     resolve_sample_thickness_config as _core_resolve_sample_thickness_config,
     write_calibration_record as _core_write_calibration_record,
 )
+from ..core.compute import (  # noqa: F401
+    blas_thread_guard,
+    integrate1d_with_policy,
+    resolve_compute_policy,
+    resolve_workers,
+    summarize_batch_compute,
+)
 from ..core.detector_reduction import (  # noqa: F401
     normalize_detector_frame,
     validate_blank_transmission,
@@ -637,6 +644,11 @@ _PATCHABLE_NAMES: frozenset[str] = frozenset(
         "_core_load_detector_image",
         "_core_load_detector_header",
         "_core_compute_norm_factor",
+        "blas_thread_guard",
+        "integrate1d_with_policy",
+        "resolve_compute_policy",
+        "resolve_workers",
+        "summarize_batch_compute",
         "normalize_detector_frame",
         "validate_blank_transmission",
         "CalibrationContext",

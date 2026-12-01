@@ -44,8 +44,11 @@ from saxsabs.core.buffer_subtraction import subtract_buffer
 from saxsabs.core.compute import (
     DEFAULT_GPU_PIXEL_THRESHOLD,
     blas_thread_guard,
+    normalize_compute_backend,
+    normalize_gpu_device_selector,
     reduce_detector_frame_gpu,
     scale_detector_image_gpu,
+    summarize_batch_compute,
 )
 from saxsabs.core.detector_reduction import normalize_detector_frame, validate_blank_transmission
 from saxsabs.core.normalization import compute_norm_factor
@@ -352,8 +355,9 @@ def run_calibrate_1d_batch(
         raise ValueError("CalibrationSession requires a calibrated profile (k_factor > 0)")
     k_val = float(profile.k_factor)
     eff_policy = policy if policy is not None else RunPolicy()
-    # Validate compute argument early even though 1D batch is CPU-bound
-    _ = session.resolve_compute_policy(compute=compute, gpu_device=gpu_device)
+    # Validate compute arguments early without triggering GPU probing; 1D calibration is CPU-only.
+    normalize_compute_backend(compute if compute is not None else session.compute)
+    normalize_gpu_device_selector(gpu_device if gpu_device is not None else session.gpu_device)
     paths = [Path(p) for p in inputs]
     eff_workers = validate_workers(workers, n_items=len(paths) or 1, gpu_active=False)
     formats = normalize_output_formats(output_formats)
@@ -406,6 +410,8 @@ def run_calibrate_1d_batch(
                     output_paths={fmt: str(target) for fmt, target in base_targets.items()},
                     thickness_cm=eff_thk,
                     elapsed_seconds=time.perf_counter() - t0,
+                    compute_backend="skipped",
+                    gpu_device=None,
                 )
 
             parsed = read_profile_fn(path)
@@ -575,6 +581,8 @@ def run_calibrate_1d_batch(
                 negative_fraction=neg_frac,
                 warnings=tuple(item_warnings),
                 elapsed_seconds=time.perf_counter() - t0,
+                compute_backend="skipped" if was_skipped else "cpu",
+                gpu_device=None,
             )
         except Exception as exc:
             return item_report_cls(
@@ -587,6 +595,11 @@ def run_calibrate_1d_batch(
             )
 
     results = _execute_batch_items(paths, _process_one, workers=eff_workers)
+    exec_summary = summarize_batch_compute(
+        [r.compute_backend for r in results if r.status == "success"],
+        skipped_count=sum(1 for r in results if r.status == "skipped_existing"),
+        cpu_only_reason="1D calibration batch is CPU-only; GPU acceleration is not applicable",
+    )
     return session._finalize_batch_run(
         mode="1d_batch",
         profile_fp=profile_fp,
@@ -595,6 +608,12 @@ def run_calibrate_1d_batch(
         results=results,
         started=started,
         workers_used=eff_workers,
+        compute_backend=exec_summary["compute_backend"],
+        gpu_device=exec_summary["gpu_device"],
+        policy_backend=exec_summary["policy_backend"],
+        gpu_frames=exec_summary["gpu_frames"],
+        cpu_frames=exec_summary["cpu_frames"],
+        fallback_reasons=exec_summary["fallback_reasons"],
     )
 
 
@@ -869,6 +888,8 @@ def run_calibrate_2d_batch(
                 background_path=fixed_bg_str,
                 dark_path=fixed_dark_str,
                 elapsed_seconds=0.0,
+                compute_backend="skipped",
+                gpu_device=None,
             )
         else:
             pending.append(
@@ -885,6 +906,11 @@ def run_calibrate_2d_batch(
 
     if not pending:
         results = [fast_skipped[idx] for idx in range(len(sample_paths))]
+        exec_summary = summarize_batch_compute(
+            [],
+            skipped_count=len(fast_skipped),
+            policy=compute_policy,
+        )
         return session._finalize_batch_run(
             mode="2d_batch",
             profile_fp=profile_fp,
@@ -893,8 +919,12 @@ def run_calibrate_2d_batch(
             results=results,
             started=started,
             workers_used=eff_workers,
-            compute_backend=compute_policy.effective_backend,
-            gpu_device=compute_policy.gpu_device_name,
+            compute_backend=exec_summary["compute_backend"],
+            gpu_device=exec_summary["gpu_device"],
+            policy_backend=exec_summary["policy_backend"],
+            gpu_frames=exec_summary["gpu_frames"],
+            cpu_frames=exec_summary["cpu_frames"],
+            fallback_reasons=exec_summary["fallback_reasons"],
         )
 
     eff_mask_path = optional_path(mask_path, profile.mask_path)
@@ -953,6 +983,9 @@ def run_calibrate_2d_batch(
         t0 = time.perf_counter()
         item_warnings = list(pair.warnings)
         group_id = (sample_meta_map.get(str(pair.sample_path)) or {}).get("group_id")
+        item_backends: list[str] = []
+        item_gpu_devices: list[str] = []
+        item_fallbacks: list[str] = []
         try:
             if pair.background_path is None:
                 raise ValueError("no background reference matched for sample")
@@ -1008,7 +1041,7 @@ def run_calibrate_2d_batch(
                 if not math.isfinite(dark_scale_s):
                     raise ValueError("detector dark scale must be finite")
                 sample_norm_factor = float(norm_s)
-                abs_unflattened = reduce_detector_frame_gpu(
+                abs_unflattened, arr_details = reduce_detector_frame_gpu(
                     sample_loaded.data,
                     dark_loaded.data,
                     dark_scale_sample=dark_scale_s,
@@ -1021,7 +1054,13 @@ def run_calibrate_2d_batch(
                     apply_flat=False,
                     policy=compute_policy,
                     min_pixels=0,
+                    return_details=True,
                 )
+                item_backends.append(arr_details.backend)
+                if arr_details.gpu_active and arr_details.device_name:
+                    item_gpu_devices.append(arr_details.device_name)
+                if arr_details.fallback_reason:
+                    item_fallbacks.append(arr_details.fallback_reason)
                 net_image = None
             else:
                 sample_frame = normalize_detector_frame(
@@ -1039,6 +1078,7 @@ def run_calibrate_2d_batch(
                     net_image = sample_frame.image - profile.alpha * bg_frame.image
                 if not np.all(np.isfinite(net_image)):
                     raise ValueError("net detector image contains non-finite values")
+                item_backends.append("cpu")
                 abs_unflattened = None
 
             output_paths: dict[str, str] = {}
@@ -1067,7 +1107,7 @@ def run_calibrate_2d_batch(
                             apply_flat=False,
                             policy=compute_policy,
                         )
-                    q_arr, i_abs = session._integrate_2d_image(
+                    q_arr, i_abs, _, _, resolved_1d = session._integrate_2d_image_with_resolution(
                         ai,
                         abs_for_1d,
                         npt=profile.npt,
@@ -1075,6 +1115,11 @@ def run_calibrate_2d_batch(
                         flat=flat_arr,
                         policy=compute_policy,
                     )
+                    item_backends.append(resolved_1d.backend if resolved_1d.gpu_active else "cpu")
+                    if resolved_1d.gpu_active and resolved_1d.device_name:
+                        item_gpu_devices.append(resolved_1d.device_name)
+                    if resolved_1d.fallback_reason:
+                        item_fallbacks.append(resolved_1d.fallback_reason)
                     q_points = int(q_arr.size)
                     err_stat = np.full_like(i_abs, np.nan, dtype=np.float64)
                     err_comb = np.full_like(i_abs, np.nan, dtype=np.float64)
@@ -1168,7 +1213,7 @@ def run_calibrate_2d_batch(
                 else:
                     if abs_unflattened is not None:
                         if flat_arr is not None and cal2d_apply_flat:
-                            abs_2d = scale_detector_image_gpu(
+                            abs_2d, scale_details = scale_detector_image_gpu(
                                 abs_unflattened,
                                 k_factor=1.0,
                                 thickness_cm=1.0,
@@ -1176,7 +1221,13 @@ def run_calibrate_2d_batch(
                                 apply_flat=True,
                                 policy=compute_policy,
                                 min_pixels=0,
+                                return_details=True,
                             )
+                            item_backends.append(scale_details.backend)
+                            if scale_details.gpu_active and scale_details.device_name:
+                                item_gpu_devices.append(scale_details.device_name)
+                            if scale_details.fallback_reason:
+                                item_fallbacks.append(scale_details.fallback_reason)
                         else:
                             abs_2d = abs_unflattened
                     else:
@@ -1257,6 +1308,23 @@ def run_calibrate_2d_batch(
                     output_paths["cal2d_metadata"] = str(export_res.metadata_path)
 
             all_skipped = (not export_1d or skipped_1d) and (not export_2d or skipped_2d)
+            if all_skipped:
+                item_backend = "skipped"
+                item_gpu_dev = None
+                item_fallback_text = None
+            else:
+                gpu_used = [b for b in item_backends if b in {"opencl", "cupy", "torch"}]
+                if gpu_used:
+                    item_backend = gpu_used[0]
+                    item_gpu_dev = (
+                        item_gpu_devices[0]
+                        if item_gpu_devices
+                        else compute_policy.gpu_device_name
+                    )
+                else:
+                    item_backend = "cpu"
+                    item_gpu_dev = None
+                item_fallback_text = "; ".join(dict.fromkeys(item_fallbacks)) or None
             return item_report_cls(
                 source_path=pair.sample_path,
                 status="skipped_existing" if all_skipped else "success",
@@ -1270,6 +1338,9 @@ def run_calibrate_2d_batch(
                 negative_fraction=neg_frac,
                 warnings=tuple(dict.fromkeys(item_warnings)),
                 elapsed_seconds=time.perf_counter() - t0,
+                compute_backend=item_backend,
+                gpu_device=item_gpu_dev,
+                fallback_reason=item_fallback_text,
             )
         except Exception as exc:
             return item_report_cls(
@@ -1281,6 +1352,7 @@ def run_calibrate_2d_batch(
                 warnings=tuple(dict.fromkeys(item_warnings)),
                 error=str(exc),
                 elapsed_seconds=time.perf_counter() - t0,
+                fallback_reason="; ".join(dict.fromkeys(item_fallbacks)) or None,
             )
 
     pending_reports = _execute_batch_items(
@@ -1293,6 +1365,13 @@ def run_calibrate_2d_batch(
         by_index[work.index] = report
     results = [by_index[idx] for idx in range(len(sample_paths))]
 
+    exec_summary = summarize_batch_compute(
+        [r.compute_backend for r in results if r.status == "success"],
+        gpu_devices=[r.gpu_device for r in results if r.status == "success"],
+        skipped_count=sum(1 for r in results if r.status == "skipped_existing"),
+        policy=compute_policy,
+        fallback_reasons=[r.fallback_reason for r in results if r.fallback_reason],
+    )
     return session._finalize_batch_run(
         mode="2d_batch",
         profile_fp=profile_fp,
@@ -1301,6 +1380,10 @@ def run_calibrate_2d_batch(
         results=results,
         started=started,
         workers_used=eff_workers,
-        compute_backend=compute_policy.effective_backend,
-        gpu_device=compute_policy.gpu_device_name,
+        compute_backend=exec_summary["compute_backend"],
+        gpu_device=exec_summary["gpu_device"],
+        policy_backend=exec_summary["policy_backend"],
+        gpu_frames=exec_summary["gpu_frames"],
+        cpu_frames=exec_summary["cpu_frames"],
+        fallback_reasons=exec_summary["fallback_reasons"],
     )

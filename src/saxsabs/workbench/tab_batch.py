@@ -51,7 +51,7 @@ class BatchTabMixin:
         self.t2_flat_path = self.global_vars["flat_path"]
         self.t2_resume_enabled = _rt.tk.BooleanVar(value=DEFAULT_LEGACY_RESUME_ENABLED)
         self.t2_overwrite = _rt.tk.BooleanVar(value=False)
-        self.t2_workers = _rt.tk.IntVar(value=1)
+        self.t2_workers = _rt.tk.IntVar(value=self.default_batch_workers())
         self.t2_strict_instrument = _rt.tk.BooleanVar(value=True)
         self.t2_instr_tol_pct = _rt.tk.DoubleVar(value=0.5)
         self.t2_alpha = _rt.tk.DoubleVar(value=1.0)
@@ -912,6 +912,21 @@ class BatchTabMixin:
         self.refresh_queue_status()
 
     @staticmethod
+    def default_batch_workers():
+        """Compute an auto-sized default worker count for the Tab 2 GUI batch runner."""
+        try:
+            policy = _rt.resolve_compute_policy("auto")
+            workers = _rt.resolve_workers(
+                "auto",
+                None,
+                gpu_active=policy.gpu_active,
+                max_workers=MAX_BATCH_WORKERS,
+            )
+            return max(1, min(int(workers), MAX_BATCH_WORKERS))
+        except Exception:
+            return 1
+
+    @staticmethod
     def validate_batch_workers(value):
         if isinstance(value, (bool, np.bool_)):
             raise ValueError("并行线程数必须为正整数。")
@@ -1534,9 +1549,28 @@ class BatchTabMixin:
                         "Cal2D_PONI": cal2d_poni,
                         "Cal2D_Mask": cal2d_mask,
                     }
-                    return {"row": row, "logs": logs, "mode_stats": mode_stats}
+                    return {
+                        "row": row,
+                        "logs": logs,
+                        "mode_stats": mode_stats,
+                        "compute": {
+                            "backend": "skipped",
+                            "gpu_device": None,
+                            "fallback_reason": None,
+                        },
+                    }
 
-            ai = context["ai_shared"] if not context["parallel"] else _rt.pyFAI.load(context["poni_path"])
+            compute_policy = context.get("compute_policy")
+            use_shared_ai = (not context["parallel"]) or bool(context.get("share_ai_on_gpu"))
+            ai = (
+                context["ai_shared"]
+                if use_shared_ai
+                else _rt.pyFAI.load(context["poni_path"])
+            )
+            ai_lock = context.get("ai_lock") if (use_shared_ai and context["parallel"]) else None
+            exec_backends = []
+            exec_gpu_devices = []
+            exec_fallbacks = []
             loaded_sample = _rt._workbench_load_detector_image(fpath)
             d_s = np.asarray(loaded_sample.data, dtype=np.float64)
             sample_header = loaded_sample.header
@@ -1653,6 +1687,7 @@ class BatchTabMixin:
                 monitor=mon,
                 transmission=trans,
                 monitor_mode=monitor_mode,
+                policy=compute_policy,
             )
             norm_s = sample_frame.normalization_factor
             alpha = float(context.get("bg_alpha", 1.0))
@@ -1711,6 +1746,7 @@ class BatchTabMixin:
                             bool(context.get("cal2d_apply_flat"))
                             and flat_arr is not None
                         ),
+                        policy=compute_policy,
                     )
                     cal2d_meta = {
                         "calibration_context": context.get("calibration_context", {}),
@@ -1837,12 +1873,34 @@ class BatchTabMixin:
                         continue
 
                     if mode == "1d_full":
-                        res = ai.integrate1d(
-                            img_net,
-                            1000,
-                            unit="q_A^-1",
-                            **integ_kwargs_common,
-                        )
+                        if ai_lock is not None:
+                            with ai_lock:
+                                res, resolved_1d = _rt.integrate1d_with_policy(
+                                    ai,
+                                    img_net,
+                                    1000,
+                                    requested_method=None,
+                                    compute="auto",
+                                    policy=compute_policy,
+                                    unit="q_A^-1",
+                                    **integ_kwargs_common,
+                                )
+                        else:
+                            res, resolved_1d = _rt.integrate1d_with_policy(
+                                ai,
+                                img_net,
+                                1000,
+                                requested_method=None,
+                                compute="auto",
+                                policy=compute_policy,
+                                unit="q_A^-1",
+                                **integ_kwargs_common,
+                            )
+                        exec_backends.append(resolved_1d.backend if resolved_1d.gpu_active else "cpu")
+                        if resolved_1d.gpu_active and resolved_1d.device_name:
+                            exec_gpu_devices.append(resolved_1d.device_name)
+                        if resolved_1d.fallback_reason:
+                            exec_fallbacks.append(resolved_1d.fallback_reason)
                         i_abs = np.asarray(res.intensity, dtype=np.float64) * scale_factor
                         if getattr(res, "sigma", None) is None:
                             i_err = np.full_like(i_abs, np.nan)
@@ -1932,14 +1990,51 @@ class BatchTabMixin:
                                 continue
 
                             try:
-                                res, sec_min_n, sec_max_n, sec_wrap = self.integrate1d_sector(
-                                    ai,
-                                    img_net,
-                                    1000,
-                                    spec["sec_min"],
-                                    spec["sec_max"],
-                                    **integ_kwargs_common,
-                                )
+                                if ai_lock is not None:
+                                    with ai_lock:
+                                        (
+                                            res,
+                                            sec_min_n,
+                                            sec_max_n,
+                                            sec_wrap,
+                                            sec_resolutions,
+                                        ) = self.integrate1d_sector(
+                                            ai,
+                                            img_net,
+                                            1000,
+                                            spec["sec_min"],
+                                            spec["sec_max"],
+                                            compute="auto",
+                                            policy=compute_policy,
+                                            return_resolution=True,
+                                            **integ_kwargs_common,
+                                        )
+                                else:
+                                    (
+                                        res,
+                                        sec_min_n,
+                                        sec_max_n,
+                                        sec_wrap,
+                                        sec_resolutions,
+                                    ) = self.integrate1d_sector(
+                                        ai,
+                                        img_net,
+                                        1000,
+                                        spec["sec_min"],
+                                        spec["sec_max"],
+                                        compute="auto",
+                                        policy=compute_policy,
+                                        return_resolution=True,
+                                        **integ_kwargs_common,
+                                    )
+                                for sec_res in sec_resolutions:
+                                    exec_backends.append(
+                                        sec_res.backend if sec_res.gpu_active else "cpu"
+                                    )
+                                    if sec_res.gpu_active and sec_res.device_name:
+                                        exec_gpu_devices.append(sec_res.device_name)
+                                    if sec_res.fallback_reason:
+                                        exec_fallbacks.append(sec_res.fallback_reason)
                                 sector_results[spec["key"]] = res
 
                                 if need_each_write and each_out_path is not None:
@@ -2191,7 +2286,29 @@ class BatchTabMixin:
             "Cal2D_PONI": cal2d_poni,
             "Cal2D_Mask": cal2d_mask,
         }
-        return {"row": row, "logs": logs, "mode_stats": mode_stats}
+        gpu_used = [b for b in exec_backends if b in {"opencl", "cupy", "torch"}]
+        if status == "已跳过":
+            item_compute_backend = "skipped"
+            item_gpu_dev = None
+        elif gpu_used:
+            item_compute_backend = gpu_used[0]
+            item_gpu_dev = exec_gpu_devices[0] if exec_gpu_devices else None
+        elif exec_backends or status in {"成功", "部分成功"}:
+            item_compute_backend = "cpu"
+            item_gpu_dev = None
+        else:
+            item_compute_backend = None
+            item_gpu_dev = None
+        return {
+            "row": row,
+            "logs": logs,
+            "mode_stats": mode_stats,
+            "compute": {
+                "backend": item_compute_backend,
+                "gpu_device": item_gpu_dev,
+                "fallback_reason": "; ".join(dict.fromkeys(exec_fallbacks)) or None,
+            },
+        }
 
     def run_batch(self):
         self._reset_workbench_job_state("t2")
@@ -2467,11 +2584,15 @@ class BatchTabMixin:
             )
             fluorescence_audit = self.external_fluorescence_audit_payload(fluorescence_info)
 
+            compute_policy = _rt.resolve_compute_policy("auto")
             context = {
                 "selected_modes": selected_modes,
                 "save_dirs": save_dirs,
                 "poni_path": poni,
                 "ai_shared": ai,
+                "ai_lock": threading.Lock(),
+                "share_ai_on_gpu": bool(compute_policy.pyfai_backend == "opencl"),
+                "compute_policy": compute_policy,
                 "parallel": workers > 1,
                 "cache_lock": threading.Lock(),
                 "image_cache": {},
@@ -2532,11 +2653,20 @@ class BatchTabMixin:
 
             tasks = [(idx, fpath, stem_map[fpath]) for idx, fpath in enumerate(files)]
             processed = 0
+            compute_backends = []
+            compute_gpu_devices = []
+            compute_fallbacks = []
 
             if workers == 1:
                 for idx, fpath, out_stem in tasks:
                     result = self.process_sample_task(idx, fpath, out_stem, context)
                     rows.append(result["row"])
+                    comp = result.get("compute") or {}
+                    if comp.get("backend") not in (None, "skipped"):
+                        compute_backends.append(comp.get("backend"))
+                        compute_gpu_devices.append(comp.get("gpu_device"))
+                    if comp.get("fallback_reason"):
+                        compute_fallbacks.append(comp.get("fallback_reason"))
                     for line in result["logs"]:
                         self.log(line)
 
@@ -2559,7 +2689,10 @@ class BatchTabMixin:
                     self.prog_bar["value"] = processed
                     self.root.update_idletasks()
             else:
-                with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
+                with (
+                    _rt.blas_thread_guard(1),
+                    concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex,
+                ):
                     futures = {
                         ex.submit(self.process_sample_task, idx, fpath, out_stem, context): (idx, fpath)
                         for idx, fpath, out_stem in tasks
@@ -2567,6 +2700,12 @@ class BatchTabMixin:
                     for fut in concurrent.futures.as_completed(futures):
                         result = fut.result()
                         rows.append(result["row"])
+                        comp = result.get("compute") or {}
+                        if comp.get("backend") not in (None, "skipped"):
+                            compute_backends.append(comp.get("backend"))
+                            compute_gpu_devices.append(comp.get("gpu_device"))
+                        if comp.get("fallback_reason"):
+                            compute_fallbacks.append(comp.get("fallback_reason"))
                         for line in result["logs"]:
                             self.log(line)
 
@@ -2588,6 +2727,14 @@ class BatchTabMixin:
                         processed += 1
                         self.prog_bar["value"] = processed
                         self.root.update_idletasks()
+
+            batch_compute_summary = _rt.summarize_batch_compute(
+                compute_backends,
+                gpu_devices=compute_gpu_devices,
+                skipped_count=sample_skip,
+                policy=compute_policy,
+                fallback_reasons=compute_fallbacks,
+            )
 
             rows.sort(key=lambda x: x.get("Index", 0))
             for r in rows:
@@ -2681,6 +2828,11 @@ class BatchTabMixin:
                     },
                     "execution": {
                         "workers": workers,
+                        "compute_backend": batch_compute_summary["compute_backend"],
+                        "gpu_device": batch_compute_summary["gpu_device"],
+                        "gpu_frames": batch_compute_summary["gpu_frames"],
+                        "cpu_frames": batch_compute_summary["cpu_frames"],
+                        "fallback_reasons": list(batch_compute_summary["fallback_reasons"]),
                         "resume": resume,
                         "overwrite": overwrite,
                         "strict_instrument": strict_instrument,
@@ -2737,6 +2889,11 @@ class BatchTabMixin:
                 "selected_modes": selected_modes,
                 "files_total": len(files),
                 "workers": workers,
+                "compute_backend": batch_compute_summary["compute_backend"],
+                "gpu_device": batch_compute_summary["gpu_device"],
+                "gpu_frames": batch_compute_summary["gpu_frames"],
+                "cpu_frames": batch_compute_summary["cpu_frames"],
+                "fallback_reasons": list(batch_compute_summary["fallback_reasons"]),
                 "k_factor": k,
                 "calibration_context": active_calibration_context.to_dict(),
                 "calibration_context_fingerprint": active_calibration_context.fingerprint(),

@@ -829,6 +829,7 @@ class CalibrationTabMixin:
             # --- 2D Subtraction (Physics Correct) ---
             if _rt.normalize_detector_frame is None:
                 raise RuntimeError("shared detector reduction support is unavailable")
+            cal_compute_policy = _rt.resolve_compute_policy("auto")
             std_frame = _rt.normalize_detector_frame(
                 d_std,
                 d_dark,
@@ -837,6 +838,7 @@ class CalibrationTabMixin:
                 monitor=p["std_i0"],
                 transmission=p["std_t"],
                 monitor_mode=monitor_mode,
+                policy=cal_compute_policy,
             )
             norm_std = std_frame.normalization_factor
             bg_net, bg_norms, bg_used_paths, bg_records = self.build_composite_bg_net(
@@ -871,9 +873,13 @@ class CalibrationTabMixin:
                 flat=flat_arr,
                 polarization_factor=polarization_factor if polarization_applied else None,
             )
-            res = ai.integrate1d(
+            res, _cal_resolved = _rt.integrate1d_with_policy(
+                ai,
                 img_net,
                 1000,
+                requested_method=None,
+                compute="auto",
+                policy=cal_compute_policy,
                 unit="q_A^-1",
                 **calibration_integration_kwargs,
             )
