@@ -38,6 +38,8 @@ from .io.parsers import (
     _q_column_score,
     _read_profile_with_table,
     _unit_delimiters_are_balanced,
+    has_explicit_q_unit_hint as _has_explicit_q_unit_hint,
+    is_bare_q_length_header as _is_bare_q_length_header,
     parse_header_values,
     profile_intensity,
     profile_uncertainty,
@@ -102,33 +104,6 @@ def _resolve_column(
     raise ValueError(
         f"Cannot identify {profile_label} {role} column. {_available_columns_message(columns)}"
     )
-
-
-def _has_explicit_q_unit_hint(raw_hint: object, x_col: object) -> bool:
-    """Recognize unit-like hints while allowing semantic names such as ``q_ref``."""
-
-    hint = str(raw_hint or "").strip().lower()
-    column = unicodedata.normalize("NFKC", str(x_col or "")).lower()
-    text = f"{hint} {column}"
-    if any(marker in text for marker in ("^", "/", "⁻", "−", "inverse")):
-        return True
-    if any(char in column for char in "()[]{}"):
-        return True
-    return any(
-        re.search(rf"(?<![a-z]){token}(?![a-z])", text)
-        for token in ("a", "angstrom", "nm", "mm", "cm", "m", "um", "pm")
-    )
-
-
-def _is_bare_q_length_header(x_col: object) -> bool:
-    """Reject ``Q (nm)``/``Q (angstrom)`` before they become reciprocal Q."""
-
-    text = unicodedata.normalize("NFKC", str(x_col or "")).strip().lower()
-    text = text.replace("å", "angstrom").replace("Å", "angstrom")
-    if not text.startswith("q"):
-        return False
-    suffix = re.sub(r"[^a-z0-9]+", "", text[1:])
-    return suffix in {"a", "angstrom", "nm", "mm", "cm", "m", "um", "pm"}
 
 
 def _unitless_column_prefix(name: object) -> str:
@@ -280,6 +255,10 @@ def _read_profile_for_estimate(
         preserve_parsed_q_metadata = True
     else:
         resolved_q_col = _resolve_column(columns, q_col, "q", profile_label)
+        if _clean_column_name(resolved_q_col) == _clean_column_name(
+            parsed_profile.get("x_col", "")
+        ):
+            preserve_parsed_q_metadata = True
     resolved_i_col = _resolve_column(columns, i_col, "intensity", profile_label)
 
     q = pd.to_numeric(df[resolved_q_col], errors="coerce").to_numpy(dtype=float)
@@ -297,10 +276,16 @@ def _read_profile_for_estimate(
     profile["intensity"] = intensity
     profile["i_col"] = str(resolved_i_col)
     if preserve_parsed_q_metadata:
-        profile["x_col"] = str(parsed_profile.get("x_col", resolved_q_col))
-        selected_unit, selected_raw_hint = _explicit_q_unit_from_header(resolved_q_col)
-        profile["x_unit"] = selected_unit
-        profile["x_unit_raw"] = "" if selected_unit is not None else (selected_raw_hint or "")
+        parsed_x_col = str(parsed_profile.get("x_col", resolved_q_col))
+        profile["x_col"] = parsed_x_col
+        selected_unit, selected_raw_hint = _explicit_q_unit_from_header(parsed_x_col)
+        parsed_unit = parsed_profile.get("x_unit") or selected_unit
+        profile["x_unit"] = parsed_unit
+        profile["x_unit_raw"] = (
+            ""
+            if parsed_unit is not None
+            else str(parsed_profile.get("x_unit_raw") or selected_raw_hint or "")
+        )
     else:
         profile["x_col"] = str(resolved_q_col)
         selected_unit, selected_raw_hint = _explicit_q_unit_from_header(resolved_q_col)
@@ -365,7 +350,12 @@ def _apply_declared_intensity_state(
     source_evidence = dict(profile)
     source_evidence.pop("intensity_state", None)
     existing = assess_intensity_state(source_evidence)
-    if existing.evidence == ("no_machine_readable_intensity_state",):
+    if (
+        existing.state is IntensityState.AMBIGUOUS
+        and "no_machine_readable_intensity_state" in existing.evidence
+        and "conflict_or_explicit_ambiguity" not in existing.evidence
+        and not any(item.startswith("invalid_") for item in existing.evidence)
+    ):
         provenance = dict(profile.get("operator_provenance") or {})
         provenance["intensity_state"] = declared_text
         updated = dict(profile)
@@ -767,7 +757,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_fluo.add_argument(
         "--method",
         required=True,
-        choices=["constant", "high_q_mean", "high_q_median", "measured"],
+        choices=["constant", "high_q_mean", "high_q_median", "measured", "measured_profile"],
         help="How F(q) is obtained",
     )
     p_fluo.add_argument("--f0", type=float, default=None, help="Constant F0 in cm^-1")
@@ -880,7 +870,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_b1d.add_argument("--buffer-alpha-uncertainty", type=float, default=None)
     p_b1d.add_argument(
         "--fluorescence-method",
-        choices=["constant", "high_q_mean", "high_q_median", "measured"],
+        choices=["constant", "high_q_mean", "high_q_median", "measured", "measured_profile"],
         default=None,
     )
     p_b1d.add_argument("--fluorescence-f0", type=float, default=None)
@@ -1027,6 +1017,7 @@ def _cmd_estimate_k(args: argparse.Namespace) -> None:
         corrections_to_apply=requested_corrections,
     )
     i_meas = profile_intensity(measured)
+    thickness_cm: float | None = None
     if args.thickness_cm is not None:
         thickness_cm = float(args.thickness_cm)
         if not math.isfinite(thickness_cm) or thickness_cm <= 0:
@@ -1039,6 +1030,7 @@ def _cmd_estimate_k(args: argparse.Namespace) -> None:
             q_meas=measured["x"],
             i_meas_per_cm=i_meas,
             q_window=(args.qmin, args.qmax),
+            standard_thickness_cm=thickness_cm,
         )
     else:
         reference = _read_profile_for_estimate(
@@ -1055,6 +1047,7 @@ def _cmd_estimate_k(args: argparse.Namespace) -> None:
             q_ref=reference["x"],
             i_ref=profile_intensity(reference),
             q_window=(args.qmin, args.qmax),
+            standard_thickness_cm=thickness_cm,
         )
     print(
         json.dumps(

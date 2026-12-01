@@ -16,6 +16,7 @@ from typing import Any
 import numpy as np
 
 from saxsabs.constants import get_reference_data
+from saxsabs.core._atomic import json_safe as _json_safe
 from saxsabs.core.calibration_context import normalize_standard_key
 
 
@@ -282,22 +283,6 @@ def _facade_attr(name: str, default: Any) -> Any:
     if facade is None:
         return default
     return getattr(facade, name, default)
-
-
-def _json_safe(value: Any) -> Any:
-    if isinstance(value, dict):
-        return {str(k): _json_safe(v) for k, v in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_json_safe(v) for v in value]
-    if isinstance(value, Path):
-        return str(value)
-    if isinstance(value, np.ndarray):
-        return value.tolist()
-    if isinstance(value, np.generic):
-        return value.item()
-    if isinstance(value, float) and not math.isfinite(value):
-        return None
-    return value
 
 
 def _is_finite_positive(value: float | None) -> bool:

@@ -181,6 +181,8 @@ def write_cansas1d_xml(
     i_abs: np.ndarray,
     err: np.ndarray | None = None,
     metadata: dict[str, Any] | None = None,
+    *,
+    overwrite: bool = True,
 ) -> Path:
     """Write a 1-D SAXS profile in canSAS 1D XML format.
 
@@ -198,6 +200,9 @@ def write_cansas1d_xml(
         Optional keys: ``title``, ``run``, ``wavelength_A``, ``sdd_m``,
         ``sample_name``, ``instrument_name``, ``detector_name``,
         ``process_name``, ``process_note``, and ``note``.
+    overwrite : bool
+        When ``False``, refuse to overwrite an existing target and publish
+        atomically via :func:`os.link`.
 
     Returns
     -------
@@ -207,6 +212,8 @@ def write_cansas1d_xml(
     meta = metadata or {}
     intensity_unit = _require_absolute_cm_inv_unit(meta)
     out = Path(path)
+    if not overwrite and out.exists():
+        raise FileExistsError(f"refusing to overwrite existing file: {out}")
 
     root = ET.Element("SASroot")
     root.set("version", "1.1")
@@ -276,17 +283,17 @@ def write_cansas1d_xml(
     )
     os.close(fd)
     temporary = Path(temporary_name)
-    committed = False
     try:
         tree.write(str(temporary), xml_declaration=True, encoding="utf-8")
-        os.replace(str(temporary), str(out))
-        committed = True
-    finally:
-        if not committed:
+        if overwrite:
+            os.replace(str(temporary), str(out))
+        else:
             try:
-                temporary.unlink()
-            except FileNotFoundError:
-                pass
+                os.link(str(temporary), str(out))
+            except FileExistsError as exc:
+                raise FileExistsError(f"refusing to overwrite existing file: {out}") from exc
+    finally:
+        temporary.unlink(missing_ok=True)
     return out
 
 
@@ -299,6 +306,8 @@ def write_nxcansas_h5(
     i_abs: np.ndarray,
     err: np.ndarray | None = None,
     metadata: dict[str, Any] | None = None,
+    *,
+    overwrite: bool = True,
 ) -> Path:
     """Write a 1-D SAXS profile in NXcanSAS (NeXus HDF5) format.
 
@@ -306,7 +315,7 @@ def write_nxcansas_h5(
 
     Parameters
     ----------
-    path, q, i_abs, err, metadata
+    path, q, i_abs, err, metadata, overwrite
         Same as :func:`write_cansas1d_xml`.
 
     Returns
@@ -329,6 +338,8 @@ def write_nxcansas_h5(
     sdd_val = _validate_positive_optional_float(meta.get("sdd_m"), "sdd_m")
     operator_provenance = _operator_provenance_from_metadata(meta)
     out = Path(path)
+    if not overwrite and out.exists():
+        raise FileExistsError(f"refusing to overwrite existing file: {out}")
     out.parent.mkdir(parents=True, exist_ok=True)
 
     # h5py creates/truncates its target before validating every metadata
@@ -340,7 +351,6 @@ def write_nxcansas_h5(
     )
     os.close(fd)
     temporary = Path(temporary_name)
-    committed = False
     try:
         with h5py.File(str(temporary), "w") as f:
             entry = f.create_group("sasentry01")
@@ -349,7 +359,7 @@ def write_nxcansas_h5(
             entry.attrs["version"] = "1.1"
             entry["definition"] = "NXcanSAS"
             entry["title"] = meta.get("title", "SAXS profile")
-            entry["run"] = str(meta.get("run", "001"))
+            entry["run"] = _meta_text(meta, "run", "001")
 
             # SASdata
             data = entry.create_group("sasdata01")
@@ -365,7 +375,8 @@ def write_nxcansas_h5(
             ds_i = data.create_dataset("I", data=i_arr)
             ds_i.attrs["units"] = intensity_unit
 
-            if e_arr is not None:
+            if e_arr is not None and np.any(np.isfinite(e_arr)):
+                ds_i.attrs["uncertainties"] = "Idev"
                 ds_e = data.create_dataset("Idev", data=e_arr)
                 ds_e.attrs["units"] = intensity_unit
 
@@ -399,7 +410,7 @@ def write_nxcansas_h5(
             process = entry.create_group("sasprocess01")
             process.attrs["NX_class"] = "NXprocess"
             process.attrs["canSAS_class"] = "SASprocess"
-            process["name"] = str(meta.get("process_name", "SAXSAbs absolute calibration"))
+            process["name"] = _meta_text(meta, "process_name", "SAXSAbs absolute calibration")
             for key, value in operator_provenance.items():
                 process[key] = value
             if meta.get("process_note"):
@@ -410,15 +421,16 @@ def write_nxcansas_h5(
             sample = entry.create_group("sassample01")
             sample.attrs["NX_class"] = "NXsample"
             sample.attrs["canSAS_class"] = "SASsample"
-            sample["name"] = str(meta.get("sample_name", "unknown"))
+            sample["name"] = _meta_text(meta, "sample_name", "unknown")
 
-        os.replace(str(temporary), str(out))
-        committed = True
-    finally:
-        if not committed:
+        if overwrite:
+            os.replace(str(temporary), str(out))
+        else:
             try:
-                temporary.unlink()
-            except FileNotFoundError:
-                pass
+                os.link(str(temporary), str(out))
+            except FileExistsError as exc:
+                raise FileExistsError(f"refusing to overwrite existing file: {out}") from exc
+    finally:
+        temporary.unlink(missing_ok=True)
 
     return out

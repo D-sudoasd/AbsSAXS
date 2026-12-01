@@ -247,22 +247,29 @@ profile_intensity(profile: Mapping[str, Any]) -> np.ndarray
 profile_uncertainty(profile: Mapping[str, Any]) -> np.ndarray
 write_cansas1d_xml(path: str | Path, q: np.ndarray, i_abs: np.ndarray,
                    err: np.ndarray | None = None,
-                   metadata: dict[str, Any] | None = None) -> Path
+                   metadata: dict[str, Any] | None = None, *,
+                   overwrite: bool = True) -> Path
 write_nxcansas_h5(path: str | Path, q: np.ndarray, i_abs: np.ndarray,
                   err: np.ndarray | None = None,
-                  metadata: dict[str, Any] | None = None) -> Path
+                  metadata: dict[str, Any] | None = None, *,
+                  overwrite: bool = True) -> Path
 ```
 
 All eight helpers above are exported directly from top-level `saxsabs` as well
 as `saxsabs.io`. `read_external_1d_profile` reads supported text/tabular
-profiles and routes XML and HDF5 extensions to `read_cansas1d_xml` and
+profiles (including `# q_unit:` header provenance and `q_A_inv`/`q_nm_inv`
+column spellings) and routes XML and HDF5 extensions to `read_cansas1d_xml` and
 `read_nxcansas_h5`. The returned mapping always includes `intensity` and
 `uncertainty` (accessed safely via `profile_intensity` and
 `profile_uncertainty`). It adds `i_abs`/`err_abs` only for assessed
 `absolute_cm^-1` profiles and `i_rel`/`err_rel` only for assessed `relative`
 profiles. Writers expect q in Å⁻¹ and stamp `1/cm` only when metadata declares
-`intensity_state=absolute_cm^-1` and an explicit cm⁻¹ unit. NXcanSAS reading and
-writing require the optional `h5py` dependency.
+`intensity_state=absolute_cm^-1` and an explicit cm⁻¹ unit. In NXcanSAS output,
+`I.attrs["uncertainties"] = "Idev"` is written whenever `err` contains finite
+values, and `Idev` is omitted when uncertainties are absent or all-`NaN`
+(matching `write_cansas1d_xml`). Passing `overwrite=False` publishes atomically
+without clobbering an existing target. NXcanSAS reading and writing require the
+optional `h5py` dependency.
 
 ```python
 from saxsabs import profile_intensity, profile_uncertainty, read_external_1d_profile
@@ -318,7 +325,7 @@ saxsabs estimate-k --meas <path> [--ref <path>] [--q-col <name>] [--i-col <name>
                     [--intensity-state relative] [--thickness-cm <cm>]
 saxsabs subtract-buffer --sample <path> --buffer <path> [--alpha <value>]
                     [--alpha-uncertainty <value>]
-saxsabs subtract-fluorescence --sample <path> --method <constant|high_q_mean|high_q_median|measured>
+saxsabs subtract-fluorescence --sample <path> --method <constant|high_q_mean|high_q_median|measured|measured_profile>
                     [--f0 <cm^-1>] [--f0-uncertainty <value>] [--beta <value>]
                     [--beta-uncertainty <value>] [--qmin <Å^-1>] [--qmax <Å^-1>]
                     [--fluorescence <path>]
