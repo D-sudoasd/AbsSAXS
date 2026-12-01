@@ -78,6 +78,18 @@ from .core.calibration_engine import (
     CalibrationSession,
     SUPPORTED_1D_OUTPUT_FORMATS,
 )
+from .core.compute import (
+    ComputeCapabilities,
+    ComputePolicy,
+    GPUDeviceInfo,
+    PyFAIMethodResolution,
+    detect_compute_capabilities,
+    reduce_detector_frame_gpu,
+    resolve_compute_policy,
+    resolve_pyfai_method,
+    resolve_workers,
+    run_hardware_benchmark,
+)
 from .io.parsers import (
     parse_header_values,
     parse_header_values_with_meta,
@@ -206,4 +218,15 @@ __all__ = [
     "BatchRunSummary",
     "CalibrationSession",
     "SUPPORTED_1D_OUTPUT_FORMATS",
+    # GPU / multi-core compute backend
+    "ComputeCapabilities",
+    "ComputePolicy",
+    "GPUDeviceInfo",
+    "PyFAIMethodResolution",
+    "detect_compute_capabilities",
+    "reduce_detector_frame_gpu",
+    "resolve_compute_policy",
+    "resolve_pyfai_method",
+    "resolve_workers",
+    "run_hardware_benchmark",
 ]

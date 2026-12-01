@@ -462,6 +462,7 @@ def normalize_dark_corrected_image(
     monitor: float,
     transmission: float,
     monitor_mode: str = "rate",
+    policy: Any | None = None,
 ) -> tuple[np.ndarray, float]:
     result = normalize_detector_frame(
         image,
@@ -471,6 +472,7 @@ def normalize_dark_corrected_image(
         monitor=monitor,
         transmission=transmission,
         monitor_mode=monitor_mode,
+        policy=policy,
     )
     return result.image, result.normalization_factor
 

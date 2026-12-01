@@ -11,6 +11,7 @@ import numpy as np
 
 from saxsabs.core.calibration import estimate_k_factor_robust
 from saxsabs.core.calibration_profile import CalibrationAssetCache
+from saxsabs.core.compute import integrate1d_with_policy, resolve_compute_policy
 from saxsabs.core.uncertainty import AbsoluteUncertaintyBudget, propagate_absolute_uncertainty
 from .common import (
     BL19B2Abs2DConfig,
@@ -995,6 +996,7 @@ def calibrate_standard(
     if mask_arr.shape != dark.shape:
         raise ValueError(f"mask shape mismatch: {mask_arr.shape} vs {dark.shape}")
 
+    compute_policy = resolve_compute_policy(config.compute, gpu_device=config.gpu_device)
     bg_net, _ = normalize_dark_corrected_image(
         background,
         dark,
@@ -1003,6 +1005,7 @@ def calibrate_standard(
         monitor=bg_header.monitor,
         transmission=1.0,
         monitor_mode=config.monitor_mode,
+        policy=compute_policy,
     )
     std_normed, _ = normalize_dark_corrected_image(
         standard,
@@ -1012,6 +1015,7 @@ def calibrate_standard(
         monitor=std_header.monitor,
         transmission=std_header.transmission,
         monitor_mode=config.monitor_mode,
+        policy=compute_policy,
     )
     ai = (
         asset_cache.get_integrator(safe_poni_path)
@@ -1046,8 +1050,22 @@ def calibrate_standard(
     }
     if config.polarization_factor is not None:
         kwargs["polarization_factor"] = float(config.polarization_factor)
-    standard_res = ai.integrate1d(std_normed, int(config.npt), **kwargs)
-    background_res = ai.integrate1d(bg_net, int(config.npt), **kwargs)
+    standard_res, _ = integrate1d_with_policy(
+        ai,
+        std_normed,
+        int(config.npt),
+        requested_method=None,
+        policy=compute_policy,
+        **kwargs,
+    )
+    background_res, _ = integrate1d_with_policy(
+        ai,
+        bg_net,
+        int(config.npt),
+        requested_method=None,
+        policy=compute_policy,
+        **kwargs,
+    )
     q = np.asarray(standard_res.radial, dtype=np.float64)
     standard_profile = np.asarray(standard_res.intensity, dtype=np.float64)
     background_profile = np.asarray(background_res.intensity, dtype=np.float64)

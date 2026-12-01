@@ -12,8 +12,10 @@ backwards compatibility.
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import datetime as _dt
 import json
+import threading
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -22,6 +24,13 @@ import numpy as np
 
 from saxsabs.core.calibration import estimate_k_factor_robust
 from saxsabs.core.calibration_profile import CalibrationAssetCache
+from saxsabs.core.compute import (
+    DEFAULT_GPU_PIXEL_THRESHOLD,
+    blas_thread_guard,
+    reduce_detector_frame_gpu,
+    resolve_compute_policy,
+    resolve_workers,
+)
 from saxsabs.core.uncertainty import AbsoluteUncertaintyBudget, propagate_absolute_uncertainty
 from saxsabs.workflows._bl19b2.common import (
     BACKGROUND_TRANSMISSION_TOLERANCE,
@@ -615,7 +624,30 @@ def _run_bl19b2_abs2d_locked(
     if not _is_finite_positive(background_uncertainty_header.exposure_s):
         raise ValueError("background frame requires Exposure_time for uncertainty propagation")
 
-    for source in valid_samples:
+    compute_policy = resolve_compute_policy(config.compute, gpu_device=config.gpu_device)
+    eff_workers = resolve_workers(
+        config.workers,
+        n_items=len(valid_samples) or 1,
+        gpu_active=compute_policy.gpu_active,
+    )
+    use_gpu_reduction = (
+        compute_policy.array_backend != "cpu"
+        and dark.size >= DEFAULT_GPU_PIXEL_THRESHOLD
+    )
+    if use_gpu_reduction:
+        dark_gpu = np.array(dark, dtype=np.float64, copy=True, order="C")
+        dark_gpu.setflags(write=False)
+        bg_net_gpu = np.array(bg_net, dtype=np.float64, copy=True, order="C")
+        bg_net_gpu.setflags(write=False)
+    else:
+        dark_gpu = dark
+        bg_net_gpu = bg_net
+
+    # Phase 1: Deterministic pre-check and journal recovery so incomplete
+    # output sets with overwrite=False always fail closed before worker dispatch.
+    frame_plan: list[tuple[int, Path, Path, OutputPaths, str]] = []
+    pending_indices: list[int] = []
+    for idx, source in enumerate(valid_samples):
         rel = source.relative_to(input_root)
         paths = build_output_paths(source, input_root=input_root, output_root=out_root)
         _recover_frame_publication(
@@ -630,6 +662,32 @@ def _run_bl19b2_abs2d_locked(
             and paths.metadata.exists()
             and not config.overwrite
         ):
+            frame_plan.append((idx, source, rel, paths, "resume"))
+        elif not config.overwrite:
+            existing_targets = [
+                path for path in (paths.h5, paths.edf, paths.metadata) if path.exists()
+            ]
+            if existing_targets:
+                existing_text = "; ".join(str(path) for path in existing_targets)
+                raise ValueError(
+                    "incomplete existing BL19B2 output set with overwrite=False for "
+                    f"{rel}: {existing_text}"
+                )
+            frame_plan.append((idx, source, rel, paths, "process"))
+            pending_indices.append(idx)
+        else:
+            frame_plan.append((idx, source, rel, paths, "process"))
+            pending_indices.append(idx)
+
+    preview_lock = threading.Lock()
+    instrument_lock = threading.Lock()
+
+    def _run_frame_entry(
+        entry: tuple[int, Path, Path, OutputPaths, str],
+    ) -> dict[str, Any]:
+        nonlocal instrument_ai
+        _idx, source, rel, paths, action = entry
+        if action == "resume":
             row = _frame_qc_row_from_metadata(
                 source=source,
                 rel=rel,
@@ -651,33 +709,21 @@ def _run_bl19b2_abs2d_locked(
                         row[output_key] = (
                             output_path.resolve().relative_to(out_root.resolve()).as_posix()
                         )
-            skipped += 1
-            frame_qc_rows.append(row)
             manifest_row = {"raw_sample": str(source), **row}
             manifest_row["status"] = "skipped_existing"
-            manifest_rows.append(manifest_row)
-            pydidas_rows.append(
-                _pydidas_index_row(
+            return {
+                "kind": "skipped",
+                "qc_row": row,
+                "manifest_row": manifest_row,
+                "pydidas_row": _pydidas_index_row(
                     source=source,
                     paths=paths,
                     safe_poni_path=safe_poni,
                     mask_info=mask_info,
                     output_root=out_root,
-                )
-            )
-            if row.get("warnings"):
-                warning_rows.append(row)
-            continue
-        if not config.overwrite:
-            existing_targets = [
-                path for path in (paths.h5, paths.edf, paths.metadata) if path.exists()
-            ]
-            if existing_targets:
-                existing_text = "; ".join(str(path) for path in existing_targets)
-                raise ValueError(
-                    "incomplete existing BL19B2 output set with overwrite=False for "
-                    f"{rel}: {existing_text}"
-                )
+                ),
+                "has_warnings": bool(row.get("warnings")),
+            }
 
         try:
             source_snapshot = capture_detector_source(source)
@@ -689,15 +735,15 @@ def _run_bl19b2_abs2d_locked(
                 transmission_abs_uncertainty=config.transmission_abs_uncertainty,
             )
             if frame_class.status != "ok":
-                rejected_rows.append(
-                    {
+                return {
+                    "kind": "rejected",
+                    "rejected_row": {
                         "relative_path": str(rel),
                         "kind": "sample",
                         "status": frame_class.status,
                         "reason": frame_class.reason,
-                    }
-                )
-                continue
+                    },
+                }
             assert header.exposure_s is not None
             assert header.monitor is not None
             assert header.transmission is not None
@@ -714,28 +760,45 @@ def _run_bl19b2_abs2d_locked(
                 )
             if sample.shape != dark.shape:
                 raise ValueError(f"sample shape mismatch: {sample.shape} vs dark{dark.shape}")
-            if instrument_ai is None:
-                instrument_ai = run_asset_cache.get_integrator(safe_poni)
-            instrument_warnings = validate_instrument_consistency(
-                header,
-                image_shape=sample.shape,
-                integrator=instrument_ai,
-                label=str(rel),
-                reference_header=standard_instrument_header,
-            )
+            with instrument_lock:
+                if instrument_ai is None:
+                    instrument_ai = run_asset_cache.get_integrator(safe_poni)
+                instrument_warnings = validate_instrument_consistency(
+                    header,
+                    image_shape=sample.shape,
+                    integrator=instrument_ai,
+                    label=str(rel),
+                    reference_header=standard_instrument_header,
+                )
 
             sample_normed, norm_s = normalize_dark_corrected_image(
                 sample,
-                dark,
+                dark_gpu,
                 image_exposure_s=header.exposure_s,
                 dark_exposure_s=dark_header.exposure_s,
                 monitor=header.monitor,
                 transmission=header.transmission,
                 monitor_mode=config.monitor_mode,
+                policy=compute_policy,
             )
-            image_abs = (sample_normed - config.alpha * bg_net) * (
-                calibration.k_factor / thickness
-            )
+            if use_gpu_reduction:
+                assert dark_header.exposure_s is not None
+                image_abs = reduce_detector_frame_gpu(
+                    sample,
+                    dark_gpu,
+                    dark_scale_sample=float(header.exposure_s) / float(dark_header.exposure_s),
+                    norm_sample=norm_s,
+                    background_normed=bg_net_gpu,
+                    alpha=config.alpha,
+                    k_factor=calibration.k_factor,
+                    thickness_cm=thickness,
+                    policy=compute_policy,
+                    min_pixels=0,
+                )
+            else:
+                image_abs = (sample_normed - config.alpha * bg_net) * (
+                    calibration.k_factor / thickness
+                )
             assert dark_header.exposure_s is not None
             assert background_uncertainty_header.exposure_s is not None
             uncertainty_budget = compute_bl19b2_uncertainty_budget(
@@ -839,12 +902,13 @@ def _run_bl19b2_abs2d_locked(
             metadata["outputs"]["edf_sha256"] = _file_sha256(_staged_frame_path(paths.edf))
             preview_written = False
             if config.write_preview:
-                preview_written = write_preview_png(
-                    _staged_frame_path(paths.preview),
-                    image_out,
-                    detector_mask=mask_info.mask,
-                    intensity_limits=(qc["p01"], qc["p995"]),
-                )
+                with preview_lock:
+                    preview_written = write_preview_png(
+                        _staged_frame_path(paths.preview),
+                        image_out,
+                        detector_mask=mask_info.mask,
+                        intensity_limits=(qc["p01"], qc["p995"]),
+                    )
                 if not preview_written:
                     raise ValueError(f"required preview could not be written for {rel}")
                 metadata["outputs"]["preview_sha256"] = _file_sha256(
@@ -895,20 +959,19 @@ def _run_bl19b2_abs2d_locked(
                 **qc,
                 "warnings": " | ".join(warnings),
             }
-            frame_qc_rows.append(row)
-            manifest_rows.append({"raw_sample": str(source), **row})
-            pydidas_rows.append(
-                _pydidas_index_row(
+            return {
+                "kind": "processed",
+                "qc_row": row,
+                "manifest_row": {"raw_sample": str(source), **row},
+                "pydidas_row": _pydidas_index_row(
                     source=source,
                     paths=paths,
                     safe_poni_path=safe_poni,
                     mask_info=mask_info,
                     output_root=out_root,
-                )
-            )
-            if warnings:
-                warning_rows.append(row)
-            processed += 1
+                ),
+                "has_warnings": bool(warnings),
+            }
         except Exception as exc:
             journal_path = _frame_journal_path(paths)
             if journal_path.exists():
@@ -918,15 +981,46 @@ def _run_bl19b2_abs2d_locked(
                     failed_journal = None
                 if isinstance(failed_journal, dict) and failed_journal.get("state") == "writing":
                     _cleanup_writing_stage(paths)
-            failed += 1
-            row = {
+            fail_row = {
                 "relative_path": str(rel),
                 "kind": "sample",
                 "status": "failed",
                 "reason": str(exc),
             }
-            rejected_rows.append(row)
-            manifest_rows.append({"raw_sample": str(source), **row})
+            return {
+                "kind": "failed",
+                "rejected_row": fail_row,
+                "manifest_row": {"raw_sample": str(source), **fail_row},
+            }
+
+    if eff_workers == 1 or len(frame_plan) <= 1:
+        frame_outcomes = [_run_frame_entry(entry) for entry in frame_plan]
+    else:
+        with blas_thread_guard(1), ThreadPoolExecutor(max_workers=eff_workers) as pool:
+            frame_outcomes = list(pool.map(_run_frame_entry, frame_plan))
+
+    for outcome in frame_outcomes:
+        kind = outcome["kind"]
+        if kind == "skipped":
+            skipped += 1
+            frame_qc_rows.append(outcome["qc_row"])
+            manifest_rows.append(outcome["manifest_row"])
+            pydidas_rows.append(outcome["pydidas_row"])
+            if outcome["has_warnings"]:
+                warning_rows.append(outcome["qc_row"])
+        elif kind == "processed":
+            processed += 1
+            frame_qc_rows.append(outcome["qc_row"])
+            manifest_rows.append(outcome["manifest_row"])
+            pydidas_rows.append(outcome["pydidas_row"])
+            if outcome["has_warnings"]:
+                warning_rows.append(outcome["qc_row"])
+        elif kind == "rejected":
+            rejected_rows.append(outcome["rejected_row"])
+        else:
+            failed += 1
+            rejected_rows.append(outcome["rejected_row"])
+            manifest_rows.append(outcome["manifest_row"])
 
     _write_csv(out_root / "qc" / "frame_qc.csv", frame_qc_rows)
     _write_csv(out_root / "qc" / "warning_frames.csv", warning_rows)
@@ -964,6 +1058,11 @@ def _run_bl19b2_abs2d_locked(
         run_status = "partial"
     else:
         run_status = "complete"
+    compute_info = {
+        "compute_backend": compute_policy.effective_backend,
+        "gpu_device": compute_policy.gpu_device_name,
+        "workers_used": eff_workers,
+    }
     write_provenance_package(
         config=config,
         safe_poni_path=safe_poni,
@@ -977,6 +1076,7 @@ def _run_bl19b2_abs2d_locked(
         code_state=code_state,
         run_status=run_status,
         control_inputs=control_inputs,
+        compute_info=compute_info,
     )
     return {
         "status": run_status,
@@ -986,6 +1086,9 @@ def _run_bl19b2_abs2d_locked(
         "skipped": skipped,
         "failed": failed,
         "rejected": len(rejected_rows),
+        "workers_used": eff_workers,
+        "compute_backend": compute_policy.effective_backend,
+        "gpu_device": compute_policy.gpu_device_name,
         "k_factor": calibration.k_factor,
         "k_std": calibration.k_std,
         "k_statistical_standard_uncertainty": (

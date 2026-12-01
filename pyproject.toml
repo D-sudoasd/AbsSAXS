@@ -39,6 +39,7 @@ gui = [
 ]
 io = ["fabio>=2023.0"]
 hdf5 = ["h5py>=3.8"]
+gpu = ["pyopencl>=2024.1"]
 bl19b2 = [
   "fabio>=2023.0",
   "h5py>=3.8",

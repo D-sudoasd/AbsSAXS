@@ -15,6 +15,11 @@ from typing import Any
 import numpy as np
 
 from saxsabs.core._atomic import json_safe as _json_safe
+from saxsabs.core.compute import (
+    DEFAULT_GPU_PIXEL_THRESHOLD,
+    ComputePolicy,
+    scale_detector_image_gpu,
+)
 
 
 SCHEMA_VERSION = "saxsabs.calibrated2d.v1"
@@ -71,6 +76,11 @@ def build_absolute_detector_image(
     thickness_cm: float,
     flat: np.ndarray | None = None,
     apply_flat: bool = True,
+    *,
+    compute: str | None = None,
+    gpu_device: str | None = None,
+    policy: ComputePolicy | None = None,
+    gpu_pixel_threshold: int = DEFAULT_GPU_PIXEL_THRESHOLD,
 ) -> np.ndarray:
     """Scale a detector-space net image to absolute intensity.
 
@@ -89,6 +99,19 @@ def build_absolute_detector_image(
         raise ValueError("k_factor must be finite and > 0")
     if not np.isfinite(d_val) or d_val <= 0:
         raise ValueError("thickness_cm must be finite and > 0")
+
+    if img.size >= max(0, int(gpu_pixel_threshold)) and img.size > 0:
+        return scale_detector_image_gpu(
+            img,
+            k_factor=k_val,
+            thickness_cm=d_val,
+            flat=flat,
+            apply_flat=apply_flat,
+            compute=compute,
+            gpu_device=gpu_device,
+            policy=policy,
+            min_pixels=gpu_pixel_threshold,
+        )
 
     out = img * (k_val / d_val)
     if flat is not None and apply_flat:

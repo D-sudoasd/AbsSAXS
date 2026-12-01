@@ -105,6 +105,7 @@ Install optional extras only when needed:
 | `gui` | `pyFAI`, `fabio`, `matplotlib`, `sv-ttk` | SAXSAbs Desktop Workbench, 2D calibration/integration, publication figure export |
 | `io` | `fabio` | Headless 2D detector-image I/O (TIFF/EDF/CBF) |
 | `hdf5` | `h5py` | NXcanSAS HDF5 writing and HDF5 calibrated-2D packages |
+| `gpu` | `pyopencl` | Discrete-GPU OpenCL acceleration for `pyFAI` CSR 1D integration and 2D detector reduction (works day-1 on Pascal through Blackwell `sm_120`) |
 | `bl19b2` | `fabio`, `h5py`, `matplotlib`, `Pillow`, `pyFAI`, `tifffile` | Full strict BL19B2 2D batch & 1D integration workflows |
 | `dev` | `pytest`, `ruff`, `matplotlib`, `psutil`, `PyYAML`, build tools | Automated testing, linting, and engineering benchmarks |
 
@@ -115,8 +116,9 @@ python -m pip install -e ".[gui]"
 # Add NXcanSAS HDF5 export support
 python -m pip install -e ".[gui,hdf5]"
 
-# Full strict BL19B2 detector workflow stack
-python -m pip install -e ".[bl19b2]"
+# Enable discrete-GPU OpenCL acceleration (optional; auto-falls back to CPU when absent)
+python -m pip install -e ".[bl19b2,gpu]"
+saxsabs hardware --benchmark
 ```
 
 > **Note (Linux):** The Workbench uses Tk (`tkinter`), which is bundled with standard Windows and macOS Python installers. On Linux, install your distribution's Tk package (typically `python3-tk`) if `python -m tkinter` is unavailable. The CLI and Python API run headlessly without a display server.
@@ -162,15 +164,21 @@ saxsabs calibrate-1d-batch \
   --formats csv,cansas_xml \
   --workers 4
 
-# 4. Batch-calibrate 2D detector frames with cached pyFAI integration & smart BG/Dark pairing
+# 4. Batch-calibrate 2D detector frames with cached pyFAI OpenCL GPU integration & auto multi-core workers
 saxsabs calibrate-2d-batch \
   --profile calibration_profile.json \
   --inputs sample_01.tif sample_02.tif \
   --output-dir outputs/calibrated_2d \
   --thickness-cm 0.10 \
   --formats csv,cansas_xml \
-  --workers 4
+  --compute auto \
+  --workers auto
+
+# 5. Inspect detected CPU cores, discrete GPU ranking, RTX 5060 Ti readiness, and live speedup
+saxsabs hardware --benchmark
 ```
+
+GPU and multi-core behavior can also be controlled globally via environment variables (`SAXS_COMPUTE_BACKEND=auto|gpu|opencl|cuda|cpu`, `SAXS_GPU_DEVICE=auto|<platform>:<device>|<cuda_idx>|<name_substr>`, `SAXS_WORKERS=auto|<int>`). Discrete NVIDIA GPUs are strictly ranked above integrated graphics (e.g., AMD `gfx1036` / Intel UHD), and unavailable optional GPU backends gracefully fall back to CPU without affecting scientific SHA-256 provenance or resume contracts.
 
 ### 3. Reusable calibration system (Python API)
 
@@ -202,7 +210,7 @@ if not gate.is_blocked:
     print(batch.succeeded, batch.elapsed_seconds, batch.cache_stats)
 ```
 
-See the [API and command-line reference](docs/api.md) for all 12 CLI subcommands, complete function signatures, supported formats, and scientific boundaries.
+See the [API and command-line reference](docs/api.md) for all 13 CLI subcommands, complete function signatures, supported formats, and scientific boundaries.
 
 ---
 
@@ -300,7 +308,7 @@ This script generates separate synthetic dark, blank, standard, and sample frame
 
 | Document | Contents |
 | --- | --- |
-| [API and command-line reference](docs/api.md) | Python API signatures, reusable `CalibrationSession`/`CalibrationProfile` guide, and all 12 CLI subcommands |
+| [API and command-line reference](docs/api.md) | Python API signatures, reusable `CalibrationSession`/`CalibrationProfile` guide, and all 13 CLI subcommands |
 | [Architecture and safety contracts](docs/architecture.md) | Package layers, release-safety gates, preflight/provenance rules, and known boundaries |
 | [BL19B2 batch runbook](docs/bl19b2_abs2d_batch_runbook.md) | Input layout, correction formulas, manifest/thickness contracts, and strict campaign commands |
 | [BL19B2 performance & recovery evidence](docs/bl19b2-performance.md) | Measured 19-frame Pilatus 2M delivery timing, memory, bitwise agreement, and crash-recovery tests |

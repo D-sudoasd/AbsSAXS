@@ -474,6 +474,7 @@ def write_provenance_package(
     code_state: dict[str, Any],
     run_status: str,
     control_inputs: RunControlInputs | None = None,
+    compute_info: dict[str, Any] | None = None,
 ) -> ProvenancePaths:
     out_root = config.resolved_output_root()
     paths = _provenance_paths(out_root)
@@ -539,6 +540,7 @@ def write_provenance_package(
         },
         "counts": dict(counts),
         "software_versions": software_versions,
+        **({"compute": dict(compute_info)} if compute_info is not None else {}),
         "code_state": {
             "status": code_state.get("status"),
             "branch": code_state.get("branch"),
