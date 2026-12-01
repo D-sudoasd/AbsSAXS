@@ -8,16 +8,25 @@ thickness, or absolute-scale corrections.
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import csv
 import io
 import json
 import re
+import threading
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from typing import Any
 
 import numpy as np
 
+from saxsabs.core.compute import (
+    ComputePolicy,
+    blas_thread_guard,
+    integrate1d_with_policy,
+    resolve_compute_policy,
+    resolve_workers,
+)
 from saxsabs.io.detector_images import load_detector_image, load_detector_pixels
 from saxsabs.workflows._bl19b2.common import (
     _array_sha256,
@@ -62,6 +71,9 @@ class Integrate1DConfig:
     fluorescence_beta_uncertainty: float | None = None
     fluorescence_qmin: float | None = None
     fluorescence_qmax: float | None = None
+    compute: str = "auto"
+    gpu_device: str = "auto"
+    workers: int | str = "auto"
 
     def output_root(self) -> Path:
         return Path(self.package_root) / "integration"
@@ -531,12 +543,23 @@ def _load_validate_edf(item: _InputRow, metadata: dict[str, Any], mask: np.ndarr
     return image
 
 
-def _integrate(ai: Any, image: np.ndarray, mask: np.ndarray, config: Integrate1DConfig) -> tuple[np.ndarray, np.ndarray]:
-    result = ai.integrate1d(
+def _integrate(
+    ai: Any,
+    image: np.ndarray,
+    mask: np.ndarray,
+    config: Integrate1DConfig,
+    *,
+    policy: ComputePolicy | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    result, _resolved = integrate1d_with_policy(
+        ai,
         image,
         config.npt,
+        requested_method=config.method.casefold(),
+        compute=config.compute,
+        gpu_device=config.gpu_device,
+        policy=policy,
         unit=config.unit,
-        method=config.method.casefold(),
         mask=mask,
         correctSolidAngle=bool(config.correct_solid_angle),
         polarization_factor=config.polarization_factor,
@@ -576,6 +599,8 @@ def _run_bl19b2_integrate1d_locked(config: Integrate1DConfig) -> dict[str, Any]:
     package = Path(config.package_root).resolve(strict=True)
     if config.npt != 5500 or config.unit != "q_A^-1" or config.method.casefold() != "csr":
         raise ValueError("BL19B2 production integration requires 5500 q_A^-1 points with CSR")
+    compute_policy = resolve_compute_policy(config.compute, gpu_device=config.gpu_device)
+    _ = resolve_workers(config.workers, n_items=1, gpu_active=compute_policy.gpu_active)
     manifest, manifest_bytes, items = _read_manifest(config)
     poni = _package_file(
         Path(config.poni_path or _find_single(package / "config" / "geometry", "*.poni", "PONI")),
@@ -749,12 +774,19 @@ def _run_bl19b2_integrate1d_locked(config: Integrate1DConfig) -> dict[str, Any]:
     ai = _load_integrator(poni)
     if _file_sha256(poni) != poni_sha256:
         raise ValueError(f"PONI changed while loading the integrator: {poni}")
-    processed = 0
-    skipped = 0
-    profiles: dict[Path, list[tuple[_InputRow, np.ndarray, np.ndarray, dict[str, Any]]]] = {}
-    manifest_rows: list[dict[str, Any]] = []
-    for item in items:
-        metadata, metadata_scientific_sha, edf_sha, _item_contract = validated_inputs[item.relative_path]
+    eff_workers = resolve_workers(
+        config.workers,
+        n_items=len(items),
+        gpu_active=compute_policy.gpu_active,
+    )
+    ai_lock = threading.Lock()
+
+    def _process_item(
+        item: _InputRow,
+    ) -> tuple[_InputRow, np.ndarray, np.ndarray, dict[str, Any], dict[str, Any], bool]:
+        metadata, metadata_scientific_sha, edf_sha, _item_contract = validated_inputs[
+            item.relative_path
+        ]
         frame_payload = {
             "run_signature": run_signature,
             "relative_path": item.relative_path.as_posix(),
@@ -764,8 +796,18 @@ def _run_bl19b2_integrate1d_locked(config: Integrate1DConfig) -> dict[str, Any]:
             "source_frame_signature": metadata["frame_signature"],
         }
         frame_signature = _canonical_hash(frame_payload)
-        profile = out / "profiles" / item.relative_path.parent / f"{item.relative_path.stem}_abs1d_cm-1.csv"
-        sidecar = out / "metadata" / item.relative_path.parent / f"{item.relative_path.stem}_abs1d.json"
+        profile = (
+            out
+            / "profiles"
+            / item.relative_path.parent
+            / f"{item.relative_path.stem}_abs1d_cm-1.csv"
+        )
+        sidecar = (
+            out
+            / "metadata"
+            / item.relative_path.parent
+            / f"{item.relative_path.stem}_abs1d.json"
+        )
         _discard_interrupted_write(profile)
         _discard_interrupted_write(sidecar)
         if sidecar.exists() and not profile.exists():
@@ -792,10 +834,11 @@ def _run_bl19b2_integrate1d_locked(config: Integrate1DConfig) -> dict[str, Any]:
                     f"1D resume reintegration contract mismatch for {item.relative_path}"
                 )
             q, intensity = _read_profile(profile, config.npt)
-            skipped += 1
+            was_skipped = True
         else:
             image = _load_validate_edf(item, metadata, mask)
-            q, intensity = _integrate(ai, image, mask, effective_config)
+            with ai_lock:
+                q, intensity = _integrate(ai, image, mask, effective_config, policy=compute_policy)
             intensity, fluorescence_diag = _apply_optional_fluorescence(
                 q, intensity, effective_config
             )
@@ -827,27 +870,43 @@ def _run_bl19b2_integrate1d_locked(config: Integrate1DConfig) -> dict[str, Any]:
                 "fluorescence": fluorescence_diag,
             }
             _write_new_or_verify(sidecar, _json_bytes(side_doc))
+            was_skipped = False
+        manifest_row = {
+            "relative_path": item.relative_path.as_posix(),
+            "status": "complete",
+            "input_edf": item.edf.relative_to(package).as_posix(),
+            "input_edf_sha256": edf_sha,
+            "input_metadata": item.metadata.relative_to(package).as_posix(),
+            "input_metadata_scientific_sha256": metadata_scientific_sha,
+            "source_processing_signature": item.processing_signature,
+            "source_frame_signature": metadata["frame_signature"],
+            "profile_csv": profile.relative_to(out).as_posix(),
+            "profile_sha256": side_doc["profile_sha256"],
+            "integration_frame_signature": frame_signature,
+            "q_points": config.npt,
+            "q_min_A^-1": f"{q[0]:.17g}",
+            "q_max_A^-1": f"{q[-1]:.17g}",
+        }
+        return item, q, intensity, side_doc, manifest_row, was_skipped
+
+    if eff_workers == 1 or len(items) <= 1:
+        item_results = [_process_item(item) for item in items]
+    else:
+        with blas_thread_guard(1), ThreadPoolExecutor(max_workers=eff_workers) as pool:
+            item_results = list(pool.map(_process_item, items))
+
+    processed = 0
+    skipped = 0
+    profiles: dict[Path, list[tuple[_InputRow, np.ndarray, np.ndarray, dict[str, Any]]]] = {}
+    manifest_rows: list[dict[str, Any]] = []
+    for item, q, intensity, side_doc, manifest_row, was_skipped in item_results:
+        if was_skipped:
+            skipped += 1
+        else:
             processed += 1
         group = item.relative_path.parent
         profiles.setdefault(group, []).append((item, q, intensity, side_doc))
-        manifest_rows.append(
-            {
-                "relative_path": item.relative_path.as_posix(),
-                "status": "complete",
-                "input_edf": item.edf.relative_to(package).as_posix(),
-                "input_edf_sha256": edf_sha,
-                "input_metadata": item.metadata.relative_to(package).as_posix(),
-                "input_metadata_scientific_sha256": metadata_scientific_sha,
-                "source_processing_signature": item.processing_signature,
-                "source_frame_signature": metadata["frame_signature"],
-                "profile_csv": profile.relative_to(out).as_posix(),
-                "profile_sha256": side_doc["profile_sha256"],
-                "integration_frame_signature": frame_signature,
-                "q_points": config.npt,
-                "q_min_A^-1": f"{q[0]:.17g}",
-                "q_max_A^-1": f"{q[-1]:.17g}",
-            }
-        )
+        manifest_rows.append(manifest_row)
 
     for group, values in profiles.items():
         q_ref = values[0][1]
@@ -927,6 +986,11 @@ def _run_bl19b2_integrate1d_locked(config: Integrate1DConfig) -> dict[str, Any]:
         "directories": len(profiles),
         "processed": processed,
         "skipped": skipped,
+        "workers_used": eff_workers,
+        "compute_backend": compute_policy.pyfai_backend,
+        "gpu_device": (
+            compute_policy.gpu_device_name if compute_policy.pyfai_backend == "opencl" else None
+        ),
         "manifest": str(integration_manifest),
         "checksums": str(checksum_path),
     }

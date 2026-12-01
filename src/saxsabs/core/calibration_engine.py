@@ -58,6 +58,11 @@ from saxsabs.core.calibration_context import (
     normalize_standard_key,
 )
 from saxsabs.core.calibration_profile import CalibrationAssetCache, CalibrationProfile
+from saxsabs.core.compute import (
+    ComputePolicy,
+    integrate1d_with_policy,
+    resolve_compute_policy,
+)
 from saxsabs.core.detector_reduction import build_nist_net_image, validate_blank_transmission
 from saxsabs.core.discovery import (
     DatasetDiscoverySummary,
@@ -127,6 +132,8 @@ class BatchRunSummary:
     items: tuple[BatchItemReport, ...]
     manifest_path: Path | None = None
     summary_json_path: Path | None = None
+    compute_backend: str = "cpu"
+    gpu_device: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -144,6 +151,8 @@ class BatchRunSummary:
             },
             "elapsed_seconds": self.elapsed_seconds,
             "workers_used": self.workers_used,
+            "compute_backend": self.compute_backend,
+            "gpu_device": self.gpu_device,
             "cache_stats": dict(self.cache_stats),
             "qc_summary": dict(self.qc_summary),
             "manifest_path": str(self.manifest_path) if self.manifest_path else None,
@@ -165,12 +174,18 @@ class CalibrationSession:
         profile: CalibrationProfile,
         *,
         cache: CalibrationAssetCache | None = None,
+        compute: str | None = None,
+        gpu_device: str | None = None,
     ) -> None:
         if not isinstance(profile, CalibrationProfile):
             raise TypeError("profile must be a CalibrationProfile instance")
         self._profile = profile
         self._cache = cache if cache is not None else CalibrationAssetCache()
         self._integrator_lock = threading.Lock()
+        self._compute = compute
+        self._gpu_device = gpu_device
+        self._last_compute_backend: str = "cpu"
+        self._last_gpu_device: str | None = None
 
     @property
     def profile(self) -> CalibrationProfile:
@@ -180,6 +195,26 @@ class CalibrationSession:
     def cache(self) -> CalibrationAssetCache:
         return self._cache
 
+    @property
+    def compute(self) -> str | None:
+        return self._compute
+
+    @property
+    def gpu_device(self) -> str | None:
+        return self._gpu_device
+
+    def resolve_compute_policy(
+        self,
+        *,
+        compute: str | None = None,
+        gpu_device: str | None = None,
+    ) -> ComputePolicy:
+        """Resolve the effective GPU/CPU compute policy for this session."""
+        return resolve_compute_policy(
+            compute if compute is not None else self._compute,
+            gpu_device=gpu_device if gpu_device is not None else self._gpu_device,
+        )
+
     @classmethod
     def from_profile_file(
         cls,
@@ -187,10 +222,12 @@ class CalibrationSession:
         *,
         verify_files: bool = False,
         cache: CalibrationAssetCache | None = None,
+        compute: str | None = None,
+        gpu_device: str | None = None,
     ) -> "CalibrationSession":
         """Create a session from a saved :class:`CalibrationProfile` JSON file."""
         profile = CalibrationProfile.load(path, verify_files=verify_files)
-        return cls(profile, cache=cache)
+        return cls(profile, cache=cache, compute=compute, gpu_device=gpu_device)
 
     @classmethod
     def from_directory(
@@ -297,6 +334,8 @@ class CalibrationSession:
         results: list[BatchItemReport],
         started: float,
         workers_used: int,
+        compute_backend: str = "cpu",
+        gpu_device: str | None = None,
     ) -> BatchRunSummary:
         elapsed = time.perf_counter() - started
         summary = BatchRunSummary(
@@ -315,6 +354,8 @@ class CalibrationSession:
             cache_stats=self._cache.stats(),
             qc_summary=_build_qc_summary(results),
             items=tuple(results),
+            compute_backend=compute_backend,
+            gpu_device=gpu_device,
         )
         manifest_path, summary_json_path = _write_batch_reports(out_root, summary)
         return replace(summary, manifest_path=manifest_path, summary_json_path=summary_json_path)
@@ -393,6 +434,8 @@ class CalibrationSession:
         blank_transmission_tolerance: float = DEFAULT_BLANK_TRANSMISSION_TOLERANCE,
         open_image_fn: Callable[[str | Path], Any] | None = None,
         integrator: Any | None = None,
+        compute: str | None = None,
+        gpu_device: str | None = None,
     ) -> KFactorEstimationResult:
         """Calibrate K from 2D standard, NIST blank, dark, and geometry files."""
         std_file = _optional_path(standard_path, self._profile.standard_path)
@@ -474,6 +517,7 @@ class CalibrationSession:
             else None
         )
 
+        eff_policy = self.resolve_compute_policy(compute=compute, gpu_device=gpu_device)
         net = build_nist_net_image(
             std_loaded.data,
             bg_loaded.data,
@@ -486,6 +530,7 @@ class CalibrationSession:
             sample_transmission=eff_std_trans,
             monitor_mode=self._profile.monitor_mode,
             alpha=self._profile.alpha,
+            policy=eff_policy,
         )
 
         if integrator is not None:
@@ -500,6 +545,7 @@ class CalibrationSession:
                 npt=self._profile.npt,
                 mask=mask_arr,
                 flat=flat_arr,
+                policy=eff_policy,
             )
         )
         i_per_cm = i_rel / eff_std_thk
@@ -664,6 +710,9 @@ class CalibrationSession:
         npt: int,
         mask: np.ndarray | None,
         flat: np.ndarray | None,
+        compute: str | None = None,
+        gpu_device: str | None = None,
+        policy: ComputePolicy | None = None,
     ) -> tuple[np.ndarray, np.ndarray, str, str]:
         kwargs: dict[str, Any] = {
             "unit": "q_A^-1",
@@ -675,9 +724,29 @@ class CalibrationSession:
         }
         if self._profile.polarization_factor is not None:
             kwargs["polarization_factor"] = float(self._profile.polarization_factor)
+        eff_policy = (
+            policy
+            if policy is not None
+            else (
+                self.resolve_compute_policy(compute=compute, gpu_device=gpu_device)
+                if str(getattr(type(ai), "__module__", "") or "").startswith("pyFAI")
+                else None
+            )
+        )
         lock = self._cache.get_integrator_lock(ai) or self._integrator_lock
         with lock:
-            res = ai.integrate1d(image, int(npt), **kwargs)
+            res, resolved = integrate1d_with_policy(
+                ai,
+                image,
+                int(npt),
+                requested_method=None,
+                policy=eff_policy,
+                **kwargs,
+            )
+        self._last_compute_backend = (
+            resolved.backend if resolved.backend != "custom" else "cpu"
+        )
+        self._last_gpu_device = resolved.device_name
         q_raw = res.radial if hasattr(res, "radial") else res[0]
         i_raw = res.intensity if hasattr(res, "intensity") else res[1]
         q = np.asarray(q_raw, dtype=np.float64)
@@ -695,9 +764,19 @@ class CalibrationSession:
         npt: int,
         mask: np.ndarray | None,
         flat: np.ndarray | None,
+        compute: str | None = None,
+        gpu_device: str | None = None,
+        policy: ComputePolicy | None = None,
     ) -> tuple[np.ndarray, np.ndarray]:
         q, intensity, _, _ = self._integrate_2d_image_with_meta(
-            ai, image, npt=npt, mask=mask, flat=flat
+            ai,
+            image,
+            npt=npt,
+            mask=mask,
+            flat=flat,
+            compute=compute,
+            gpu_device=gpu_device,
+            policy=policy,
         )
         return q, intensity
 
@@ -739,7 +818,9 @@ class CalibrationSession:
         fluorescence_path: str | Path | None = None,
         output_formats: Sequence[str] = ("csv",),
         policy: RunPolicy | None = None,
-        workers: int = 1,
+        workers: int | str = 1,
+        compute: str | None = None,
+        gpu_device: str | None = None,
     ) -> BatchRunSummary:
         """Convert a batch of reduced relative 1D profiles to absolute cm^-1 scale."""
         return run_calibrate_1d_batch(
@@ -763,6 +844,8 @@ class CalibrationSession:
             output_formats=output_formats,
             policy=policy,
             workers=workers,
+            compute=compute,
+            gpu_device=gpu_device,
             read_profile_fn=read_external_1d_profile,
         )
 
@@ -837,7 +920,9 @@ class CalibrationSession:
         fluorescence_high_q_window: tuple[float, float] | None = None,
         blank_transmission_tolerance: float = DEFAULT_BLANK_TRANSMISSION_TOLERANCE,
         policy: RunPolicy | None = None,
-        workers: int = 1,
+        workers: int | str = 1,
+        compute: str | None = None,
+        gpu_device: str | None = None,
         open_image_fn: Callable[[str | Path], Any] | None = None,
         integrator: Any | None = None,
     ) -> BatchRunSummary:
@@ -867,6 +952,8 @@ class CalibrationSession:
             blank_transmission_tolerance=blank_transmission_tolerance,
             policy=policy,
             workers=workers,
+            compute=compute,
+            gpu_device=gpu_device,
             open_image_fn=open_image_fn,
             integrator=integrator,
         )

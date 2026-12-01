@@ -96,6 +96,18 @@ from .calibration_engine import (
     CalibrationSession,
     SUPPORTED_1D_OUTPUT_FORMATS,
 )
+from .compute import (
+    ComputeCapabilities,
+    ComputePolicy,
+    GPUDeviceInfo,
+    PyFAIMethodResolution,
+    detect_compute_capabilities,
+    reduce_detector_frame_gpu,
+    resolve_compute_policy,
+    resolve_pyfai_method,
+    resolve_workers,
+    run_hardware_benchmark,
+)
 
 __all__ = [
     "compute_norm_factor",
@@ -186,4 +198,14 @@ __all__ = [
     "BatchRunSummary",
     "CalibrationSession",
     "SUPPORTED_1D_OUTPUT_FORMATS",
+    "ComputeCapabilities",
+    "ComputePolicy",
+    "GPUDeviceInfo",
+    "PyFAIMethodResolution",
+    "detect_compute_capabilities",
+    "reduce_detector_frame_gpu",
+    "resolve_compute_policy",
+    "resolve_pyfai_method",
+    "resolve_workers",
+    "run_hardware_benchmark",
 ]

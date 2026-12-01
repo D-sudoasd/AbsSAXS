@@ -176,3 +176,37 @@ hard termination were not measured here. HDF5 compression/readback and PNG
 rendering remain the next measured targets. Expanding claims to the historical
 campaign requires a comparable complete campaign measurement; the nineteen-
 frame result is not such a measurement.
+
+## GPU OpenCL and multi-core compute acceleration
+
+`saxsabs.core.compute` adds optional discrete-GPU acceleration and adaptive
+multi-core CPU worker scheduling across `CalibrationSession`,
+`bl19b2_abs2d`, and `bl19b2_integrate1d` while keeping scientific SHA-256
+signatures, resume semantics, and optional-dependency laziness unchanged:
+
+- **Discrete-GPU priority**: discrete NVIDIA GPUs (`RTX`/`GTX`/`GeForce`/
+  `Quadro`/`Tesla`) are ranked strictly above integrated GPUs (such as Ryzen
+  `gfx1036`, `Radeon(TM) Graphics`, or `Intel UHD/Iris`), preventing shared
+  host-RAM iGPUs from being selected automatically.
+- **Backend hierarchy & Blackwell (`sm_120`) readiness**: 2D detector
+  reduction probes `cupy` (CUDA 12/13) → `torch.cuda` (with a live kernel
+  smoke test catching missing `sm_120` kernels) → `pyopencl` (NVIDIA driver
+  JIT, day-1 ready on Pascal through RTX 5060 Ti Blackwell) → `numpy` CPU.
+  `pyFAI` azimuthal integration resolves to OpenCL CSR on the selected discrete
+  GPU (`Method(1, "bbox", "csr", "opencl", (platform_id, device_id))`) with
+  automatic runtime fallback to CPU Cython CSR.
+- **Synthetic Pilatus-2M microbenchmark** (`py -3.11 -m saxsabs hardware --benchmark`,
+  5 warm repeats on synthetic `1679 × 1475` float64/float32 frames, Ryzen 9
+  9950X3D 16C/32T + NVIDIA GeForce GTX 1070 8 GiB, Driver 582.78, pyopencl
+  2026.1.1, pyFAI 2025.12.1; synthetic engineering benchmark, not beamline
+  acceptance):
+
+| Operation (synthetic 1679 × 1475 frame) | CPU (ms/frame) | GTX 1070 OpenCL (ms/frame) | Speedup | Numerical parity vs CPU |
+|---|---:|---:|---:|---|
+| Fused 2D detector reduction (FP64, static refs) | 45.57 | 10.62 | 4.29× | `max_abs_diff = 2.13e-14` |
+| `pyFAI` CSR 1D integration (`5500` pts, `q_A^-1`) | 41.69 | 7.01 | 5.95× | `I_max_diff = 3.81e-06`, `q_max_diff = 0.0` |
+
+- **Environment controls**: `SAXS_COMPUTE_BACKEND` (`auto|gpu|opencl|cuda|cpu`),
+  `SAXS_GPU_DEVICE` (`auto|<platform>:<device>|<cuda_idx>|<name_substr>`), and
+  `SAXS_WORKERS` (`auto|<int>`). Explicit Python `workers=1` remains strictly
+  single-threaded; CLI batch commands default to `--workers auto`.

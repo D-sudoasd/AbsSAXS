@@ -41,7 +41,14 @@ from saxsabs.core._engine_io import (
 )
 from saxsabs.core._validation import coerce_positive_float, is_bool_like
 from saxsabs.core.buffer_subtraction import subtract_buffer
+from saxsabs.core.compute import (
+    DEFAULT_GPU_PIXEL_THRESHOLD,
+    blas_thread_guard,
+    reduce_detector_frame_gpu,
+    scale_detector_image_gpu,
+)
 from saxsabs.core.detector_reduction import normalize_detector_frame, validate_blank_transmission
+from saxsabs.core.normalization import compute_norm_factor
 from saxsabs.core.discovery import (
     DiscoveredAsset,
     ReferencePairing,
@@ -102,16 +109,6 @@ class _Pending2DWork:
     skip_2d: bool
 
 
-def _is_positive_finite(value: Any) -> bool:
-    if value is None or isinstance(value, (bool, np.bool_)):
-        return False
-    try:
-        num = float(value)
-    except (TypeError, ValueError):
-        return False
-    return math.isfinite(num) and num > 0.0
-
-
 def _execute_batch_items(
     items: Sequence[_T],
     worker_fn: Callable[[_T], BatchItemReport],
@@ -122,7 +119,7 @@ def _execute_batch_items(
         return []
     if workers == 1 or len(items) <= 1:
         return [worker_fn(item) for item in items]
-    with ThreadPoolExecutor(max_workers=workers) as pool:
+    with blas_thread_guard(1), ThreadPoolExecutor(max_workers=workers) as pool:
         return list(pool.map(worker_fn, items))
 
 
@@ -344,7 +341,9 @@ def run_calibrate_1d_batch(
     fluorescence_path: str | Path | None = None,
     output_formats: Sequence[str] = ("csv",),
     policy: RunPolicy | None = None,
-    workers: int = 1,
+    workers: int | str = 1,
+    compute: str | None = None,
+    gpu_device: str | None = None,
     read_profile_fn: Callable[[str | Path], dict[str, Any]] = read_external_1d_profile,
 ) -> BatchRunSummary:
     """Convert a batch of reduced relative 1D profiles to absolute cm^-1 scale."""
@@ -353,7 +352,10 @@ def run_calibrate_1d_batch(
         raise ValueError("CalibrationSession requires a calibrated profile (k_factor > 0)")
     k_val = float(profile.k_factor)
     eff_policy = policy if policy is not None else RunPolicy()
-    eff_workers = validate_workers(workers)
+    # Validate compute argument early even though 1D batch is CPU-bound
+    _ = session.resolve_compute_policy(compute=compute, gpu_device=gpu_device)
+    paths = [Path(p) for p in inputs]
+    eff_workers = validate_workers(workers, n_items=len(paths) or 1, gpu_active=False)
     formats = normalize_output_formats(output_formats)
     if not formats:
         raise ValueError("at least one 1D output format is required")
@@ -383,7 +385,6 @@ def run_calibrate_1d_batch(
     )
     fluo_profile_data = load_optional_1d_reference(fluorescence_path, session.cache)
 
-    paths = [Path(p) for p in inputs]
     profile_fp = profile.fingerprint()
     context_fp = (
         profile.calibration_context.fingerprint()
@@ -779,7 +780,9 @@ def run_calibrate_2d_batch(
     fluorescence_high_q_window: tuple[float, float] | None = None,
     blank_transmission_tolerance: float = DEFAULT_BLANK_TRANSMISSION_TOLERANCE,
     policy: RunPolicy | None = None,
-    workers: int = 1,
+    workers: int | str = 1,
+    compute: str | None = None,
+    gpu_device: str | None = None,
     open_image_fn: Callable[[str | Path], Any] | None = None,
     integrator: Any | None = None,
 ) -> BatchRunSummary:
@@ -791,7 +794,16 @@ def run_calibrate_2d_batch(
         raise ValueError("at least one of export_1d or export_2d must be True")
     k_val = float(profile.k_factor)
     eff_policy = policy if policy is not None else RunPolicy()
-    eff_workers = validate_workers(workers)
+    compute_policy = session.resolve_compute_policy(compute=compute, gpu_device=gpu_device)
+    sample_paths = [
+        item.path if isinstance(item, DiscoveredAsset) else Path(item)
+        for item in samples
+    ]
+    eff_workers = validate_workers(
+        workers,
+        n_items=len(sample_paths) or 1,
+        gpu_active=compute_policy.gpu_active,
+    )
     formats = normalize_output_formats(output_formats) if export_1d else ()
     if export_1d and not formats:
         raise ValueError("at least one 1D output format is required when export_1d=True")
@@ -815,10 +827,6 @@ def run_calibrate_2d_batch(
         high_q_window=fluorescence_high_q_window,
     )
 
-    sample_paths = [
-        item.path if isinstance(item, DiscoveredAsset) else Path(item)
-        for item in samples
-    ]
     out_root = Path(output_dir).expanduser().resolve()
     out_1d_dir = out_root / "profiles_1d" if export_2d else out_root
     out_2d_dir = out_root / "calibrated_2d"
@@ -885,6 +893,8 @@ def run_calibrate_2d_batch(
             results=results,
             started=started,
             workers_used=eff_workers,
+            compute_backend=compute_policy.effective_backend,
+            gpu_device=compute_policy.gpu_device_name,
         )
 
     eff_mask_path = optional_path(mask_path, profile.mask_path)
@@ -977,15 +987,6 @@ def run_calibrate_2d_batch(
                 if eff_thk is not None
                 else beer_lambert_thickness_cm(s_trans, float(eff_mu))
             )
-            sample_frame = normalize_detector_frame(
-                sample_loaded.data,
-                dark_loaded.data,
-                image_exposure_s=s_exp,
-                dark_exposure_s=dark_exp,
-                monitor=s_mon,
-                transmission=s_trans,
-                monitor_mode=profile.monitor_mode,
-            )
             bg_frame = session.cache.get_normalized_background(
                 pair.background_path,
                 pair.dark_path,
@@ -995,10 +996,50 @@ def run_calibrate_2d_batch(
                 monitor_mode=profile.monitor_mode,
                 open_image_fn=open_image_fn,
             )
-            with np.errstate(over="ignore", invalid="ignore"):
-                net_image = sample_frame.image - profile.alpha * bg_frame.image
-            if not np.all(np.isfinite(net_image)):
-                raise ValueError("net detector image contains non-finite values")
+            use_fused_gpu = (
+                compute_policy.array_backend != "cpu"
+                and sample_loaded.data.size >= DEFAULT_GPU_PIXEL_THRESHOLD
+            )
+            if use_fused_gpu:
+                norm_s = compute_norm_factor(s_exp, s_mon, s_trans, profile.monitor_mode)
+                if not math.isfinite(norm_s) or norm_s <= 0:
+                    raise ValueError("detector normalization factor must be finite and > 0")
+                dark_scale_s = float(s_exp) / float(dark_exp)
+                if not math.isfinite(dark_scale_s):
+                    raise ValueError("detector dark scale must be finite")
+                sample_norm_factor = float(norm_s)
+                abs_unflattened = reduce_detector_frame_gpu(
+                    sample_loaded.data,
+                    dark_loaded.data,
+                    dark_scale_sample=dark_scale_s,
+                    norm_sample=sample_norm_factor,
+                    background_normed=bg_frame.image,
+                    alpha=profile.alpha,
+                    k_factor=k_val,
+                    thickness_cm=thickness,
+                    flat=None,
+                    apply_flat=False,
+                    policy=compute_policy,
+                    min_pixels=0,
+                )
+                net_image = None
+            else:
+                sample_frame = normalize_detector_frame(
+                    sample_loaded.data,
+                    dark_loaded.data,
+                    image_exposure_s=s_exp,
+                    dark_exposure_s=dark_exp,
+                    monitor=s_mon,
+                    transmission=s_trans,
+                    monitor_mode=profile.monitor_mode,
+                    policy=compute_policy,
+                )
+                sample_norm_factor = sample_frame.normalization_factor
+                with np.errstate(over="ignore", invalid="ignore"):
+                    net_image = sample_frame.image - profile.alpha * bg_frame.image
+                if not np.all(np.isfinite(net_image)):
+                    raise ValueError("net detector image contains non-finite values")
+                abs_unflattened = None
 
             output_paths: dict[str, str] = {}
             skipped_1d = False
@@ -1014,19 +1055,25 @@ def run_calibrate_2d_batch(
                     )
                 else:
                     assert ai is not None
-                    abs_for_1d = build_absolute_detector_image(
-                        net_image,
-                        k_val,
-                        thickness,
-                        flat=None,
-                        apply_flat=False,
-                    )
+                    if abs_unflattened is not None:
+                        abs_for_1d = abs_unflattened
+                    else:
+                        assert net_image is not None
+                        abs_for_1d = build_absolute_detector_image(
+                            net_image,
+                            k_val,
+                            thickness,
+                            flat=None,
+                            apply_flat=False,
+                            policy=compute_policy,
+                        )
                     q_arr, i_abs = session._integrate_2d_image(
                         ai,
                         abs_for_1d,
                         npt=profile.npt,
                         mask=mask_arr,
                         flat=flat_arr,
+                        policy=compute_policy,
                     )
                     q_points = int(q_arr.size)
                     err_stat = np.full_like(i_abs, np.nan, dtype=np.float64)
@@ -1119,13 +1166,29 @@ def run_calibrate_2d_batch(
                     output_paths["cal2d_edf"] = str(work.cal2d_targets["cal2d_edf"])
                     output_paths["cal2d_metadata"] = str(work.cal2d_targets["cal2d_metadata"])
                 else:
-                    abs_2d = build_absolute_detector_image(
-                        net_image,
-                        k_val,
-                        thickness,
-                        flat=flat_arr,
-                        apply_flat=cal2d_apply_flat,
-                    )
+                    if abs_unflattened is not None:
+                        if flat_arr is not None and cal2d_apply_flat:
+                            abs_2d = scale_detector_image_gpu(
+                                abs_unflattened,
+                                k_factor=1.0,
+                                thickness_cm=1.0,
+                                flat=flat_arr,
+                                apply_flat=True,
+                                policy=compute_policy,
+                                min_pixels=0,
+                            )
+                        else:
+                            abs_2d = abs_unflattened
+                    else:
+                        assert net_image is not None
+                        abs_2d = build_absolute_detector_image(
+                            net_image,
+                            k_val,
+                            thickness,
+                            flat=flat_arr,
+                            apply_flat=cal2d_apply_flat,
+                            policy=compute_policy,
+                        )
                     if neg_frac is None:
                         neg_frac = compute_negative_fraction(abs_2d, mask=mask_arr)
 
@@ -1146,7 +1209,7 @@ def run_calibrate_2d_batch(
                             "exposure_s": s_exp,
                             "monitor": s_mon,
                             "transmission": s_trans,
-                            "norm_sample": sample_frame.normalization_factor,
+                            "norm_sample": sample_norm_factor,
                         },
                         "background": {
                             "alpha": profile.alpha,
@@ -1199,7 +1262,7 @@ def run_calibrate_2d_batch(
                 status="skipped_existing" if all_skipped else "success",
                 output_paths=output_paths,
                 thickness_cm=thickness,
-                norm_factor=sample_frame.normalization_factor,
+                norm_factor=sample_norm_factor,
                 background_path=str(pair.background_path),
                 dark_path=str(pair.dark_path),
                 group_id=group_id,
@@ -1238,4 +1301,6 @@ def run_calibrate_2d_batch(
         results=results,
         started=started,
         workers_used=eff_workers,
+        compute_backend=compute_policy.effective_backend,
+        gpu_device=compute_policy.gpu_device_name,
     )

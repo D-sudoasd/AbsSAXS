@@ -18,7 +18,8 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from saxsabs.core._atomic import atomic_write_bytes, atomic_write_json
-from saxsabs.core._validation import coerce_positive_float, coerce_strict_int
+from saxsabs.core._validation import coerce_positive_float
+from saxsabs.core.compute import resolve_workers
 from saxsabs.core.discovery import _header_description_text, _parse_bl19b2_comment_fields
 from saxsabs.core.execution_policy import RunPolicy, resolve_output_path_for_write
 from saxsabs.core.intensity_state import (
@@ -57,9 +58,14 @@ _OUTPUT_1D_FORMAT_SPECS: dict[str, tuple[str, str]] = {
 }
 
 
-def validate_workers(workers: int) -> int:
-    """Validate and cap the worker count for batch execution."""
-    return min(coerce_strict_int("workers", workers, minimum=1), 32)
+def validate_workers(
+    workers: int | str | None,
+    *,
+    n_items: int | None = None,
+    gpu_active: bool = False,
+) -> int:
+    """Validate and resolve the worker count for batch execution (supports ``'auto'`` and int)."""
+    return resolve_workers(workers, n_items, gpu_active=gpu_active, max_workers=32)
 
 
 def optional_path(override: str | Path | None, fallback: str | None = None) -> Path | None:

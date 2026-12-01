@@ -186,6 +186,9 @@ class BL19B2Abs2DConfig:
     system_coverage_factor: float | None = None
     include_manifest_path: Path | None = None
     thickness_derivation_path: Path | None = None
+    compute: str = "auto"
+    gpu_device: str = "auto"
+    workers: int | str = "auto"
 
     def resolved_output_root(self) -> Path:
         if self.output_root is not None:

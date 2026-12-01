@@ -11,6 +11,7 @@ from typing import Any
 
 import numpy as np
 
+from saxsabs.core.compute import normalize_compute_backend, resolve_workers
 from .common import (
     BL19B2Abs2DConfig,
     IncludeManifestInfo,
@@ -588,4 +589,6 @@ def validate_config(config: BL19B2Abs2DConfig) -> RunControlInputs:
         or config.dark_hot_pixel_threshold < 0
     ):
         raise ValueError("dark_hot_pixel_threshold must be finite and >= 0")
+    normalize_compute_backend(config.compute)
+    resolve_workers(config.workers, n_items=1, gpu_active=False)
     return control_inputs

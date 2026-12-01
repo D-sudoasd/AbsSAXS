@@ -345,8 +345,9 @@ saxsabs calibrate-1d-batch (--profile <path>|--k-factor <val>) --inputs <paths..
                            [--fluorescence-beta <value>] [--fluorescence-beta-uncertainty <value>]
                            [--fluorescence-qmin <Å^-1>] [--fluorescence-qmax <Å^-1>]
                            [--fluorescence <path>]
-                           [--formats csv,tsv,cansas_xml,nxcansas_h5] [--workers <n>]
-                           [--resume|--overwrite]
+                           [--formats csv,tsv,cansas_xml,nxcansas_h5]
+                           [--compute auto|gpu|opencl|cuda|cpu] [--gpu-device <selector>]
+                           [--workers <auto|n>] [--resume|--overwrite]
 saxsabs calibrate-2d-batch --profile <path> --inputs <paths...> --output-dir <dir>
                            [--background <paths...>] [--dark <paths...>] [--poni <path>]
                            [--mask <path>] [--flat <path>]
@@ -356,8 +357,11 @@ saxsabs calibrate-2d-batch --profile <path> --inputs <paths...> --output-dir <di
                            [--cal2d-dtype float32|float64] [--cal2d-apply-flat]
                            [--fluorescence-method <method>] [--fluorescence-f0 <cm^-1>]
                            [--fluorescence-beta <value>] [--fluorescence-qmin <Å^-1>]
-                           [--fluorescence-qmax <Å^-1>] [--workers <n>]
-                           [--resume|--overwrite]
+                           [--fluorescence-qmax <Å^-1>]
+                           [--compute auto|gpu|opencl|cuda|cpu] [--gpu-device <selector>]
+                           [--workers <auto|n>] [--resume|--overwrite]
+saxsabs hardware [--benchmark] [--repeats <n>] [--compute auto|gpu|opencl|cuda|cpu]
+                 [--gpu-device <selector>] [--json]
 ```
 
 For `norm-factor`, `rate` means `--mon` is a monitor rate in counts/s and requires
@@ -379,8 +383,18 @@ The main commands are:
 | `profile-inspect` | saved `CalibrationProfile` JSON or Workbench calibration record | validated profile metadata, fingerprint, and optional on-disk SHA-256 verification JSON |
 | `calibrate-1d-batch` | calibrated profile (or `--k-factor`) and relative 1D profile files | absolute 1D exports (`csv`/`tsv`/`cansas_xml`/`nxcansas_h5`) and `BatchRunSummary` JSON |
 | `calibrate-2d-batch` | calibrated profile and 2D sample frames (plus optional BG/dark/geometry overrides) | absolute 1D and/or calibrated 2D exports and `BatchRunSummary` JSON |
+| `hardware` | optional `--benchmark`, `--compute`, `--gpu-device`, `--json` | CPU/GPU inventory, discrete-GPU ranking, RTX 5060 Ti (`sm_120`) readiness, and live GPU vs CPU speedup |
 | `bl19b2-abs2d` | explicit BL19B2 inputs and semantics | batch result JSON and requested files |
 | `bl19b2-abs2d-v1-legacy` | explicit migration choices | legacy-compatible batch result with documented assumptions |
+
+Batch and BL19B2 commands honor the unified compute environment variables
+`SAXS_COMPUTE_BACKEND` (`auto|gpu|opencl|cuda|cpu`, default `auto`),
+`SAXS_GPU_DEVICE` (`auto|<platform>:<device>|<cuda_idx>|<name_substr>`, default `auto`),
+and `SAXS_WORKERS` (`auto|<int>`, default `auto`), and strictly prioritize discrete
+NVIDIA GPUs over integrated graphics. Python callers can also query and configure the
+compute policy directly via `detect_compute_capabilities`, `resolve_compute_policy`,
+`resolve_pyfai_method`, `reduce_detector_frame_gpu`, `resolve_workers`, and
+`run_hardware_benchmark`.
 
 The BL19B2 commands require explicit monitor mode and either attenuation
 coefficient or fixed thickness. Read the [batch runbook](bl19b2_abs2d_batch_runbook.md)

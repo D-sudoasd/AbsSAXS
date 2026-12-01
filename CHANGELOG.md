@@ -2,6 +2,26 @@
 
 ## [2.0.0] - Unreleased
 
+### GPU OpenCL/CUDA & multi-core CPU acceleration
+
+- Added `saxsabs.core.compute` providing cached, thread-safe CPU/GPU capability
+  detection, strict discrete-NVIDIA-over-iGPU ranking (preventing shared-RAM
+  integrated GPUs such as `gfx1036` from outranking discrete GPUs), Blackwell
+  `sm_120` (RTX 5060 Ti) readiness probing with live kernel smoke tests,
+  `resolve_pyfai_method` for OpenCL CSR GPU integration, fused GPU 2D detector
+  reduction (`reduce_detector_frame_gpu` via `cupy` → `torch.cuda` → `pyopencl`
+  → `numpy`), and adaptive physical-core worker resolution (`resolve_workers`).
+- Integrated automatic GPU/multi-core acceleration with graceful CPU fallback
+  into `detector_reduction`, `calibrated2d`, `CalibrationSession`,
+  `_engine_batch` (also removing a duplicate `_is_positive_finite` helper),
+  `bl19b2_abs2d`, and `bl19b2_integrate1d` while preserving all fail-closed
+  scientific SHA-256 provenance, resume, and lazy optional-import contracts.
+- Upgraded CLI batch and BL19B2 subcommands to default `--workers auto` and
+  accept `--compute {auto,gpu,opencl,cuda,cpu}` and `--gpu-device` (honoring
+  `SAXS_COMPUTE_BACKEND`, `SAXS_GPU_DEVICE`, and `SAXS_WORKERS`), added the
+  `saxsabs hardware` (with `--benchmark` and `--json`) diagnostic subcommand,
+  and added the `[gpu]` optional extra (`pyopencl>=2024.1`) in `pyproject.toml`.
+
 ### JOSS and distribution readiness (2026-09-26)
 
 - Reject contradictory intensity-state and correction-ledger metadata instead

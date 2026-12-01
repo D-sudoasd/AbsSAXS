@@ -13,6 +13,11 @@ import math
 import numpy as np
 
 from ._validation import is_bool_like
+from .compute import (
+    DEFAULT_GPU_PIXEL_THRESHOLD,
+    ComputePolicy,
+    reduce_detector_frame_gpu,
+)
 from .normalization import compute_norm_factor
 
 
@@ -79,6 +84,10 @@ def normalize_detector_frame(
     monitor: float,
     transmission: float,
     monitor_mode: str,
+    compute: str | None = None,
+    gpu_device: str | None = None,
+    policy: ComputePolicy | None = None,
+    gpu_pixel_threshold: int = DEFAULT_GPU_PIXEL_THRESHOLD,
 ) -> NormalizedDetectorFrame:
     """Exposure-match dark counts and normalize an integrated detector frame."""
     image_arr = np.asarray(image, dtype=np.float64)
@@ -87,10 +96,6 @@ def normalize_detector_frame(
         raise ValueError(f"dark shape mismatch: {dark_arr.shape} vs {image_arr.shape}")
     if image_arr.size == 0:
         raise ValueError("detector image and dark must not be empty")
-    if not np.all(np.isfinite(image_arr)):
-        raise ValueError("detector image contains non-finite values")
-    if not np.all(np.isfinite(dark_arr)):
-        raise ValueError("dark image contains non-finite values")
 
     image_exp = _positive_finite("image_exposure_s", image_exposure_s)
     dark_exp = _positive_finite("dark_exposure_s", dark_exposure_s)
@@ -99,11 +104,29 @@ def normalize_detector_frame(
         raise ValueError("detector normalization factor must be finite and > 0")
     with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
         dark_scale = image_exp / dark_exp
-        normalized_image = (image_arr - dark_arr * dark_scale) / norm
     if not math.isfinite(dark_scale):
         raise ValueError("detector dark scale must be finite")
-    if not np.all(np.isfinite(normalized_image)):
-        raise ValueError("normalized detector image contains non-finite values")
+
+    if image_arr.size >= max(0, int(gpu_pixel_threshold)):
+        normalized_image = reduce_detector_frame_gpu(
+            image_arr,
+            dark_arr,
+            dark_scale_sample=dark_scale,
+            norm_sample=float(norm),
+            compute=compute,
+            gpu_device=gpu_device,
+            policy=policy,
+            min_pixels=gpu_pixel_threshold,
+        )
+    else:
+        if not np.all(np.isfinite(image_arr)):
+            raise ValueError("detector image contains non-finite values")
+        if not np.all(np.isfinite(dark_arr)):
+            raise ValueError("dark image contains non-finite values")
+        with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+            normalized_image = (image_arr - dark_arr * dark_scale) / norm
+        if not np.all(np.isfinite(normalized_image)):
+            raise ValueError("normalized detector image contains non-finite values")
 
     return NormalizedDetectorFrame(
         image=normalized_image,
@@ -125,6 +148,10 @@ def build_nist_net_image(
     sample_transmission: float,
     monitor_mode: str,
     alpha: float = 1.0,
+    compute: str | None = None,
+    gpu_device: str | None = None,
+    policy: ComputePolicy | None = None,
+    gpu_pixel_threshold: int = DEFAULT_GPU_PIXEL_THRESHOLD,
 ) -> NetDetectorImage:
     """Build ``sample/(I0*T) - alpha*blank/I0`` in detector space.
 
@@ -133,23 +160,73 @@ def build_nist_net_image(
     ``T_bg`` value.
     """
     alpha_value = _positive_finite("alpha", alpha)
+    sample_arr = np.asarray(sample, dtype=np.float64)
+    background_arr = np.asarray(background, dtype=np.float64)
+    dark_arr = np.asarray(dark, dtype=np.float64)
+    if sample_arr.shape != dark_arr.shape:
+        raise ValueError(f"dark shape mismatch: {dark_arr.shape} vs {sample_arr.shape}")
+    if background_arr.shape != dark_arr.shape:
+        raise ValueError(f"dark shape mismatch: {dark_arr.shape} vs {background_arr.shape}")
+    if sample_arr.size == 0:
+        raise ValueError("detector image and dark must not be empty")
+
+    if sample_arr.size >= max(0, int(gpu_pixel_threshold)):
+        sample_exp = _positive_finite("image_exposure_s", sample_exposure_s)
+        bg_exp = _positive_finite("image_exposure_s", background_exposure_s)
+        dark_exp = _positive_finite("dark_exposure_s", dark_exposure_s)
+        norm_sample = compute_norm_factor(sample_exp, sample_monitor, sample_transmission, monitor_mode)
+        norm_bg = compute_norm_factor(bg_exp, background_monitor, 1.0, monitor_mode)
+        if not math.isfinite(norm_sample) or norm_sample <= 0:
+            raise ValueError("detector normalization factor must be finite and > 0")
+        if not math.isfinite(norm_bg) or norm_bg <= 0:
+            raise ValueError("detector normalization factor must be finite and > 0")
+        with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+            dark_scale_s = sample_exp / dark_exp
+            dark_scale_bg = bg_exp / dark_exp
+        if not math.isfinite(dark_scale_s) or not math.isfinite(dark_scale_bg):
+            raise ValueError("detector dark scale must be finite")
+        net_image = reduce_detector_frame_gpu(
+            sample_arr,
+            dark_arr,
+            dark_scale_sample=dark_scale_s,
+            norm_sample=float(norm_sample),
+            background_raw=background_arr,
+            dark_scale_background=dark_scale_bg,
+            norm_background=float(norm_bg),
+            alpha=alpha_value,
+            compute=compute,
+            gpu_device=gpu_device,
+            policy=policy,
+            min_pixels=gpu_pixel_threshold,
+        )
+        return NetDetectorImage(
+            image=net_image,
+            norm_sample=float(norm_sample),
+            norm_background=float(norm_bg),
+            dark_scale_sample=float(dark_scale_s),
+            dark_scale_background=float(dark_scale_bg),
+            alpha=alpha_value,
+        )
+
     sample_frame = normalize_detector_frame(
-        sample,
-        dark,
+        sample_arr,
+        dark_arr,
         image_exposure_s=sample_exposure_s,
         dark_exposure_s=dark_exposure_s,
         monitor=sample_monitor,
         transmission=sample_transmission,
         monitor_mode=monitor_mode,
+        gpu_pixel_threshold=sample_arr.size + 1,
     )
     background_frame = normalize_detector_frame(
-        background,
-        dark,
+        background_arr,
+        dark_arr,
         image_exposure_s=background_exposure_s,
         dark_exposure_s=dark_exposure_s,
         monitor=background_monitor,
         transmission=1.0,
         monitor_mode=monitor_mode,
+        gpu_pixel_threshold=sample_arr.size + 1,
     )
     with np.errstate(over="ignore", invalid="ignore"):
         net_image = sample_frame.image - alpha_value * background_frame.image

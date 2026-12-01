@@ -1,9 +1,9 @@
 """Command-line interface for headless SAXS calibration operations.
 
-Provides twelve subcommands: six small utilities, four reusable intelligent
+Provides thirteen subcommands: six small utilities, four reusable intelligent
 calibration-system commands (discover, profile-inspect, calibrate-1d-batch,
-calibrate-2d-batch), plus the safe BL19B2 workflow and its explicit v1
-migration entry.
+calibrate-2d-batch), the ``hardware`` compute/GPU diagnostic & benchmark
+command, plus the safe BL19B2 workflow and its explicit v1 migration entry.
 """
 
 from __future__ import annotations
@@ -12,6 +12,7 @@ import argparse
 from collections.abc import Callable
 import json
 import math
+import os
 from pathlib import Path
 import re
 import sys
@@ -22,6 +23,15 @@ import pandas as pd
 
 from . import __version__
 from .core.buffer_subtraction import subtract_buffer
+from .core.compute import (
+    ENV_WORKERS,
+    VALID_COMPUTE_BACKENDS,
+    detect_compute_capabilities,
+    parse_workers_arg,
+    resolve_compute_policy,
+    resolve_workers,
+    run_hardware_benchmark,
+)
 from .core.fluorescence_subtraction import subtract_fluorescence
 from .core.calibration import estimate_k_factor_robust
 from .core.intensity_state import (
@@ -505,6 +515,62 @@ def _normalize_q_profile(
     return updated
 
 
+def _parse_cli_workers(value: str) -> int | str:
+    try:
+        return parse_workers_arg(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from exc
+
+
+class _WorkersAction(argparse.Action):
+    """Track explicit ``--workers`` overrides so unset CLI runs honor ``SAXS_WORKERS``."""
+
+    def __call__(
+        self,
+        parser: argparse.ArgumentParser,
+        namespace: argparse.Namespace,
+        values: object,
+        option_string: str | None = None,
+    ) -> None:
+        setattr(namespace, self.dest, values)
+        setattr(namespace, "_workers_explicit", True)
+
+
+def _effective_cli_workers(args: argparse.Namespace) -> int | str:
+    if getattr(args, "_workers_explicit", False):
+        return args.workers
+    env_workers = os.environ.get(ENV_WORKERS)
+    if env_workers is not None and env_workers.strip():
+        return parse_workers_arg(env_workers)
+    return args.workers
+
+
+def _add_compute_arguments(
+    parser: argparse.ArgumentParser,
+    *,
+    include_workers: bool = True,
+) -> None:
+    parser.add_argument(
+        "--compute",
+        choices=list(VALID_COMPUTE_BACKENDS),
+        default=None,
+        help="Compute backend: auto, gpu, opencl, cuda, or cpu (default: SAXS_COMPUTE_BACKEND or auto)",
+    )
+    parser.add_argument(
+        "--gpu-device",
+        default=None,
+        help="GPU selector: auto, <platform>:<device>, <cuda_idx>, or name substring (default: SAXS_GPU_DEVICE or auto)",
+    )
+    if include_workers:
+        parser.add_argument(
+            "--workers",
+            type=_parse_cli_workers,
+            default="auto",
+            action=_WorkersAction,
+            help="Worker threads: 'auto' (physical CPU cores) or integer >= 1 (default: auto)",
+        )
+
+
 def _add_bl19b2_arguments(
     parser: argparse.ArgumentParser,
     *,
@@ -675,6 +741,7 @@ def _add_bl19b2_arguments(
         default=10.0,
         help="Dark pixels with abs(dark) greater than this detector count value are added to the mask",
     )
+    _add_compute_arguments(parser, include_workers=True)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -885,7 +952,7 @@ def build_parser() -> argparse.ArgumentParser:
         default="csv",
         help="Comma-separated output formats (csv,tsv,cansas_xml,nxcansas_h5)",
     )
-    p_b1d.add_argument("--workers", type=int, default=1, help="Worker threads (default: 1)")
+    _add_compute_arguments(p_b1d, include_workers=True)
     b1d_pol = p_b1d.add_mutually_exclusive_group()
     b1d_pol.add_argument("--resume", action="store_true", help="Skip existing outputs (default)")
     b1d_pol.add_argument("--overwrite", action="store_true", help="Overwrite existing outputs")
@@ -936,10 +1003,32 @@ def build_parser() -> argparse.ArgumentParser:
     p_b2d.add_argument("--fluorescence-beta", type=float, default=None)
     p_b2d.add_argument("--fluorescence-qmin", type=float, default=None)
     p_b2d.add_argument("--fluorescence-qmax", type=float, default=None)
-    p_b2d.add_argument("--workers", type=int, default=1, help="Worker threads (default: 1)")
+    _add_compute_arguments(p_b2d, include_workers=True)
     b2d_pol = p_b2d.add_mutually_exclusive_group()
     b2d_pol.add_argument("--resume", action="store_true", help="Skip existing outputs (default)")
     b2d_pol.add_argument("--overwrite", action="store_true", help="Overwrite existing outputs")
+
+    p_hw = sub.add_parser(
+        "hardware",
+        help="Inspect detected CPU cores, discrete GPUs, RTX 5060 Ti readiness, and run GPU benchmarks",
+    )
+    p_hw.add_argument(
+        "--benchmark",
+        action="store_true",
+        help="Run a live synthetic Pilatus-2M GPU vs CPU speedup benchmark (2D reduction & pyFAI 1D)",
+    )
+    p_hw.add_argument(
+        "--repeats",
+        type=int,
+        default=5,
+        help="Number of timed iterations for --benchmark (default: 5)",
+    )
+    p_hw.add_argument(
+        "--json",
+        action="store_true",
+        help="Emit machine-readable JSON instead of formatted text",
+    )
+    _add_compute_arguments(p_hw, include_workers=False)
     return p
 
 
@@ -1234,6 +1323,17 @@ def _cmd_bl19b2_abs2d(args: argparse.Namespace) -> None:
             correct_solid_angle_for_k=args.correct_solid_angle_for_k,
             polarization_factor=args.polarization_factor,
             dark_hot_pixel_threshold=args.dark_hot_pixel_threshold,
+            compute=(
+                args.compute
+                if args.compute is not None
+                else os.environ.get("SAXS_COMPUTE_BACKEND", "auto")
+            ),
+            gpu_device=(
+                args.gpu_device
+                if args.gpu_device is not None
+                else os.environ.get("SAXS_GPU_DEVICE", "auto")
+            ),
+            workers=_effective_cli_workers(args),
         )
     )
     print(json.dumps(out, ensure_ascii=False))
@@ -1307,7 +1407,9 @@ def _cmd_calibrate_1d_batch(args: argparse.Namespace) -> None:
         fluorescence_path=args.fluorescence,
         output_formats=_parse_output_formats(args.formats),
         policy=policy,
-        workers=args.workers,
+        workers=_effective_cli_workers(args),
+        compute=args.compute,
+        gpu_device=args.gpu_device,
     )
     print(json.dumps(summary.to_dict(), ensure_ascii=False))
     if summary.failed > 0 or summary.rejected > 0:
@@ -1350,11 +1452,123 @@ def _cmd_calibrate_2d_batch(args: argparse.Namespace) -> None:
         fluorescence_beta=args.fluorescence_beta,
         fluorescence_high_q_window=fluo_window,
         policy=policy,
-        workers=args.workers,
+        workers=_effective_cli_workers(args),
+        compute=args.compute,
+        gpu_device=args.gpu_device,
     )
     print(json.dumps(summary.to_dict(), ensure_ascii=False))
     if summary.failed > 0 or summary.rejected > 0:
         raise SystemExit(1)
+
+
+def _format_hardware_report(payload: dict[str, object]) -> str:
+    caps = payload["capabilities"]
+    policy = payload["policy"]
+    workers = payload["workers"]
+    assert isinstance(caps, dict) and isinstance(policy, dict) and isinstance(workers, dict)
+    cpu = caps["cpu"]
+    backends = caps["backends"]
+    blackwell = caps["blackwell_sm120_status"]
+    lines = [
+        "AbsSAXS Hardware & Compute Diagnostics",
+        "======================================",
+        f"CPU: {cpu['model']} ({cpu['physical_cores']} physical cores / {cpu['logical_cores']} logical threads) [{cpu['os']}]",
+        f"Default Auto Workers: cpu={workers['auto_cpu']}, gpu={workers['auto_gpu']}",
+        f"Active Policy: backend={policy['effective_backend']} (pyFAI={policy['pyfai_backend']}, 2D={policy['array_backend']})",
+        f"Selected GPU: {policy['gpu_device_name'] or 'none'} ({policy['gpu_device_id'] or 'CPU'})",
+    ]
+    if policy.get("fallback_reason"):
+        lines.append(f"Fallback Note: {policy['fallback_reason']}")
+    lines.append("")
+    lines.append("Detected GPU Devices (priority-ranked):")
+    all_devs = [
+        *backends["cupy"]["devices"],
+        *backends["torch_cuda"]["devices"],
+        *backends["opencl"]["devices"],
+    ]
+    if not all_devs:
+        lines.append("  (none detected)")
+    else:
+        for idx, dev in enumerate(all_devs, start=1):
+            kind = "DISCRETE" if dev["is_discrete"] and not dev["is_integrated"] else "iGPU"
+            fp64 = "FP64" if dev["fp64_supported"] else "FP32"
+            lines.append(
+                f"  {idx}. [{kind}] {dev['name']} ({dev['backend']} {dev['device_id']}, "
+                f"{dev['compute_units']} CU, {dev['memory_mb']} MiB, {fp64}, "
+                f"score={dev['rank_score']}, driver={dev['driver_version'] or 'n/a'})"
+            )
+    lines.append("")
+    lines.append(
+        "NVIDIA RTX 5060 Ti (Blackwell sm_120) Readiness: "
+        + ("READY" if blackwell.get("ready") else "NEEDS GPU EXTRA")
+    )
+    lines.append(
+        f"  OpenCL JIT: {'ready' if blackwell.get('opencl_jit_ready') else 'unavailable'} | "
+        f"CuPy sm_120: {'ready' if blackwell.get('cupy_sm120_ready') else 'not installed'} | "
+        f"PyTorch sm_120: {'ready' if blackwell.get('torch_sm120_ready') else 'not installed'}"
+    )
+    for rec in blackwell.get("recommendations", []):
+        lines.append(f"  - {rec}")
+
+    bench = payload.get("benchmark")
+    if isinstance(bench, dict):
+        lines.append("")
+        lines.append("Live Benchmark (Synthetic Pilatus 2M, 1679x1475):")
+        red = bench["detector_2d_reduction"]
+        if red.get("gpu_ms_per_frame") is not None:
+            lines.append(
+                f"  2D Detector Reduction ({red['gpu_backend']}): "
+                f"GPU {red['gpu_ms_per_frame']:.2f} ms vs CPU {red['cpu_ms_per_frame']:.2f} ms "
+                f"-> {red['speedup']:.2f}x speedup (max_abs_diff={red['max_abs_diff']:.2e})"
+            )
+        else:
+            lines.append(
+                f"  2D Detector Reduction: CPU {red['cpu_ms_per_frame']:.2f} ms/frame (GPU inactive)"
+            )
+        pf = bench["pyfai_integrate1d"]
+        if pf.get("available") and pf.get("gpu_ms_per_frame") is not None:
+            lines.append(
+                f"  pyFAI 1D CSR ({pf['npt']} pts): "
+                f"GPU {pf['gpu_ms_per_frame']:.2f} ms vs CPU {pf['cpu_ms_per_frame']:.2f} ms "
+                f"-> {pf['speedup']:.2f}x speedup "
+                f"(I_max_diff={pf['intensity_max_abs_diff']:.2e}, q_max_diff={pf['q_max_abs_diff']:.2e})"
+            )
+        elif pf.get("available") and pf.get("cpu_ms_per_frame") is not None:
+            lines.append(
+                f"  pyFAI 1D CSR ({pf['npt']} pts): CPU {pf['cpu_ms_per_frame']:.2f} ms/frame (GPU inactive)"
+            )
+        else:
+            lines.append("  pyFAI 1D CSR: pyFAI not installed")
+    return "\n".join(lines)
+
+
+def _cmd_hardware(args: argparse.Namespace) -> None:
+    if args.repeats < 1:
+        raise ValueError("--repeats must be >= 1")
+    caps = detect_compute_capabilities(force_refresh=True)
+    policy = resolve_compute_policy(
+        args.compute,
+        gpu_device=args.gpu_device,
+        capabilities=caps,
+    )
+    payload: dict[str, object] = {
+        "capabilities": caps.to_dict(),
+        "policy": policy.to_dict(),
+        "workers": {
+            "auto_cpu": resolve_workers("auto", None, gpu_active=False, capabilities=caps),
+            "auto_gpu": resolve_workers("auto", None, gpu_active=True, capabilities=caps),
+        },
+    }
+    if args.benchmark:
+        payload["benchmark"] = run_hardware_benchmark(
+            repeats=args.repeats,
+            compute=args.compute,
+            gpu_device=args.gpu_device,
+        )
+    if args.json:
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+    else:
+        print(_format_hardware_report(payload))
 
 
 _COMMAND_HANDLERS: dict[str, Callable[[argparse.Namespace], None]] = {
@@ -1370,6 +1584,7 @@ _COMMAND_HANDLERS: dict[str, Callable[[argparse.Namespace], None]] = {
     "profile-inspect": _cmd_profile_inspect,
     "calibrate-1d-batch": _cmd_calibrate_1d_batch,
     "calibrate-2d-batch": _cmd_calibrate_2d_batch,
+    "hardware": _cmd_hardware,
 }
 
 
