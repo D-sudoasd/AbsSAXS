@@ -30,6 +30,7 @@ from saxsabs.core.compute import (
     reduce_detector_frame_gpu,
     resolve_compute_policy,
     resolve_workers,
+    summarize_batch_compute,
 )
 from saxsabs.core.uncertainty import AbsoluteUncertaintyBudget, propagate_absolute_uncertainty
 from saxsabs.workflows._bl19b2.common import (
@@ -723,6 +724,9 @@ def _run_bl19b2_abs2d_locked(
                     output_root=out_root,
                 ),
                 "has_warnings": bool(row.get("warnings")),
+                "compute_backend": "skipped",
+                "gpu_device": None,
+                "fallback_reason": None,
             }
 
         try:
@@ -783,7 +787,7 @@ def _run_bl19b2_abs2d_locked(
             )
             if use_gpu_reduction:
                 assert dark_header.exposure_s is not None
-                image_abs = reduce_detector_frame_gpu(
+                image_abs, arr_details = reduce_detector_frame_gpu(
                     sample,
                     dark_gpu,
                     dark_scale_sample=float(header.exposure_s) / float(dark_header.exposure_s),
@@ -794,11 +798,18 @@ def _run_bl19b2_abs2d_locked(
                     thickness_cm=thickness,
                     policy=compute_policy,
                     min_pixels=0,
+                    return_details=True,
                 )
+                frame_backend = arr_details.backend
+                frame_gpu_device = arr_details.device_name if arr_details.gpu_active else None
+                frame_fallback_reason = arr_details.fallback_reason
             else:
                 image_abs = (sample_normed - config.alpha * bg_net) * (
                     calibration.k_factor / thickness
                 )
+                frame_backend = "cpu"
+                frame_gpu_device = None
+                frame_fallback_reason = compute_policy.fallback_reason
             assert dark_header.exposure_s is not None
             assert background_uncertainty_header.exposure_s is not None
             uncertainty_budget = compute_bl19b2_uncertainty_budget(
@@ -971,6 +982,9 @@ def _run_bl19b2_abs2d_locked(
                     output_root=out_root,
                 ),
                 "has_warnings": bool(warnings),
+                "compute_backend": frame_backend,
+                "gpu_device": frame_gpu_device,
+                "fallback_reason": frame_fallback_reason,
             }
         except Exception as exc:
             journal_path = _frame_journal_path(paths)
@@ -1058,9 +1072,25 @@ def _run_bl19b2_abs2d_locked(
         run_status = "partial"
     else:
         run_status = "complete"
+    exec_summary = summarize_batch_compute(
+        [o.get("compute_backend") for o in frame_outcomes if o.get("kind") == "processed"],
+        gpu_devices=[o.get("gpu_device") for o in frame_outcomes if o.get("kind") == "processed"],
+        skipped_count=skipped,
+        policy=compute_policy,
+        fallback_reasons=[
+            o.get("fallback_reason")
+            for o in frame_outcomes
+            if o.get("kind") == "processed" and o.get("fallback_reason")
+        ],
+    )
     compute_info = {
-        "compute_backend": compute_policy.effective_backend,
-        "gpu_device": compute_policy.gpu_device_name,
+        "compute_backend": exec_summary["compute_backend"],
+        "gpu_device": exec_summary["gpu_device"],
+        "policy_backend": exec_summary["policy_backend"],
+        "gpu_frames": exec_summary["gpu_frames"],
+        "cpu_frames": exec_summary["cpu_frames"],
+        "fallback_reasons": list(exec_summary["fallback_reasons"]),
+        "fallback_reason": exec_summary["fallback_reason"],
         "workers_used": eff_workers,
     }
     write_provenance_package(
@@ -1087,8 +1117,13 @@ def _run_bl19b2_abs2d_locked(
         "failed": failed,
         "rejected": len(rejected_rows),
         "workers_used": eff_workers,
-        "compute_backend": compute_policy.effective_backend,
-        "gpu_device": compute_policy.gpu_device_name,
+        "compute_backend": exec_summary["compute_backend"],
+        "gpu_device": exec_summary["gpu_device"],
+        "policy_backend": exec_summary["policy_backend"],
+        "gpu_frames": exec_summary["gpu_frames"],
+        "cpu_frames": exec_summary["cpu_frames"],
+        "fallback_reasons": list(exec_summary["fallback_reasons"]),
+        "fallback_reason": exec_summary["fallback_reason"],
         "k_factor": calibration.k_factor,
         "k_std": calibration.k_std,
         "k_statistical_standard_uncertainty": (

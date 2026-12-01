@@ -880,31 +880,60 @@ class WorkbenchScientificHelpersMixin:
             count=sum_w,
         )
 
-    def integrate1d_sector(self, ai, img, npt, sec_min, sec_max, **kwargs):
+    def integrate1d_sector(
+        self,
+        ai,
+        img,
+        npt,
+        sec_min,
+        sec_max,
+        *,
+        compute="auto",
+        gpu_device=None,
+        policy=None,
+        return_resolution=False,
+        **kwargs,
+    ):
         s1, s2, wrap, segments = self.resolve_sector_range(sec_min, sec_max)
+        requested_method = kwargs.pop("method", None)
 
         if len(segments) == 1:
-            res = ai.integrate1d(
+            res, resolved = _rt.integrate1d_with_policy(
+                ai,
                 img,
                 npt,
+                requested_method=requested_method,
+                compute=compute,
+                gpu_device=gpu_device,
+                policy=policy,
                 unit="q_A^-1",
                 azimuth_range=segments[0],
                 **kwargs,
             )
+            if return_resolution:
+                return res, s1, s2, wrap, (resolved,)
             return res, s1, s2, wrap
 
         parts = []
+        resolutions = []
         for seg in segments:
-            parts.append(
-                ai.integrate1d(
-                    img,
-                    npt,
-                    unit="q_A^-1",
-                    azimuth_range=seg,
-                    **kwargs,
-                )
+            part_res, part_resolved = _rt.integrate1d_with_policy(
+                ai,
+                img,
+                npt,
+                requested_method=requested_method,
+                compute=compute,
+                gpu_device=gpu_device,
+                policy=policy,
+                unit="q_A^-1",
+                azimuth_range=seg,
+                **kwargs,
             )
+            parts.append(part_res)
+            resolutions.append(part_resolved)
         res = self.merge_integrate1d_results(parts)
+        if return_resolution:
+            return res, s1, s2, wrap, tuple(resolutions)
         return res, s1, s2, wrap
 
     def check_instrument_consistency(self, file_paths, poni_path=None, tol_pct=0.5):

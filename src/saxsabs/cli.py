@@ -1469,13 +1469,15 @@ def _format_hardware_report(payload: dict[str, object]) -> str:
     cpu = caps["cpu"]
     backends = caps["backends"]
     blackwell = caps["blackwell_sm120_status"]
+    host_ram_mb = cpu.get("memory_mb")
+    ram_text = f", {host_ram_mb / 1024.0:.1f} GiB RAM" if host_ram_mb else ""
     lines = [
         "AbsSAXS Hardware & Compute Diagnostics",
         "======================================",
-        f"CPU: {cpu['model']} ({cpu['physical_cores']} physical cores / {cpu['logical_cores']} logical threads) [{cpu['os']}]",
+        f"CPU: {cpu['model']} ({cpu['physical_cores']} physical cores / {cpu['logical_cores']} logical threads{ram_text}) [{cpu['os']}]",
         f"Default Auto Workers: cpu={workers['auto_cpu']}, gpu={workers['auto_gpu']}",
         f"Active Policy: backend={policy['effective_backend']} (pyFAI={policy['pyfai_backend']}, 2D={policy['array_backend']})",
-        f"Selected GPU: {policy['gpu_device_name'] or 'none'} ({policy['gpu_device_id'] or 'CPU'})",
+        f"Verified Host GPU: {policy['gpu_device_name'] or 'none'} ({policy['gpu_device_id'] or 'CPU'})",
     ]
     if policy.get("fallback_reason"):
         lines.append(f"Fallback Note: {policy['fallback_reason']}")
@@ -1498,9 +1500,15 @@ def _format_hardware_report(payload: dict[str, object]) -> str:
                 f"score={dev['rank_score']}, driver={dev['driver_version'] or 'n/a'})"
             )
     lines.append("")
+    verified_gpus = blackwell.get("verified_host_gpus") or []
+    host_blackwell = bool(blackwell.get("host_blackwell_gpu_present"))
     lines.append(
-        "NVIDIA RTX 5060 Ti (Blackwell sm_120) Readiness: "
+        "Forward-Compatibility Readiness (Blackwell sm_120, e.g. RTX 5060 Ti): "
         + ("READY" if blackwell.get("ready") else "NEEDS GPU EXTRA")
+    )
+    lines.append(
+        f"  Blackwell GPU installed on host: {'yes' if host_blackwell else 'no'} | "
+        f"Verified host discrete GPU(s): {', '.join(verified_gpus) if verified_gpus else 'none'}"
     )
     lines.append(
         f"  OpenCL JIT: {'ready' if blackwell.get('opencl_jit_ready') else 'unavailable'} | "

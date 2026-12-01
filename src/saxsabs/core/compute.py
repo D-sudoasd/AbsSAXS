@@ -9,9 +9,11 @@ This module implements the unified compute backend contract for AbsSAXS:
 - Strict discrete-GPU priority: discrete NVIDIA GPUs (RTX/GTX/GeForce/Quadro/Tesla/NVIDIA)
   always rank above integrated GPUs (e.g., AMD ``gfx1036`` / Radeon(TM) Graphics / Intel UHD/Iris),
   preventing shared-host-RAM iGPUs from hijacking compute workloads.
-- RTX 5060 Ti (``sm_120`` Blackwell) forward compatibility: probes ``cupy`` (CUDA 12/13) ->
-  ``torch.cuda`` (with a live kernel smoke test that cleanly catches missing ``sm_120`` kernels) ->
-  ``pyopencl`` (NVIDIA driver JIT works day-1 on Pascal through Blackwell) -> ``numpy`` CPU.
+- Dynamic hardware sizing & forward compatibility: worker concurrency and memory safeguards are
+  derived strictly from queried physical CPU cores, host RAM, and discrete GPU memory without
+  hardcoded GPU SKU assumptions. Probes ``cupy`` -> ``torch.cuda`` (with fast CPU-wheel detection
+  and live kernel smoke testing for ``sm_120``/Blackwell and newer architectures) -> ``pyopencl``
+  (NVIDIA driver JIT) -> ``numpy`` CPU.
 - Zero eager optional dependencies: importing this module only imports the Python standard library
   and ``numpy``. All optional libraries (``pyopencl``, ``cupy``, ``torch``, ``pyFAI``, ``psutil``)
   are loaded lazily inside probe and execution routines.
@@ -19,12 +21,16 @@ This module implements the unified compute backend contract for AbsSAXS:
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+import importlib.util
 import math
 import os
+from pathlib import Path
 import platform
 import re
+import sys
 import threading
 import time
 from typing import Any, Iterator
@@ -164,6 +170,7 @@ class ComputeCapabilities:
     recommended_array_device: GPUDeviceInfo | None
     blackwell_sm120_status: dict[str, Any] = field(default_factory=dict)
     warnings: tuple[str, ...] = ()
+    host_memory_mb: int | None = None
 
     def all_gpu_devices(self) -> tuple[GPUDeviceInfo, ...]:
         return (*self.cupy_devices, *self.torch_devices, *self.opencl_devices)
@@ -175,7 +182,9 @@ class ComputeCapabilities:
                 "logical_cores": self.cpu_logical_cores,
                 "model": self.cpu_model,
                 "os": self.os_name,
+                "memory_mb": self.host_memory_mb,
             },
+            "host_memory_mb": self.host_memory_mb,
             "backends": {
                 "opencl": {
                     "available": self.opencl_available,
@@ -274,6 +283,125 @@ class PyFAIMethodResolution:
             "split": self.split,
             "fallback_reason": self.fallback_reason,
         }
+
+
+@dataclass(frozen=True)
+class ArrayExecutionDetails:
+    """Actual runtime execution provenance for one 2D detector array call."""
+
+    backend: str
+    gpu_active: bool
+    device_name: str | None = None
+    fallback_reason: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "backend": self.backend,
+            "gpu_active": self.gpu_active,
+            "device_name": self.device_name,
+            "fallback_reason": self.fallback_reason,
+        }
+
+
+_GPU_EXECUTION_BACKENDS = frozenset({"opencl", "cupy", "torch"})
+
+
+def summarize_batch_compute(
+    executed_backends: Sequence[str | None],
+    *,
+    gpu_devices: Sequence[str | None] = (),
+    skipped_count: int = 0,
+    policy: ComputePolicy | None = None,
+    policy_backend: str | None = None,
+    fallback_reasons: Sequence[str | None] = (),
+    cpu_only_reason: str | None = None,
+) -> dict[str, Any]:
+    """Aggregate honest per-item actual compute execution into a batch summary.
+
+    Guarantees:
+    - Never claims a GPU backend when every processed frame executed on CPU.
+    - Never claims a GPU backend when all frames were skipped (``"skipped"``)
+      or when zero frames executed compute (``"none"``).
+    - Records ``gpu_device=None`` whenever ``gpu_frames == 0``.
+    """
+    reasons: list[str] = []
+    for reason in fallback_reasons:
+        if reason:
+            text = str(reason).strip()
+            if text and text not in reasons:
+                reasons.append(text)
+
+    eff_policy_backend = (
+        policy_backend
+        if policy_backend is not None
+        else (policy.effective_backend if policy is not None else None)
+    )
+
+    if cpu_only_reason:
+        if cpu_only_reason not in reasons:
+            reasons.append(cpu_only_reason)
+        cpu_count = sum(
+            1 for b in executed_backends if b is not None and str(b).strip().lower() != "skipped"
+        )
+        return {
+            "compute_backend": "cpu",
+            "gpu_device": None,
+            "policy_backend": "cpu",
+            "gpu_frames": 0,
+            "cpu_frames": cpu_count,
+            "skipped_frames": int(skipped_count),
+            "fallback_reasons": tuple(reasons),
+            "fallback_reason": reasons[0] if reasons else None,
+        }
+
+    gpu_backends_seen: list[str] = []
+    cpu_frames = 0
+    for raw_backend in executed_backends:
+        if raw_backend is None:
+            continue
+        tok = str(raw_backend).strip().lower()
+        if not tok or tok == "skipped":
+            continue
+        if tok == "custom":
+            tok = "cpu"
+        if tok in _GPU_EXECUTION_BACKENDS:
+            gpu_backends_seen.append(tok)
+        else:
+            cpu_frames += 1
+
+    gpu_frames = len(gpu_backends_seen)
+    first_gpu_device = next((str(dev) for dev in gpu_devices if dev), None)
+    if first_gpu_device is None and gpu_frames > 0 and policy is not None and policy.gpu_active:
+        first_gpu_device = policy.gpu_device_name
+
+    if gpu_frames == 0 and cpu_frames == 0:
+        actual_backend = "skipped" if int(skipped_count) > 0 else "none"
+        actual_device: str | None = None
+    elif gpu_frames > 0 and cpu_frames == 0:
+        unique_gpu = list(dict.fromkeys(gpu_backends_seen))
+        actual_backend = unique_gpu[0] if len(unique_gpu) == 1 else "mixed_gpu"
+        actual_device = first_gpu_device
+    elif gpu_frames > 0 and cpu_frames > 0:
+        actual_backend = "mixed"
+        actual_device = first_gpu_device
+    else:
+        actual_backend = "cpu"
+        actual_device = None
+        if policy is not None and policy.fallback_reason:
+            p_reason = str(policy.fallback_reason).strip()
+            if p_reason and p_reason not in reasons:
+                reasons.append(p_reason)
+
+    return {
+        "compute_backend": actual_backend,
+        "gpu_device": actual_device,
+        "policy_backend": eff_policy_backend,
+        "gpu_frames": gpu_frames,
+        "cpu_frames": cpu_frames,
+        "skipped_frames": int(skipped_count),
+        "fallback_reasons": tuple(reasons),
+        "fallback_reason": reasons[0] if reasons else None,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -469,15 +597,107 @@ def _make_gpu_device_info(
 
 _CACHE_LOCK = threading.Lock()
 _CAPABILITIES_CACHE: ComputeCapabilities | None = None
+_CPU_CAPS_CACHE: ComputeCapabilities | None = None
+_PYFAI_METHOD_CACHE: dict[tuple[int, str, tuple[int, int]], Any] = {}
 
 
 def clear_compute_cache() -> None:
     """Clear cached hardware probe results and OpenCL kernel/context caches."""
-    global _CAPABILITIES_CACHE
+    global _CAPABILITIES_CACHE, _CPU_CAPS_CACHE
     with _CACHE_LOCK:
         _CAPABILITIES_CACHE = None
+        _CPU_CAPS_CACHE = None
+        _PYFAI_METHOD_CACHE.clear()
     with _OPENCL_CACHE_LOCK:
         _OPENCL_EXECUTOR_CACHE.clear()
+
+
+def _detect_host_memory_mb() -> int | None:
+    """Return total host physical RAM in MiB via psutil or OS APIs, or ``None`` if unavailable."""
+    try:
+        import psutil
+
+        total_bytes = int(psutil.virtual_memory().total)
+        if total_bytes > 0:
+            return total_bytes // (1024 * 1024)
+    except Exception:
+        pass
+
+    if platform.system() == "Windows":
+        try:
+            import ctypes
+
+            class _MemoryStatusEx(ctypes.Structure):
+                _fields_ = [
+                    ("dwLength", ctypes.c_ulong),
+                    ("dwMemoryLoad", ctypes.c_ulong),
+                    ("ullTotalPhys", ctypes.c_ulonglong),
+                    ("ullAvailPhys", ctypes.c_ulonglong),
+                    ("ullTotalPageFile", ctypes.c_ulonglong),
+                    ("ullAvailPageFile", ctypes.c_ulonglong),
+                    ("ullTotalVirtual", ctypes.c_ulonglong),
+                    ("ullAvailVirtual", ctypes.c_ulonglong),
+                    ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+                ]
+
+            stat = _MemoryStatusEx()
+            stat.dwLength = ctypes.sizeof(_MemoryStatusEx)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):
+                if stat.ullTotalPhys > 0:
+                    return int(stat.ullTotalPhys) // (1024 * 1024)
+        except Exception:
+            pass
+    else:
+        try:
+            page_size = os.sysconf("SC_PAGE_SIZE")
+            phys_pages = os.sysconf("SC_PHYS_PAGES")
+            if page_size > 0 and phys_pages > 0:
+                return int(page_size * phys_pages) // (1024 * 1024)
+        except Exception:
+            pass
+    return None
+
+
+def _detect_cpu_only_capabilities() -> ComputeCapabilities:
+    """Return lightweight cached CPU + host RAM capabilities without probing GPU stacks."""
+    global _CPU_CAPS_CACHE
+    with _CACHE_LOCK:
+        if _CAPABILITIES_CACHE is not None:
+            return _CAPABILITIES_CACHE
+        if _CPU_CAPS_CACHE is not None:
+            return _CPU_CAPS_CACHE
+
+    physical, logical, cpu_model = _detect_cpu_info()
+    host_mem_mb = _detect_host_memory_mb()
+    os_name = f"{platform.system()} {platform.release()}".strip()
+    caps = ComputeCapabilities(
+        cpu_physical_cores=physical,
+        cpu_logical_cores=logical,
+        cpu_model=cpu_model,
+        os_name=os_name,
+        opencl_available=False,
+        opencl_version=None,
+        opencl_devices=(),
+        cupy_available=False,
+        cupy_version=None,
+        cupy_devices=(),
+        torch_cuda_available=False,
+        torch_version=None,
+        torch_cuda_version=None,
+        torch_devices=(),
+        pyfai_available=False,
+        pyfai_version=None,
+        pyfai_opencl_available=False,
+        recommended_gpu=None,
+        recommended_opencl_device=None,
+        recommended_array_device=None,
+        blackwell_sm120_status={},
+        warnings=(),
+        host_memory_mb=host_mem_mb,
+    )
+    with _CACHE_LOCK:
+        _CPU_CAPS_CACHE = caps
+    return caps
 
 
 def _detect_cpu_info() -> tuple[int, int, str]:
@@ -582,6 +802,12 @@ def _probe_opencl() -> tuple[bool, str | None, tuple[GPUDeviceInfo, ...], list[s
 def _probe_cupy() -> tuple[bool, str | None, tuple[GPUDeviceInfo, ...], list[str], dict[str, Any]]:
     warnings: list[str] = []
     meta: dict[str, Any] = {"installed": False, "cuda_runtime_version": None, "sm120_ready": False}
+    if "cupy" not in sys.modules:
+        try:
+            if importlib.util.find_spec("cupy") is None:
+                return False, None, (), warnings, meta
+        except Exception:
+            pass
     try:
         import cupy as cp
     except Exception:
@@ -653,6 +879,44 @@ def _probe_cupy() -> tuple[bool, str | None, tuple[GPUDeviceInfo, ...], list[str
     return usable, version, ranked, warnings, meta
 
 
+def _peek_torch_static_version() -> tuple[bool, str | None, str | None]:
+    """Inspect installed ``torch/version.py`` without loading heavy native DLLs.
+
+    Returns ``(is_installed, torch_version, cuda_version_or_none)``.
+    When ``torch`` is a CPU-only wheel (``cuda = None``), avoids a multi-second
+    native library load during hardware probing.
+    """
+    try:
+        spec = importlib.util.find_spec("torch")
+    except Exception:
+        return False, None, None
+    if spec is None:
+        return False, None, None
+    origin = getattr(spec, "origin", None)
+    if not origin:
+        return True, None, "unknown"
+    version_py = Path(origin).parent / "version.py"
+    if not version_py.is_file():
+        return True, None, "unknown"
+    try:
+        text = version_py.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return True, None, "unknown"
+    ver_match = re.search(r"""^__version__\s*=\s*['"]([^'"]+)['"]""", text, re.MULTILINE)
+    parsed_ver = ver_match.group(1) if ver_match else None
+    cuda_none = re.search(r"""^cuda(?:\s*:\s*[^=]+)?\s*=\s*None\b""", text, re.MULTILINE)
+    if cuda_none:
+        return True, parsed_ver, None
+    cuda_val = re.search(
+        r"""^cuda(?:\s*:\s*[^=]+)?\s*=\s*['"]([^'"]+)['"]""",
+        text,
+        re.MULTILINE,
+    )
+    if cuda_val:
+        return True, parsed_ver, cuda_val.group(1)
+    return True, parsed_ver, "unknown"
+
+
 def _probe_torch_cuda() -> (
     tuple[bool, str | None, str | None, tuple[GPUDeviceInfo, ...], list[str], dict[str, Any]]
 ):
@@ -663,6 +927,13 @@ def _probe_torch_cuda() -> (
         "arch_list": [],
         "sm120_ready": False,
     }
+    if "torch" not in sys.modules:
+        installed, static_ver, static_cuda = _peek_torch_static_version()
+        if not installed:
+            return False, None, None, (), warnings, meta
+        if static_cuda is None:
+            meta["installed"] = True
+            return False, static_ver, None, (), warnings, meta
     try:
         import torch
     except Exception:
@@ -759,16 +1030,30 @@ def _probe_pyfai() -> tuple[bool, str | None, bool]:
     return True, version, pyfai_ocl
 
 
+def _is_blackwell_device(dev: GPUDeviceInfo) -> bool:
+    if dev.cuda_compute_capability is not None and dev.cuda_compute_capability[0] >= 12:
+        return True
+    return bool(re.search(r"\b(?:rtx\s*50\d{2}|blackwell|b[12]00)\b", dev.name, re.IGNORECASE))
+
+
 def assess_blackwell_sm120_readiness(
     *,
     opencl_devices: tuple[GPUDeviceInfo, ...],
     cupy_meta: dict[str, Any],
     torch_meta: dict[str, Any],
 ) -> dict[str, Any]:
-    """Summarize day-1 readiness for NVIDIA RTX 5060 Ti (Blackwell ``sm_120``)."""
+    """Summarize verified host discrete GPUs and Blackwell (``sm_120``) forward-compatibility readiness."""
     nvidia_opencl = [
-        d for d in opencl_devices if d.is_discrete and "nvidia" in f"{d.name} {d.vendor} {d.platform_name}".lower()
+        d
+        for d in opencl_devices
+        if d.is_discrete and "nvidia" in f"{d.name} {d.vendor} {d.platform_name}".lower()
     ]
+    verified_host_gpus = list(
+        dict.fromkeys(
+            d.name for d in opencl_devices if d.is_discrete and not d.is_integrated and d.smoke_test_passed
+        )
+    )
+    host_blackwell_gpu_present = any(_is_blackwell_device(d) for d in opencl_devices)
     opencl_jit_ready = bool(nvidia_opencl)
     cupy_ready = bool(cupy_meta.get("sm120_ready"))
     torch_ready = bool(torch_meta.get("sm120_ready"))
@@ -776,24 +1061,41 @@ def assess_blackwell_sm120_readiness(
 
     recommendations: list[str] = []
     if opencl_jit_ready:
-        recommendations.append(
-            "OpenCL driver JIT is active and works day-1 on Pascal (GTX 1070) through Blackwell (RTX 5060 Ti sm_120)."
-        )
+        if host_blackwell_gpu_present:
+            recommendations.append(
+                "NVIDIA OpenCL driver JIT is active on the detected Blackwell GPU."
+            )
+        elif verified_host_gpus:
+            recommendations.append(
+                f"Verified host discrete GPU ({', '.join(verified_host_gpus)}) uses NVIDIA OpenCL "
+                "driver JIT; the same driver-JIT path provides forward compatibility for future "
+                "Blackwell (sm_120) GPUs."
+            )
+        else:
+            recommendations.append(
+                "NVIDIA OpenCL driver JIT is active and provides forward compatibility across "
+                "discrete NVIDIA GPU architectures including Blackwell (sm_120)."
+            )
     else:
         recommendations.append(
-            "Install pyopencl>=2024.1 (`pip install -e .[gpu]`) with NVIDIA driver for day-1 RTX 5060 Ti OpenCL support."
+            "Install the optional GPU extra (`pip install -e .[gpu]`) with an NVIDIA OpenCL "
+            "driver for discrete GPU and Blackwell (sm_120) driver-JIT support."
         )
     if not cupy_ready:
         recommendations.append(
-            "Optional CUDA array path: install cupy-cuda12x (CUDA 12.8+) or cupy-cuda13x for native Blackwell kernels."
+            "Optional CuPy CUDA array path is not active; install a CuPy build matching the host "
+            "CUDA runtime if native CUDA array kernels are desired."
         )
     if not torch_ready:
         recommendations.append(
-            "Optional PyTorch CUDA path: install PyTorch with cu128+ wheel (`sm_120`); non-sm_120 wheels auto-fallback cleanly."
+            "Optional PyTorch CUDA sm_120 path is not active; CPU-only or non-sm_120 wheels "
+            "automatically fall back to OpenCL/CPU via live kernel verification."
         )
 
     return {
         "ready": overall_ready,
+        "verified_host_gpus": verified_host_gpus,
+        "host_blackwell_gpu_present": host_blackwell_gpu_present,
         "opencl_jit_ready": opencl_jit_ready,
         "cupy_sm120_ready": cupy_ready,
         "cupy_cuda_runtime": cupy_meta.get("cuda_runtime_version"),
@@ -804,13 +1106,14 @@ def assess_blackwell_sm120_readiness(
 
 
 def detect_compute_capabilities(*, force_refresh: bool = False) -> ComputeCapabilities:
-    """Detect and cache CPU cores, OpenCL/CuPy/PyTorch GPU devices, and pyFAI OpenCL support."""
+    """Detect and cache CPU cores, host RAM, OpenCL/CuPy/PyTorch GPUs, and pyFAI OpenCL support."""
     global _CAPABILITIES_CACHE
     with _CACHE_LOCK:
         if _CAPABILITIES_CACHE is not None and not force_refresh:
             return _CAPABILITIES_CACHE
 
     physical, logical, cpu_model = _detect_cpu_info()
+    host_mem_mb = _detect_host_memory_mb()
     os_name = f"{platform.system()} {platform.release()}".strip()
     warnings: list[str] = []
 
@@ -876,6 +1179,7 @@ def detect_compute_capabilities(*, force_refresh: bool = False) -> ComputeCapabi
         recommended_array_device=rec_array,
         blackwell_sm120_status=blackwell,
         warnings=tuple(warnings),
+        host_memory_mb=host_mem_mb,
     )
     with _CACHE_LOCK:
         _CAPABILITIES_CACHE = caps
@@ -952,9 +1256,13 @@ def resolve_compute_policy(
     """Resolve the active pyFAI and 2D array execution backends with graceful fallback."""
     req_backend = normalize_compute_backend(compute)
     req_device = normalize_gpu_device_selector(gpu_device)
-    caps = capabilities if capabilities is not None else detect_compute_capabilities()
 
     if req_backend == "cpu":
+        caps = (
+            capabilities
+            if capabilities is not None
+            else _detect_cpu_only_capabilities()
+        )
         return ComputePolicy(
             requested_backend=req_backend,
             requested_device=req_device,
@@ -969,6 +1277,8 @@ def resolve_compute_policy(
             fallback_reason=None,
             capabilities=caps,
         )
+
+    caps = capabilities if capabilities is not None else detect_compute_capabilities()
 
     ocl_dev = _match_device(caps.opencl_devices, req_device)
     cupy_dev = _match_device(caps.cupy_devices, req_device)
@@ -1139,11 +1449,33 @@ def resolve_workers(
         assert explicit_int is not None
         return min(explicit_int, limit)
 
-    caps = capabilities if capabilities is not None else detect_compute_capabilities()
+    if capabilities is not None:
+        caps = capabilities
+    elif gpu_active:
+        caps = detect_compute_capabilities()
+    else:
+        caps = _detect_cpu_only_capabilities()
+
     physical = max(1, caps.cpu_physical_cores)
-    # GPU workloads overlap CPU TIFF/EDF decode + SHA-256 + HDF5/CSV writes with GPU compute;
-    # 8 threads saturates PCIe & storage without excessive memory pressure.
-    target = min(physical, 8) if gpu_active else min(physical, 16)
+    # Dynamically size concurrency from queried physical cores, GPU VRAM, and host RAM:
+    # - CPU workloads scale with physical CPU cores (bounded by host RAM and max_workers).
+    # - GPU workloads use half of physical cores to overlap host I/O (TIFF/EDF/HDF5 decode,
+    #   SHA-256, CSV/HDF5 write) with serialized GPU kernels, further bounded by queried
+    #   discrete GPU memory (~1 GiB staging headroom per worker) and host RAM.
+    target = max(1, physical // 2) if gpu_active else physical
+    if gpu_active:
+        gpu_dev = caps.recommended_opencl_device or caps.recommended_gpu
+        if (
+            gpu_dev is not None
+            and gpu_dev.is_discrete
+            and not gpu_dev.is_integrated
+            and int(gpu_dev.memory_mb) > 0
+        ):
+            vram_budget = max(1, (int(gpu_dev.memory_mb) + 256) // 1024)
+            target = min(target, vram_budget)
+    if caps.host_memory_mb is not None and int(caps.host_memory_mb) > 0:
+        ram_budget = max(1, int(caps.host_memory_mb) // 1024)
+        target = min(target, ram_budget)
     if n_items is not None:
         item_count = max(1, int(n_items))
         target = min(target, item_count)
@@ -1264,6 +1596,21 @@ def resolve_pyfai_method(
 
     if eff_policy.pyfai_backend == "opencl" and eff_policy.opencl_target is not None:
         target = eff_policy.opencl_target
+        cache_key = (int(dim), split, target)
+        with _CACHE_LOCK:
+            cached_method = _PYFAI_METHOD_CACHE.get(cache_key)
+        if cached_method is not None:
+            return PyFAIMethodResolution(
+                method=cached_method,
+                fallback_method=cpu_fallback,
+                backend="opencl",
+                gpu_active=True,
+                opencl_device=target,
+                device_name=eff_policy.gpu_device_name,
+                split=split,
+                method_kwargs={"method": cached_method},
+                fallback_reason=None,
+            )
         try:
             import pyFAI.integrator.azimuthal  # noqa: F401 - register OpenCL methods
             from pyFAI.method_registry import IntegrationMethod, Method
@@ -1277,6 +1624,8 @@ def resolve_pyfai_method(
             )
             if selected:
                 method_obj = Method(int(dim), split, "csr", "opencl", target)
+                with _CACHE_LOCK:
+                    _PYFAI_METHOD_CACHE[cache_key] = method_obj
                 return PyFAIMethodResolution(
                     method=method_obj,
                     fallback_method=cpu_fallback,
@@ -1565,6 +1914,8 @@ class _OpenCLReductionExecutor:
         self._target = target
         self._device = dev
         self._fp64 = "cl_khr_fp64" in str(getattr(dev, "extensions", "") or "")
+        self._global_mem_bytes = int(getattr(dev, "global_mem_size", 0) or 0)
+        self._max_mem_alloc_bytes = int(getattr(dev, "max_mem_alloc_size", 0) or 0)
         self._ctx = cl.Context([dev])
         self._queue = cl.CommandQueue(self._ctx)
         source = _OPENCL_KERNEL_FP64 if self._fp64 else _OPENCL_KERNEL_FP32
@@ -1592,6 +1943,21 @@ class _OpenCLReductionExecutor:
     @property
     def fp64(self) -> bool:
         return self._fp64
+
+    def _ensure_vram_fits(self, single_array_nbytes: int, *, buffer_count: int) -> None:
+        if self._max_mem_alloc_bytes > 0 and single_array_nbytes > self._max_mem_alloc_bytes:
+            raise MemoryError(
+                f"array size ({single_array_nbytes} B) exceeds OpenCL device max allocation "
+                f"({self._max_mem_alloc_bytes} B)"
+            )
+        if self._global_mem_bytes > 0:
+            required = int(single_array_nbytes) * max(1, int(buffer_count))
+            budget = int(self._global_mem_bytes * 0.75)
+            if required > budget:
+                raise MemoryError(
+                    f"estimated GPU working set ({required} B) exceeds 75% of queried OpenCL "
+                    f"global memory ({self._global_mem_bytes} B)"
+                )
 
     def _get_scratch_buf(self, key: str, nbytes: int, flags: int) -> Any:
         entry = self._scratch.get(key)
@@ -1668,9 +2034,15 @@ class _OpenCLReductionExecutor:
         n_elem = int(sample.size)
         out = np.empty(sample.shape, dtype=dtype)
         flag_host = np.zeros(1, dtype=np.int32)
+        active_buffers = 3 + (1 if (bg_ref is not None and bg_mode != 0) else 0) + (
+            1 if flat is not None else 0
+        )
+        self._ensure_vram_fits(out.nbytes, buffer_count=active_buffers)
+        # Prepare contiguous host sample buffer outside the GPU lock so worker threads overlap prep.
+        sample_contig = np.ascontiguousarray(sample, dtype=dtype)
 
         with self._lock:
-            s_buf = self._upload_input("sample", sample, dtype, allow_resident=False)
+            s_buf = self._upload_input("sample", sample_contig, dtype, allow_resident=False)
             d_buf = self._upload_input("dark", dark, dtype, allow_resident=True)
             if bg_ref is not None and bg_mode != 0:
                 bg_buf = self._upload_input("bg", bg_ref, dtype, allow_resident=True)
@@ -1726,8 +2098,10 @@ class _OpenCLReductionExecutor:
 
         n_elem = int(img.size)
         out = np.empty(img.shape, dtype=dtype)
+        self._ensure_vram_fits(out.nbytes, buffer_count=2 + (1 if flat is not None else 0))
+        img_contig = np.ascontiguousarray(img, dtype=dtype)
         with self._lock:
-            s_buf = self._upload_input("sample", img, dtype, allow_resident=False)
+            s_buf = self._upload_input("sample", img_contig, dtype, allow_resident=False)
             if flat is not None:
                 fl_buf = self._upload_input("flat", flat, dtype, allow_resident=True)
             else:
@@ -1940,7 +2314,8 @@ def reduce_detector_frame_gpu(
     policy: ComputePolicy | None = None,
     min_pixels: int = DEFAULT_GPU_PIXEL_THRESHOLD,
     return_backend: bool = False,
-) -> np.ndarray | tuple[np.ndarray, str]:
+    return_details: bool = False,
+) -> np.ndarray | tuple[np.ndarray, str] | tuple[np.ndarray, ArrayExecutionDetails]:
     """Fused 2D detector reduction with automatic GPU acceleration and CPU fallback.
 
     Computes::
@@ -2012,6 +2387,8 @@ def reduce_detector_frame_gpu(
 
     use_gpu_threshold = max(0, int(min_pixels))
     backend_used = "cpu"
+    device_used: str | None = None
+    fallback_reason: str | None = None
     if sample_arr.size >= use_gpu_threshold:
         eff_policy = (
             policy
@@ -2071,12 +2448,27 @@ def reduce_detector_frame_gpu(
                     backend_used = "opencl"
                 if flag != 0:
                     _raise_for_nonfinite_flag(flag, sample_arr, dark_arr, bg_mode)
+                device_used = eff_policy.gpu_device_name
+                details = ArrayExecutionDetails(
+                    backend=backend_used,
+                    gpu_active=True,
+                    device_name=device_used,
+                    fallback_reason=eff_policy.fallback_reason,
+                )
+                if return_details:
+                    return out, details
                 return (out, backend_used) if return_backend else out
             except ValueError:
                 raise
-            except Exception:
+            except Exception as exc:
                 # Graceful fallback to NumPy CPU on any optional GPU runtime error
                 backend_used = "cpu"
+                device_used = None
+                fallback_reason = (
+                    f"2D array {eff_policy.array_backend} runtime error ({exc}); fell back to CPU"
+                )
+        else:
+            fallback_reason = eff_policy.fallback_reason
 
     out, _ = _reduce_numpy(
         sample_arr,
@@ -2091,6 +2483,13 @@ def reduce_detector_frame_gpu(
         abs_scale=abs_scale,
         flat=eff_flat,
     )
+    if return_details:
+        return out, ArrayExecutionDetails(
+            backend=backend_used,
+            gpu_active=False,
+            device_name=None,
+            fallback_reason=fallback_reason,
+        )
     return (out, backend_used) if return_backend else out
 
 
@@ -2105,7 +2504,9 @@ def scale_detector_image_gpu(
     gpu_device: str | None = None,
     policy: ComputePolicy | None = None,
     min_pixels: int = DEFAULT_GPU_PIXEL_THRESHOLD,
-) -> np.ndarray:
+    return_backend: bool = False,
+    return_details: bool = False,
+) -> np.ndarray | tuple[np.ndarray, str] | tuple[np.ndarray, ArrayExecutionDetails]:
     """Scale a net 2D image by ``k_factor / thickness_cm`` (and optional flat-field) on GPU/CPU.
 
     Preserves existing ``NaN`` entries in ``img_net`` and writes ``NaN`` where ``flat <= 0`` or
@@ -2119,6 +2520,8 @@ def scale_detector_image_gpu(
         if eff_flat.shape != img.shape:
             raise ValueError(f"flat shape mismatch: {eff_flat.shape} vs {img.shape}")
 
+    backend_used = "cpu"
+    fallback_reason: str | None = None
     if img.size >= max(0, int(min_pixels)) and img.size > 0:
         eff_policy = (
             policy
@@ -2136,8 +2539,9 @@ def scale_detector_image_gpu(
                             fl_g = cp.asarray(eff_flat, dtype=cp.float64)
                             valid = cp.isfinite(fl_g) & (fl_g > 0.0)
                             val = cp.where(valid, val / cp.where(valid, fl_g, 1.0), cp.nan)
-                        return cp.asnumpy(val)
-                if eff_policy.array_backend == "torch":
+                        gpu_out = cp.asnumpy(val)
+                    backend_used = "cupy"
+                elif eff_policy.array_backend == "torch":
                     import torch
 
                     dev = torch.device(f"cuda:{int(eff_policy.array_device_index or 0)}")
@@ -2152,19 +2556,42 @@ def scale_detector_image_gpu(
                             valid = torch.isfinite(fl_t) & (fl_t > 0.0)
                             safe_fl = torch.where(valid, fl_t, torch.ones_like(fl_t))
                             val = torch.where(valid, val / safe_fl, torch.full_like(val, float("nan")))
-                        return val.cpu().numpy()
-                assert eff_policy.opencl_target is not None
-                executor = _get_opencl_executor(eff_policy.opencl_target)
-                return executor.execute_scale(img, abs_scale=abs_scale, flat=eff_flat)
-            except Exception:
-                pass
+                        gpu_out = val.cpu().numpy()
+                    backend_used = "torch"
+                else:
+                    assert eff_policy.opencl_target is not None
+                    executor = _get_opencl_executor(eff_policy.opencl_target)
+                    gpu_out = executor.execute_scale(img, abs_scale=abs_scale, flat=eff_flat)
+                    backend_used = "opencl"
+                if return_details:
+                    return gpu_out, ArrayExecutionDetails(
+                        backend=backend_used,
+                        gpu_active=True,
+                        device_name=eff_policy.gpu_device_name,
+                        fallback_reason=eff_policy.fallback_reason,
+                    )
+                return (gpu_out, backend_used) if return_backend else gpu_out
+            except Exception as exc:
+                backend_used = "cpu"
+                fallback_reason = (
+                    f"2D scale {eff_policy.array_backend} runtime error ({exc}); fell back to CPU"
+                )
+        else:
+            fallback_reason = eff_policy.fallback_reason
 
     out = img * abs_scale
     if eff_flat is not None:
         with np.errstate(divide="ignore", invalid="ignore"):
             out = out / eff_flat
         out = np.where(np.isfinite(eff_flat) & (eff_flat > 0.0), out, np.nan)
-    return out
+    if return_details:
+        return out, ArrayExecutionDetails(
+            backend="cpu",
+            gpu_active=False,
+            device_name=None,
+            fallback_reason=fallback_reason,
+        )
+    return (out, "cpu") if return_backend else out
 
 
 # ---------------------------------------------------------------------------
@@ -2182,7 +2609,8 @@ def run_hardware_benchmark(
 ) -> dict[str, Any]:
     """Run live synthetic Pilatus-2M GPU vs CPU benchmarks for 2D reduction & pyFAI 1D."""
     reps = max(1, int(repeats))
-    policy = resolve_compute_policy(compute, gpu_device=gpu_device)
+    caps = detect_compute_capabilities()
+    policy = resolve_compute_policy(compute, gpu_device=gpu_device, capabilities=caps)
     rng = np.random.default_rng(2026)
     sample = rng.uniform(50.0, 2000.0, size=shape).astype(np.float64)
     dark = rng.uniform(0.0, 5.0, size=shape).astype(np.float64)
@@ -2247,25 +2675,26 @@ def run_hardware_benchmark(
             min_pixels=0,
             return_backend=True,
         )
-        t0 = time.perf_counter()
-        for _ in range(reps):
-            reduce_detector_frame_gpu(
-                sample,
-                dark,
-                dark_scale_sample=1.0,
-                norm_sample=1000.0,
-                background_normed=bg_normed,
-                alpha=1.0,
-                k_factor=2.5,
-                thickness_cm=0.1,
-                flat=flat,
-                apply_flat=True,
-                policy=policy,
-                min_pixels=0,
-            )
-        gpu_2d_ms = (time.perf_counter() - t0) * 1000.0 / reps
-        gpu_2d_max_abs_diff = float(np.max(np.abs(gpu_out - ref_2d)))
-        gpu_2d_speedup = cpu_2d_ms / gpu_2d_ms if gpu_2d_ms > 0 else None
+        if gpu_2d_backend != "cpu":
+            t0 = time.perf_counter()
+            for _ in range(reps):
+                reduce_detector_frame_gpu(
+                    sample,
+                    dark,
+                    dark_scale_sample=1.0,
+                    norm_sample=1000.0,
+                    background_normed=bg_normed,
+                    alpha=1.0,
+                    k_factor=2.5,
+                    thickness_cm=0.1,
+                    flat=flat,
+                    apply_flat=True,
+                    policy=policy,
+                    min_pixels=0,
+                )
+            gpu_2d_ms = (time.perf_counter() - t0) * 1000.0 / reps
+            gpu_2d_max_abs_diff = float(np.max(np.abs(gpu_out - ref_2d)))
+            gpu_2d_speedup = cpu_2d_ms / gpu_2d_ms if gpu_2d_ms > 0 else None
 
     reduction_bench = {
         "shape": list(shape),
@@ -2371,6 +2800,7 @@ def run_hardware_benchmark(
 
 
 __all__ = [
+    "ArrayExecutionDetails",
     "ComputeCapabilities",
     "ComputePolicy",
     "DEFAULT_GPU_PIXEL_THRESHOLD",
@@ -2398,4 +2828,5 @@ __all__ = [
     "run_hardware_benchmark",
     "scale_detector_image_gpu",
     "score_gpu_device",
+    "summarize_batch_compute",
 ]

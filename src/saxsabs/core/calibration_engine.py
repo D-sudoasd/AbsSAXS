@@ -60,6 +60,7 @@ from saxsabs.core.calibration_context import (
 from saxsabs.core.calibration_profile import CalibrationAssetCache, CalibrationProfile
 from saxsabs.core.compute import (
     ComputePolicy,
+    PyFAIMethodResolution,
     integrate1d_with_policy,
     resolve_compute_policy,
 )
@@ -92,6 +93,9 @@ class BatchItemReport:
     warnings: tuple[str, ...] = ()
     error: str | None = None
     elapsed_seconds: float = 0.0
+    compute_backend: str | None = None
+    gpu_device: str | None = None
+    fallback_reason: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -108,6 +112,9 @@ class BatchItemReport:
             "warnings": list(self.warnings),
             "error": self.error,
             "elapsed_seconds": self.elapsed_seconds,
+            "compute_backend": self.compute_backend,
+            "gpu_device": self.gpu_device,
+            "fallback_reason": self.fallback_reason,
         }
 
 
@@ -134,6 +141,14 @@ class BatchRunSummary:
     summary_json_path: Path | None = None
     compute_backend: str = "cpu"
     gpu_device: str | None = None
+    policy_backend: str | None = None
+    gpu_frames: int = 0
+    cpu_frames: int = 0
+    fallback_reasons: tuple[str, ...] = ()
+
+    @property
+    def fallback_reason(self) -> str | None:
+        return self.fallback_reasons[0] if self.fallback_reasons else None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -153,6 +168,11 @@ class BatchRunSummary:
             "workers_used": self.workers_used,
             "compute_backend": self.compute_backend,
             "gpu_device": self.gpu_device,
+            "policy_backend": self.policy_backend,
+            "gpu_frames": self.gpu_frames,
+            "cpu_frames": self.cpu_frames,
+            "fallback_reasons": list(self.fallback_reasons),
+            "fallback_reason": self.fallback_reason,
             "cache_stats": dict(self.cache_stats),
             "qc_summary": dict(self.qc_summary),
             "manifest_path": str(self.manifest_path) if self.manifest_path else None,
@@ -336,8 +356,14 @@ class CalibrationSession:
         workers_used: int,
         compute_backend: str = "cpu",
         gpu_device: str | None = None,
+        policy_backend: str | None = None,
+        gpu_frames: int = 0,
+        cpu_frames: int = 0,
+        fallback_reasons: tuple[str, ...] = (),
     ) -> BatchRunSummary:
         elapsed = time.perf_counter() - started
+        self._last_compute_backend = compute_backend
+        self._last_gpu_device = gpu_device
         summary = BatchRunSummary(
             mode=mode,
             profile_name=self._profile.name,
@@ -356,6 +382,10 @@ class CalibrationSession:
             items=tuple(results),
             compute_backend=compute_backend,
             gpu_device=gpu_device,
+            policy_backend=policy_backend,
+            gpu_frames=gpu_frames,
+            cpu_frames=cpu_frames,
+            fallback_reasons=tuple(fallback_reasons),
         )
         manifest_path, summary_json_path = _write_batch_reports(out_root, summary)
         return replace(summary, manifest_path=manifest_path, summary_json_path=summary_json_path)
@@ -702,7 +732,7 @@ class CalibrationSession:
         )
         return (np.asarray(loaded.data) != 0).astype(np.uint8)
 
-    def _integrate_2d_image_with_meta(
+    def _integrate_2d_image_with_resolution(
         self,
         ai: Any,
         image: np.ndarray,
@@ -713,7 +743,7 @@ class CalibrationSession:
         compute: str | None = None,
         gpu_device: str | None = None,
         policy: ComputePolicy | None = None,
-    ) -> tuple[np.ndarray, np.ndarray, str, str]:
+    ) -> tuple[np.ndarray, np.ndarray, str, str, PyFAIMethodResolution]:
         kwargs: dict[str, Any] = {
             "unit": "q_A^-1",
             "correctSolidAngle": bool(self._profile.correct_solid_angle),
@@ -744,9 +774,9 @@ class CalibrationSession:
                 **kwargs,
             )
         self._last_compute_backend = (
-            resolved.backend if resolved.backend != "custom" else "cpu"
+            resolved.backend if resolved.gpu_active else "cpu"
         )
-        self._last_gpu_device = resolved.device_name
+        self._last_gpu_device = resolved.device_name if resolved.gpu_active else None
         q_raw = res.radial if hasattr(res, "radial") else res[0]
         i_raw = res.intensity if hasattr(res, "intensity") else res[1]
         q = np.asarray(q_raw, dtype=np.float64)
@@ -754,6 +784,30 @@ class CalibrationSession:
         if q.ndim != 1 or intensity.ndim != 1 or q.shape != intensity.shape:
             raise ValueError("2D integration returned mismatched 1D arrays")
         method_str, engine_version = _describe_integration_engine(ai, res)
+        return q, intensity, method_str, engine_version, resolved
+
+    def _integrate_2d_image_with_meta(
+        self,
+        ai: Any,
+        image: np.ndarray,
+        *,
+        npt: int,
+        mask: np.ndarray | None,
+        flat: np.ndarray | None,
+        compute: str | None = None,
+        gpu_device: str | None = None,
+        policy: ComputePolicy | None = None,
+    ) -> tuple[np.ndarray, np.ndarray, str, str]:
+        q, intensity, method_str, engine_version, _ = self._integrate_2d_image_with_resolution(
+            ai,
+            image,
+            npt=npt,
+            mask=mask,
+            flat=flat,
+            compute=compute,
+            gpu_device=gpu_device,
+            policy=policy,
+        )
         return q, intensity, method_str, engine_version
 
     def _integrate_2d_image(
