@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+import json
 import math
 from pathlib import Path
 import time
@@ -76,6 +77,16 @@ if TYPE_CHECKING:
     )
 
 _T = TypeVar("_T")
+
+
+def _is_positive_finite(value: Any) -> bool:
+    if value is None or is_bool_like(value):
+        return False
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError):
+        return False
+    return math.isfinite(numeric) and numeric > 0
 
 
 @dataclass(frozen=True)
@@ -249,12 +260,7 @@ def run_preflight_1d(
         else profile.sample_thickness_cm
     )
     k_ok = profile.is_calibrated
-    thk_ok = (not apply_thickness) or (
-        eff_thk is not None
-        and not is_bool_like(eff_thk)
-        and math.isfinite(float(eff_thk))
-        and float(eff_thk) > 0
-    )
+    thk_ok = (not apply_thickness) or _is_positive_finite(eff_thk)
 
     for path in paths:
         item_warnings: list[str] = []
@@ -379,6 +385,11 @@ def run_calibrate_1d_batch(
 
     paths = [Path(p) for p in inputs]
     profile_fp = profile.fingerprint()
+    context_fp = (
+        profile.calibration_context.fingerprint()
+        if profile.calibration_context is not None
+        else None
+    )
     started = time.perf_counter()
 
     def _process_one(path: Path) -> BatchItemReport:
@@ -434,6 +445,8 @@ def run_calibrate_1d_batch(
                 "q_unit_conversion": q_conv,
                 "uncertainty_model": "statistical_propagated_combined_unknown_nan",
             }
+            if context_fp is not None:
+                provenance["calibration_context_fingerprint"] = context_fp
             if eff_thk is not None:
                 provenance["thickness_cm"] = f"{eff_thk:.10g}"
                 provenance["thickness_source"] = "configured_fixed_thickness"
@@ -475,6 +488,10 @@ def run_calibrate_1d_batch(
                 provenance["buffer_source_name"] = Path(buffer_path).name if buffer_path else ""
                 provenance["buffer_source_sha256"] = buf_sha
                 provenance["buffer_alpha"] = f"{buffer_alpha:.10g}"
+                if buffer_alpha_uncertainty is not None:
+                    provenance["buffer_alpha_uncertainty"] = (
+                        f"{float(buffer_alpha_uncertainty):.10g}"
+                    )
                 if buf_res.high_q_check_passed is False:
                     item_warnings.append("buffer_high_q_residual_check_failed")
                 abs_profile_meta = build_absolute_profile_meta(applied_ledger)
@@ -512,7 +529,20 @@ def run_calibrate_1d_batch(
                 applied_ledger.add("fluorescence")
                 provenance["fluorescence_method"] = fluo_res.method
                 provenance["fluorescence_f0"] = f"{fluo_res.f0:.10g}"
+                if fluo_res.f0_uncertainty is not None:
+                    provenance["fluorescence_f0_uncertainty"] = (
+                        f"{fluo_res.f0_uncertainty:.10g}"
+                    )
                 provenance["fluorescence_beta"] = f"{fluo_res.beta:.10g}"
+                if fluo_res.beta_uncertainty is not None:
+                    provenance["fluorescence_beta_uncertainty"] = (
+                        f"{fluo_res.beta_uncertainty:.10g}"
+                    )
+                if fluo_res.high_q_window is not None:
+                    provenance["fluorescence_high_q_window"] = json.dumps(
+                        [fluo_res.high_q_window[0], fluo_res.high_q_window[1]],
+                        separators=(",", ":"),
+                    )
                 if fluo_profile_data is not None and fluorescence_path is not None:
                     provenance["fluorescence_source_name"] = Path(fluorescence_path).name
                     provenance["fluorescence_source_sha256"] = fluo_profile_data[4]
@@ -859,6 +889,26 @@ def run_calibrate_2d_batch(
 
     eff_mask_path = optional_path(mask_path, profile.mask_path)
     eff_flat_path = optional_path(flat_path, profile.flat_path)
+    context_fp = (
+        profile.calibration_context.fingerprint()
+        if profile.calibration_context is not None
+        else None
+    )
+    poni_sha256 = (
+        session.cache.get_file_sha256(eff_poni)
+        if eff_poni is not None and eff_poni.is_file()
+        else profile.poni_sha256
+    )
+    mask_sha256 = (
+        session.cache.get_file_sha256(eff_mask_path)
+        if eff_mask_path is not None and eff_mask_path.is_file()
+        else profile.mask_sha256
+    )
+    flat_sha256 = (
+        session.cache.get_file_sha256(eff_flat_path)
+        if eff_flat_path is not None and eff_flat_path.is_file()
+        else profile.flat_sha256
+    )
     mask_arr = (
         session._load_mask_array(eff_mask_path, open_image_fn=open_image_fn)
         if eff_mask_path is not None
@@ -1003,6 +1053,9 @@ def run_calibrate_2d_batch(
                         "monitor_mode": profile.monitor_mode,
                         "correct_solid_angle": profile.correct_solid_angle,
                         "polarization_factor": profile.polarization_factor,
+                        "poni_sha256": poni_sha256,
+                        "mask_sha256": mask_sha256,
+                        "flat_sha256": flat_sha256,
                         "thickness_cm": f"{thickness:.10g}",
                         "thickness_source": (
                             "configured_fixed_thickness"
@@ -1011,7 +1064,10 @@ def run_calibrate_2d_batch(
                         ),
                         "intensity_state": IntensityState.ABSOLUTE_CM_INV.value,
                         "intensity_unit": "1/cm",
+                        "uncertainty_model": "detector_2d_1d_uncertainty_unavailable_nan",
                     }
+                    if context_fp is not None:
+                        provenance["calibration_context_fingerprint"] = context_fp
 
                     if fluo_method is not None:
                         abs_meta = build_absolute_profile_meta(applied)
@@ -1030,6 +1086,11 @@ def run_calibrate_2d_batch(
                         provenance["fluorescence_method"] = fluo_res.method
                         provenance["fluorescence_f0"] = f"{fluo_res.f0:.10g}"
                         provenance["fluorescence_beta"] = f"{fluo_res.beta:.10g}"
+                        if fluo_res.high_q_window is not None:
+                            provenance["fluorescence_high_q_window"] = json.dumps(
+                                [fluo_res.high_q_window[0], fluo_res.high_q_window[1]],
+                                separators=(",", ":"),
+                            )
                         if fluo_res.high_q_check_passed is False:
                             item_warnings.append("fluorescence_high_q_residual_check_failed")
 
@@ -1068,49 +1129,67 @@ def run_calibrate_2d_batch(
                     if neg_frac is None:
                         neg_frac = compute_negative_fraction(abs_2d, mask=mask_arr)
 
-                    export_sample_id = allocate_cal2d_sample_id(
-                        out_2d_dir, sample_id, eff_policy
-                    )
                     assert eff_poni is not None
-                    export_res = write_calibrated2d_package(
-                        Calibrated2DExportConfig(
-                            root_dir=out_2d_dir,
-                            sample_id=export_sample_id,
-                            raw_sample_path=pair.sample_path,
-                            poni_path=eff_poni,
-                            image=abs_2d,
-                            mask=mask_arr,
-                            dtype=cal2d_dtype,
-                            overwrite=eff_policy.overwrite_existing,
-                            metadata={
-                                "calibration_profile_name": profile.name,
-                                "calibration_profile_fingerprint": profile_fp,
-                                "k_factor": k_val,
-                                "thickness_cm": thickness,
-                                "normalization": {
-                                    "monitor_mode": profile.monitor_mode,
-                                    "exposure_s": s_exp,
-                                    "monitor": s_mon,
-                                    "transmission": s_trans,
-                                    "norm_sample": sample_frame.normalization_factor,
-                                },
-                                "background": {
-                                    "alpha": profile.alpha,
-                                    "norm_background": bg_frame.normalization_factor,
-                                },
-                                "integration_policy": {
-                                    "correctSolidAngle": profile.correct_solid_angle,
-                                    "polarization_applied": (
-                                        profile.polarization_factor is not None
-                                    ),
-                                    "polarization_factor": profile.polarization_factor,
-                                    "flat_applied_in_image": bool(
-                                        flat_arr is not None and cal2d_apply_flat
-                                    ),
-                                },
-                            },
+                    flat_applied_in_2d = bool(flat_arr is not None and cal2d_apply_flat)
+                    cal2d_metadata: dict[str, Any] = {
+                        "calibration_profile_name": profile.name,
+                        "calibration_profile_fingerprint": profile_fp,
+                        "k_factor": k_val,
+                        "thickness_cm": thickness,
+                        "flat_path": (
+                            None
+                            if flat_applied_in_2d or eff_flat_path is None
+                            else str(eff_flat_path)
+                        ),
+                        "normalization": {
+                            "monitor_mode": profile.monitor_mode,
+                            "exposure_s": s_exp,
+                            "monitor": s_mon,
+                            "transmission": s_trans,
+                            "norm_sample": sample_frame.normalization_factor,
+                        },
+                        "background": {
+                            "alpha": profile.alpha,
+                            "norm_background": bg_frame.normalization_factor,
+                        },
+                        "integration_policy": {
+                            "correctSolidAngle": profile.correct_solid_angle,
+                            "polarization_applied": (
+                                profile.polarization_factor is not None
+                            ),
+                            "polarization_factor": profile.polarization_factor,
+                            "flat_applied_in_image": flat_applied_in_2d,
+                        },
+                    }
+                    if context_fp is not None:
+                        cal2d_metadata["calibration_context_fingerprint"] = context_fp
+
+                    max_cal2d_attempts = 128 if eff_policy.mode == "always-run" else 1
+                    for attempt in range(max_cal2d_attempts):
+                        export_sample_id = allocate_cal2d_sample_id(
+                            out_2d_dir, sample_id, eff_policy
                         )
-                    )
+                        try:
+                            export_res = write_calibrated2d_package(
+                                Calibrated2DExportConfig(
+                                    root_dir=out_2d_dir,
+                                    sample_id=export_sample_id,
+                                    raw_sample_path=pair.sample_path,
+                                    poni_path=eff_poni,
+                                    image=abs_2d,
+                                    mask=mask_arr,
+                                    dtype=cal2d_dtype,
+                                    overwrite=eff_policy.overwrite_existing,
+                                    metadata=cal2d_metadata,
+                                )
+                            )
+                            break
+                        except FileExistsError:
+                            if (
+                                eff_policy.mode != "always-run"
+                                or attempt + 1 >= max_cal2d_attempts
+                            ):
+                                raise
                     output_paths["cal2d_edf"] = str(export_res.image_path)
                     output_paths["cal2d_metadata"] = str(export_res.metadata_path)
 

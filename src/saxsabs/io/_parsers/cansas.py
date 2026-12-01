@@ -238,6 +238,7 @@ def read_nxcansas_h5(path: str | Path) -> dict[str, Any]:
         q_ds = None
         i_ds = None
         e_ds = None
+        e_col_name = ""
         intensity_unit = ""
         i_dev_unit = ""
         q_unit: str | None = None
@@ -253,7 +254,7 @@ def read_nxcansas_h5(path: str | Path) -> dict[str, Any]:
             return cls == "SASentry" or nx_cls == "NXentry" or group_name.startswith("sasentry")
 
         def _find_sasdata(group: Any, current_entry: Any = None, depth: int = 0) -> bool:
-            nonlocal q_ds, i_ds, e_ds, intensity_unit, i_dev_unit
+            nonlocal q_ds, i_ds, e_ds, e_col_name, intensity_unit, i_dev_unit
             nonlocal q_unit, q_unit_raw, q_unit_declared, matched_entry
             if depth > 32:
                 return False
@@ -282,11 +283,25 @@ def read_nxcansas_h5(path: str | Path) -> dict[str, Any]:
                         group["I"].attrs.get("units", group["I"].attrs.get("unit", ""))
                     )
                     intensity_unit = raw_unit.strip()
-                    if "Idev" in group and isinstance(group["Idev"], h5py.Dataset):
-                        e_ds = group["Idev"][()]
+                    err_name = _decode_h5_text(
+                        group["I"].attrs.get("uncertainties", "")
+                    ).strip()
+                    if (
+                        not err_name
+                        or err_name not in group
+                        or not isinstance(group[err_name], h5py.Dataset)
+                    ):
+                        err_name = (
+                            "Idev"
+                            if "Idev" in group and isinstance(group["Idev"], h5py.Dataset)
+                            else ""
+                        )
+                    if err_name:
+                        e_ds = group[err_name][()]
+                        e_col_name = err_name
                         raw_i_dev_unit = _decode_h5_text(
-                            group["Idev"].attrs.get(
-                                "units", group["Idev"].attrs.get("unit", "")
+                            group[err_name].attrs.get(
+                                "units", group[err_name].attrs.get("unit", "")
                             )
                         )
                         i_dev_unit = raw_i_dev_unit.strip()
@@ -316,8 +331,8 @@ def read_nxcansas_h5(path: str | Path) -> dict[str, Any]:
                 if key is None or not isinstance(dataset, h5py.Dataset):
                     continue
                 raw = dataset[()]
-                if isinstance(raw, np.ndarray) and raw.shape == ():
-                    raw = raw.item()
+                if isinstance(raw, np.ndarray) and raw.size == 1:
+                    raw = raw.reshape(()).item()
                 if isinstance(raw, bytes):
                     value = raw.decode("utf-8", errors="strict")
                 else:
@@ -380,7 +395,7 @@ def read_nxcansas_h5(path: str | Path) -> dict[str, Any]:
             "x_unit": q_unit,
             "x_unit_raw": q_unit_raw,
             "i_col": "I",
-            "err_col": "Idev" if e_ds is not None else "",
+            "err_col": e_col_name if e_ds is not None else "",
             "intensity_unit": intensity_unit,
             "operator_provenance": operator_provenance,
         },

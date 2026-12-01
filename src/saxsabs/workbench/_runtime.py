@@ -46,6 +46,7 @@ from ..constants import (  # noqa: F401
     get_reference_data,
     water_dsdw,
 )
+from ..core._atomic import json_safe as _cal2d_contract_value
 from ..core.buffer_subtraction import subtract_buffer  # noqa: F401
 from ..core.calibration import estimate_k_factor_robust  # noqa: F401
 from ..core.calibration_context import (  # noqa: F401
@@ -393,20 +394,6 @@ def _calibrated2d_package_paths(root_dir, sample_id):
 
 
 _CAL2D_EXPECTED_UNSET = object()
-
-
-def _cal2d_contract_value(value):
-    if isinstance(value, dict):
-        return {str(key): _cal2d_contract_value(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_cal2d_contract_value(item) for item in value]
-    if isinstance(value, Path):
-        return str(value)
-    if isinstance(value, np.ndarray):
-        return value.tolist()
-    if isinstance(value, np.generic):
-        return value.item()
-    return value
 
 
 def _allocate_calibrated2d_rerun_id(root_dir, sample_id, max_attempts=9999):

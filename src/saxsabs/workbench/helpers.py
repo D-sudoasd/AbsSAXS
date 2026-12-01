@@ -5,12 +5,16 @@ from __future__ import annotations
 from types import SimpleNamespace
 import datetime
 import hashlib
+import io
 import json
 import math
 import re
 
 import numpy as np
 import pandas as pd
+
+from saxsabs.core._atomic import atomic_write_bytes
+from saxsabs.core._engine_io import sanitize_header_comment_text
 
 from . import _runtime as _rt
 from ._runtime import (
@@ -1252,12 +1256,21 @@ class WorkbenchScientificHelpersMixin:
         # Origin-friendly text table: first row is column names, tab-separated.
         out_path = _rt.Path(out_path)
         output_format = self.validate_output_format_for_axis(output_format, x_label)
-        final_path = self.resolve_profile_output_path(out_path, output_format)
+        base_path = self.resolve_profile_output_path(out_path, output_format)
+        final_path = base_path
+        overwrite_flag = (
+            True
+            if run_policy is None
+            else bool(getattr(run_policy, "overwrite_existing", False))
+        )
+        always_run_mode = (
+            run_policy is not None and getattr(run_policy, "mode", None) == "always-run"
+        )
         if run_policy is not None:
             if _rt.resolve_output_path_for_write is not None:
-                final_path = _rt.resolve_output_path_for_write(final_path, run_policy)
-            elif final_path.exists() and getattr(run_policy, "overwrite_existing", False) is False:
-                raise FileExistsError(f"existing output is not safe to overwrite: {final_path}")
+                final_path = _rt.resolve_output_path_for_write(base_path, run_policy)
+            elif base_path.exists() and not overwrite_flag:
+                raise FileExistsError(f"existing output is not safe to overwrite: {base_path}")
         x_arr = np.asarray(x, dtype=np.float64)
         i_arr = np.asarray(i_abs, dtype=np.float64)
         e_arr = np.asarray(i_err, dtype=np.float64)
@@ -1280,27 +1293,47 @@ class WorkbenchScientificHelpersMixin:
             profile_metadata.update(dict(uncertainty_metadata))
         compatibility_error = e_arr if combined_arr is None else combined_arr
 
+        max_attempts = 128 if always_run_mode and _rt.resolve_output_path_for_write is not None else 1
+
         if output_format == "cansas_xml":
             if _rt.write_cansas1d_xml is None:
                 raise RuntimeError("canSAS XML writer is unavailable.")
-            _rt.write_cansas1d_xml(
-                final_path,
-                x_arr,
-                i_arr,
-                compatibility_error,
-                metadata=profile_metadata,
-            )
+            for attempt in range(max_attempts):
+                if attempt > 0:
+                    final_path = _rt.resolve_output_path_for_write(base_path, run_policy)
+                try:
+                    _rt.write_cansas1d_xml(
+                        final_path,
+                        x_arr,
+                        i_arr,
+                        compatibility_error,
+                        metadata=profile_metadata,
+                        overwrite=overwrite_flag,
+                    )
+                    return final_path
+                except FileExistsError:
+                    if not always_run_mode or attempt + 1 >= max_attempts:
+                        raise
             return final_path
         if output_format == "nxcansas_h5":
             if _rt.write_nxcansas_h5 is None:
                 raise RuntimeError("NXcanSAS HDF5 writer is unavailable.")
-            _rt.write_nxcansas_h5(
-                final_path,
-                x_arr,
-                i_arr,
-                compatibility_error,
-                metadata=profile_metadata,
-            )
+            for attempt in range(max_attempts):
+                if attempt > 0:
+                    final_path = _rt.resolve_output_path_for_write(base_path, run_policy)
+                try:
+                    _rt.write_nxcansas_h5(
+                        final_path,
+                        x_arr,
+                        i_arr,
+                        compatibility_error,
+                        metadata=profile_metadata,
+                        overwrite=overwrite_flag,
+                    )
+                    return final_path
+                except FileExistsError:
+                    if not always_run_mode or attempt + 1 >= max_attempts:
+                        raise
             return final_path
 
         # Keep statistical and combined-standard uncertainty distinct.  The
@@ -1318,43 +1351,53 @@ class WorkbenchScientificHelpersMixin:
         })
         df.replace([np.inf, -np.inf], np.nan, inplace=True)
         sep = "," if output_format == "csv" else "\t"
-        final_path.parent.mkdir(parents=True, exist_ok=True)
-        with final_path.open("w", encoding="utf-8-sig", newline="") as stream:
-            for key in (
-                "calibration_context_fingerprint",
-                "k_factor",
-                "intensity_state",
-                "intensity_unit",
-                "corrections_applied",
-                "do_not_repeat",
-                "thickness_cm",
-                "thickness_source",
-                "buffer_source_name",
-                "buffer_source_sha256",
-                "buffer_alpha",
-                "buffer_alpha_uncertainty",
-                "fluorescence_method",
-                "fluorescence_f0",
-                "fluorescence_f0_uncertainty",
-                "fluorescence_beta",
-                "fluorescence_beta_uncertainty",
-                "fluorescence_high_q_window",
-                "fluorescence_source_name",
-                "fluorescence_source_sha256",
-                "uncertainty_model",
-                "uncertainty_type",
-            ):
-                value = profile_metadata.get(key)
-                if value is not None and str(value).strip():
-                    stream.write(f"# {key}: {value}\n")
-            df.to_csv(
-                stream,
-                sep=sep,
-                index=False,
-                na_rep="NaN",
-                float_format="%.10g",
-                lineterminator="\n",
-            )
+        buf = io.StringIO(newline="")
+        for key in (
+            "calibration_context_fingerprint",
+            "k_factor",
+            "intensity_state",
+            "intensity_unit",
+            "corrections_applied",
+            "do_not_repeat",
+            "thickness_cm",
+            "thickness_source",
+            "buffer_source_name",
+            "buffer_source_sha256",
+            "buffer_alpha",
+            "buffer_alpha_uncertainty",
+            "fluorescence_method",
+            "fluorescence_f0",
+            "fluorescence_f0_uncertainty",
+            "fluorescence_beta",
+            "fluorescence_beta_uncertainty",
+            "fluorescence_high_q_window",
+            "fluorescence_source_name",
+            "fluorescence_source_sha256",
+            "uncertainty_model",
+            "uncertainty_type",
+        ):
+            value = profile_metadata.get(key)
+            if value is not None and str(value).strip():
+                safe_value = sanitize_header_comment_text(value)
+                buf.write(f"# {key}: {safe_value}\n")
+        df.to_csv(
+            buf,
+            sep=sep,
+            index=False,
+            na_rep="NaN",
+            float_format="%.10g",
+            lineterminator="\n",
+        )
+        payload = buf.getvalue().encode("utf-8-sig")
+        for attempt in range(max_attempts):
+            if attempt > 0:
+                final_path = _rt.resolve_output_path_for_write(base_path, run_policy)
+            try:
+                atomic_write_bytes(final_path, payload, overwrite=overwrite_flag)
+                return final_path
+            except FileExistsError:
+                if not always_run_mode or attempt + 1 >= max_attempts:
+                    raise
         return final_path
 
     def load_optional_array(self, path, name):

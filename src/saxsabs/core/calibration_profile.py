@@ -31,7 +31,7 @@ import weakref
 
 import numpy as np
 
-from saxsabs.core._atomic import atomic_write_json, atomic_write_text
+from saxsabs.core._atomic import atomic_write_json
 from saxsabs.core._validation import coerce_strict_int
 from saxsabs.core.calibration import SRM3600_CERTIFIED_THICKNESS_CM
 from saxsabs.core.calibration_context import (
@@ -114,13 +114,13 @@ def _profile_payload_fingerprint(payload: Mapping[str, Any]) -> str:
     return hashlib.sha256(_canonical_json_text(body).encode("utf-8")).hexdigest()
 
 
-def _atomic_write_text(target: Path, text: str, *, overwrite: bool) -> None:
-    atomic_write_text(
-        target,
-        text,
-        overwrite=overwrite,
-        exist_error_message=f"refusing to overwrite existing calibration profile: {target}",
-    )
+def _evict_opener_token_from_weak_cache(
+    cache_ref: weakref.ReferenceType[CalibrationAssetCache],
+    token: int,
+) -> None:
+    cache = cache_ref()
+    if cache is not None:
+        cache._evict_opener_token(token)
 
 
 @dataclass(frozen=True)
@@ -730,6 +730,8 @@ class CalibrationAssetCache:
         self._max_entries = coerce_strict_int("max_entries", max_entries, minimum=1)
         self._lock = threading.RLock()
         self._store: OrderedDict[tuple[Any, ...], Any] = OrderedDict()
+        self._inflight: dict[tuple[Any, ...], threading.Event] = {}
+        self._generation = 0
         self._opener_tokens: weakref.WeakKeyDictionary[Any, int] = weakref.WeakKeyDictionary()
         self._next_opener_token = 1
         self._integrator_locks: weakref.WeakKeyDictionary[Any, threading.Lock] = (
@@ -784,7 +786,12 @@ class CalibrationAssetCache:
             self._next_opener_token += 1
             try:
                 self._opener_tokens[obj] = token
-                weakref.finalize(obj, self._evict_opener_token, token)
+                weakref.finalize(
+                    obj,
+                    _evict_opener_token_from_weak_cache,
+                    weakref.ref(self),
+                    token,
+                )
             except TypeError:
                 return None
             return token
@@ -799,22 +806,41 @@ class CalibrationAssetCache:
             return (str(resolved), -1, -1)
 
     def _get_or_compute(self, key: tuple[Any, ...], builder: Callable[[], Any]) -> Any:
+        while True:
+            with self._lock:
+                if key in self._store:
+                    self._hits += 1
+                    self._store.move_to_end(key)
+                    return self._store[key]
+                wait_event = self._inflight.get(key)
+                if wait_event is None:
+                    owner_event = threading.Event()
+                    self._inflight[key] = owner_event
+                    generation = self._generation
+                    break
+            wait_event.wait()
+
+        try:
+            value = builder()
+        except BaseException:
+            with self._lock:
+                if self._inflight.get(key) is owner_event:
+                    self._inflight.pop(key, None)
+                owner_event.set()
+            raise
+
         with self._lock:
-            if key in self._store:
-                self._hits += 1
-                self._store.move_to_end(key)
-                return self._store[key]
-        value = builder()
-        with self._lock:
-            if key in self._store:
-                self._hits += 1
-                self._store.move_to_end(key)
-                return self._store[key]
-            self._misses += 1
-            self._store[key] = value
-            while len(self._store) > self._max_entries:
-                self._store.popitem(last=False)
-            return value
+            if self._inflight.get(key) is owner_event:
+                self._inflight.pop(key, None)
+            try:
+                if self._generation == generation:
+                    self._misses += 1
+                    self._store[key] = value
+                    while len(self._store) > self._max_entries:
+                        self._store.popitem(last=False)
+                return value
+            finally:
+                owner_event.set()
 
     def get_file_sha256(self, path: str | Path) -> str:
         """Return cached SHA-256 digest invalidated automatically if file stat changes."""
@@ -940,6 +966,7 @@ class CalibrationAssetCache:
 
     def clear(self) -> None:
         with self._lock:
+            self._generation += 1
             self._store.clear()
             self._hits = 0
             self._misses = 0

@@ -49,7 +49,7 @@ _CM_INV_UNIT_RE = re.compile(
     r"^(?:"
     r"1\s*/\s*cm"
     r"|cm\s*(?:\*\*|\^)?\s*\(?\s*-\s*1\s*\)?"
-    r"|cm[\s_-]*inverse"
+    r"|cm[\s_-]*(?:inverse|inv)"
     r"|per[\s_-]*cm"
     r")$"
 )
@@ -147,26 +147,7 @@ class IntensityStateAssessment:
 
 
 def _normalized_token(value: object) -> str:
-    text = str(value or "").strip().lower().translate(
-        str.maketrans(
-            {
-                "⁰": "0",
-                "¹": "1",
-                "²": "2",
-                "³": "3",
-                "⁴": "4",
-                "⁵": "5",
-                "⁶": "6",
-                "⁷": "7",
-                "⁸": "8",
-                "⁹": "9",
-                "⁻": "-",
-                "−": "-",
-                "–": "-",
-                "—": "-",
-            }
-        )
-    )
+    text = _translate_unit_chars(value)
     return re.sub(r"[^a-z0-9]+", "", text)
 
 

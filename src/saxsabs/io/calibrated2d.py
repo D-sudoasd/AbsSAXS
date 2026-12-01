@@ -14,6 +14,8 @@ from typing import Any
 
 import numpy as np
 
+from saxsabs.core._atomic import json_safe as _json_safe
+
 
 SCHEMA_VERSION = "saxsabs.calibrated2d.v1"
 IMAGE_TYPE = "detector_space_absolute_calibrated_net_image"
@@ -160,22 +162,6 @@ def _write_edf(path: Path, data: np.ndarray, header: dict[str, str] | None = Non
 
 def _relpath(path: Path, start: Path) -> str:
     return os.path.relpath(path, start=start).replace(os.sep, "/")
-
-
-def _json_safe(value: Any) -> Any:
-    if isinstance(value, dict):
-        return {str(k): _json_safe(v) for k, v in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_json_safe(v) for v in value]
-    if isinstance(value, Path):
-        return str(value)
-    if isinstance(value, np.ndarray):
-        return _json_safe(value.tolist())
-    if isinstance(value, np.generic):
-        return _json_safe(value.item())
-    if isinstance(value, float) and not np.isfinite(value):
-        return None
-    return value
 
 
 def _stable_path_key(path: Path) -> str:
@@ -334,15 +320,7 @@ def write_calibrated2d_package(config: Calibrated2DExportConfig) -> Calibrated2D
     poni_src = Path(config.poni_path)
     if not poni_src.is_file():
         raise FileNotFoundError(f"PONI file not found or not a regular file: {poni_src}")
-    for directory in dirs.values():
-        directory.mkdir(parents=True, exist_ok=True)
 
-    header = {
-        "SAXSAbsSchema": SCHEMA_VERSION,
-        "ImageType": IMAGE_TYPE,
-        "IntensityUnit": "cm^-1",
-        "MaskConvention": MASK_CONVENTION,
-    }
     metadata_dir = metadata_path.parent
     user_meta = _json_safe(dict(config.metadata or {}))
     raw_policy = user_meta.get("integration_policy")
@@ -355,6 +333,20 @@ def write_calibrated2d_package(config: Calibrated2DExportConfig) -> Calibrated2D
     flat_applied = bool(integration_policy.get("flat_applied_in_image", False))
     correct_solid = bool(integration_policy.get("correctSolidAngle", False))
     polarization = integration_policy.get("polarization_factor")
+
+    for directory in dirs.values():
+        directory.mkdir(parents=True, exist_ok=True)
+
+    header = {
+        "SAXSAbsSchema": SCHEMA_VERSION,
+        "ImageType": IMAGE_TYPE,
+        "IntensityUnit": "cm^-1",
+        "MaskConvention": MASK_CONVENTION,
+        "MaskPath": _relpath(mask_edf_path, root),
+        "SolidAngleAppliedInImage": "false",
+        "PolarizationAppliedInImage": "false",
+        "FlatAppliedInImage": "true" if flat_applied else "false",
+    }
 
     meta = {
         "schema": SCHEMA_VERSION,

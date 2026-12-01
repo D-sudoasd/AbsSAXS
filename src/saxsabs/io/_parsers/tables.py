@@ -21,6 +21,8 @@ from .columns import (
     _normalise_inferred_header_columns,
     _pick_named_column,
     _q_header_has_unsupported_unit_syntax,
+    canonicalize_q_unit,
+    has_explicit_q_unit_hint,
     infer_q_unit_from_column,
     q_column_unit_hint,
 )
@@ -578,6 +580,24 @@ def _read_profile_with_table(
     if _q_header_has_unsupported_unit_syntax(best["x_col"]):
         raise ValueError(f"Unsupported or malformed Q-unit header in {Path(path).name}")
     best["operator_provenance"] = _read_text_operator_provenance(lines)
+    raw_header_q_unit = best["operator_provenance"].get("q_unit", "").strip()
+    if raw_header_q_unit:
+        header_q_unit = canonicalize_q_unit(raw_header_q_unit)
+        if header_q_unit is None:
+            raise ValueError(
+                f"Unsupported Q unit in header of {Path(path).name}: {raw_header_q_unit!r}"
+            )
+        if best["x_unit"] is not None and best["x_unit"] != header_q_unit:
+            raise ValueError(
+                f"Conflicting Q unit metadata in {Path(path).name}: "
+                f"column {best['x_col']!r} ({best['x_unit']}) vs header q_unit {raw_header_q_unit!r}"
+            )
+        if best["x_unit"] is None and (
+            not best["x_unit_raw"]
+            or not has_explicit_q_unit_hint(best["x_unit_raw"], best["x_col"])
+        ):
+            best["x_unit"] = header_q_unit
+            best["x_unit_raw"] = ""
     intensity = np.asarray(best.pop("intensity"), dtype=np.float64)
     uncertainty = np.asarray(best.pop("uncertainty"), dtype=np.float64)
     return _attach_intensity_arrays(best, intensity, uncertainty), best_table

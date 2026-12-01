@@ -11,6 +11,7 @@ from typing import Any
 
 import numpy as np
 
+from saxsabs.constants import HC_KEV_A
 from saxsabs.core.calibration_profile import CalibrationAssetCache
 from saxsabs.core.detector_reduction import normalize_detector_frame, validate_blank_transmission
 from saxsabs.core.normalization import compute_norm_factor as _core_compute_norm_factor
@@ -573,7 +574,7 @@ def validate_instrument_consistency(
         math.isfinite(value) and value >= 0 for value in (poni_beam_x, poni_beam_y)
     ):
         raise ValueError("PONI geometry contains missing or non-positive instrument values")
-    poni_energy_kev = 12.398419843320026 / (wavelength_m * 1.0e10)
+    poni_energy_kev = HC_KEV_A / (wavelength_m * 1.0e10)
 
     warnings: list[str] = []
     fields = (

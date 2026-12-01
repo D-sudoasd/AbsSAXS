@@ -28,7 +28,9 @@ from saxsabs.core.intensity_state import (
 )
 from saxsabs.io.parsers import (
     canonicalize_q_unit,
+    has_explicit_q_unit_hint,
     infer_q_unit_from_column,
+    is_bare_q_length_header,
     parse_header_values,
     profile_intensity,
     profile_uncertainty,
@@ -252,11 +254,19 @@ def normalize_q_to_angstrom_inv(
         raise ValueError(f"{profile_label}: 2theta requires an explicit wavelength conversion")
     if axis_kind != "q":
         raise ValueError(f"{profile_label}: unsupported or non-Q axis {x_col!r}; expected Q")
+    if is_bare_q_length_header(x_col):
+        raise ValueError(
+            f"{profile_label}: Q unit must explicitly state a reciprocal length "
+            "(for example nm^-1 or 1/angstrom)"
+        )
 
     raw_unit = profile.get("x_unit")
     declared = canonicalize_q_unit(raw_unit) if raw_unit not in (None, "") else None
     if raw_unit not in (None, "") and declared is None:
         raise ValueError(f"{profile_label}: unsupported Q unit {raw_unit!r}")
+    raw_unit_hint = str(profile.get("x_unit_raw", "") or "").strip()
+    if raw_unit_hint and declared is None and has_explicit_q_unit_hint(raw_unit_hint, x_col):
+        raise ValueError(f"{profile_label}: unsupported Q unit {raw_unit_hint!r}")
     inferred = infer_q_unit_from_column(x_col)
     if declared is not None and inferred is not None and declared != inferred:
         raise ValueError(f"{profile_label}: Q unit metadata conflicts with column {x_col!r}")
@@ -479,9 +489,8 @@ def write_1d_outputs(
         if policy.should_skip_existing(base_target.exists()):
             written[fmt] = str(base_target)
             continue
-        target = resolve_output_path_for_write(base_target, policy)
-        if fmt in {"csv", "tsv"}:
-            data = format_1d_table_bytes(
+        table_bytes = (
+            format_1d_table_bytes(
                 q,
                 i_abs,
                 err_combined,
@@ -489,16 +498,47 @@ def write_1d_outputs(
                 delimiter=_OUTPUT_1D_FORMAT_SPECS[fmt][1],
                 provenance=provenance,
             )
-            atomic_write_bytes(target, data, overwrite=True)
-            written[fmt] = str(target)
-        elif fmt == "cansas_xml":
-            written[fmt] = str(
-                write_cansas1d_xml(target, q, i_abs, err=err_combined, metadata=writer_meta)
-            )
-        elif fmt == "nxcansas_h5":
-            written[fmt] = str(
-                write_nxcansas_h5(target, q, i_abs, err=err_combined, metadata=writer_meta)
-            )
+            if fmt in {"csv", "tsv"}
+            else None
+        )
+        max_attempts = 128 if policy.mode == "always-run" else 1
+        for attempt in range(max_attempts):
+            target = resolve_output_path_for_write(base_target, policy)
+            try:
+                if fmt in {"csv", "tsv"}:
+                    assert table_bytes is not None
+                    atomic_write_bytes(
+                        target,
+                        table_bytes,
+                        overwrite=policy.overwrite_existing,
+                    )
+                    written[fmt] = str(target)
+                elif fmt == "cansas_xml":
+                    written[fmt] = str(
+                        write_cansas1d_xml(
+                            target,
+                            q,
+                            i_abs,
+                            err=err_combined,
+                            metadata=writer_meta,
+                            overwrite=policy.overwrite_existing,
+                        )
+                    )
+                elif fmt == "nxcansas_h5":
+                    written[fmt] = str(
+                        write_nxcansas_h5(
+                            target,
+                            q,
+                            i_abs,
+                            err=err_combined,
+                            metadata=writer_meta,
+                            overwrite=policy.overwrite_existing,
+                        )
+                    )
+                break
+            except FileExistsError:
+                if policy.mode != "always-run" or attempt + 1 >= max_attempts:
+                    raise
     return written, False
 
 

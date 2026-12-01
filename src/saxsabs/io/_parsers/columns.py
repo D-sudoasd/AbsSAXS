@@ -99,6 +99,8 @@ def canonicalize_q_unit(value: object) -> str | None:
     if matched_unit is None:
         matched_unit = re.fullmatch(rf"(?:inverse|inv)\s*({unit})", text)
     if matched_unit is None:
+        matched_unit = re.fullmatch(rf"({unit})[\s_-]+(?:inverse|inv)", text)
+    if matched_unit is None:
         return None
 
     matched_name = matched_unit.group(1)
@@ -180,6 +182,35 @@ def q_column_unit_hint(name: object) -> str | None:
     return suffix
 
 
+def has_explicit_q_unit_hint(raw_hint: object, x_col: object) -> bool:
+    """Recognize unit-like hints while allowing semantic names such as ``q_ref``."""
+
+    hint = str(raw_hint or "").strip().lower()
+    column = unicodedata.normalize("NFKC", str(x_col or "")).lower()
+    text = f"{hint} {column}"
+    if any(marker in text for marker in ("^", "/", "⁻", "−", "inverse")):
+        return True
+    if any(char in column for char in "()[]{}"):
+        return True
+    if re.search(r"(?:^|[\s_-])inv(?=$|[\s_-])", text):
+        return True
+    return any(
+        re.search(rf"(?<![a-z]){token}(?![a-z])", text)
+        for token in ("a", "angstrom", "nm", "mm", "cm", "m", "um", "pm")
+    )
+
+
+def is_bare_q_length_header(x_col: object) -> bool:
+    """Reject ``Q (nm)``/``Q (angstrom)`` before they become reciprocal Q."""
+
+    text = unicodedata.normalize("NFKC", str(x_col or "")).strip().lower()
+    text = text.replace("å", "angstrom").replace("Å", "angstrom")
+    if not text.startswith("q"):
+        return False
+    suffix = re.sub(r"[^a-z0-9]+", "", text[1:])
+    return suffix in {"a", "angstrom", "nm", "mm", "cm", "m", "um", "pm"}
+
+
 def _q_header_has_unsupported_unit_syntax(name: object) -> bool:
     """Identify explicit Q-unit syntax that failed full-header parsing."""
 
@@ -189,7 +220,7 @@ def _q_header_has_unsupported_unit_syntax(name: object) -> bool:
     hint = q_column_unit_hint(name)
     if not hint:
         return False
-    if re.search(r"[\^/]|⁻|[−–—]|\b(?:inverse|inv)\b", text):
+    if re.search(r"[\^/]|⁻|[−–—]|(?:^|[\s_-])(?:inverse|inv)(?=$|[\s_-])", text):
         return True
     if any(char in text for char in "()[]{}"):
         known_bare_units = {"a", "angstrom", "nm", "mm", "cm", "m", "um", "pm"}

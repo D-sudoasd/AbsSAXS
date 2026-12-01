@@ -58,6 +58,7 @@ _OPERATOR_PROVENANCE_ALIASES = {
     "correctionsapplied": "corrections_applied",
     "donotrepeat": "do_not_repeat",
     "intensityunit": "intensity_unit",
+    "qunit": "q_unit",
     "thicknesscm": "thickness_cm",
     "inheritedthicknesscm": "thickness_cm",
     "thicknesssource": "thickness_source",
