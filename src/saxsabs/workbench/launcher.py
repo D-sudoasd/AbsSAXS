@@ -66,7 +66,7 @@ def _setup_logging() -> Path | None:
         except OSError:
             continue
         handler.setFormatter(logging.Formatter("%(asctime)s | %(levelname)s | %(message)s"))
-        setattr(handler, "_saxsabs_launcher_file", True)
+        handler._saxsabs_launcher_file = True
         _LOGGER.addHandler(handler)
         _LOGGER.setLevel(logging.INFO)
         _ACTIVE_LOG_PATH = log_path

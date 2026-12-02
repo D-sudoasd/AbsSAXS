@@ -1668,3 +1668,341 @@ def test_porod_invariant_gpu_vs_cpu_parity_missingness_and_tail_analysis():
     np.testing.assert_allclose(b_gpu.q_window_uncertainties, b_cpu.q_window_uncertainties, rtol=1e-12)
     assert b_gpu.porod_constants is not None and b_cpu.porod_constants is not None
     np.testing.assert_allclose(b_gpu.porod_constants, b_cpu.porod_constants, rtol=1e-11)
+
+
+# ---------------------------------------------------------------------------
+# 7. Adversarial edge-cases, ValueError preservation, & multithreaded safety
+# ---------------------------------------------------------------------------
+
+
+def test_gpu_reduction_and_scale_adversarial_edge_cases_and_valueerror_preservation():
+    from saxsabs import reduce_detector_batch_gpu
+    from saxsabs.core.compute import scale_detector_image_gpu
+
+    pol_ocl = resolve_compute_policy("opencl")
+    pol_auto = resolve_compute_policy("auto")
+    policies = [resolve_compute_policy("cpu")]
+    if pol_auto.array_backend != "cpu":
+        policies.append(pol_auto)
+    if pol_ocl.array_backend == "opencl":
+        policies.append(pol_ocl)
+
+    # Empty frames MUST raise ValueError (never hit OpenCL INVALID_GLOBAL_WORK_SIZE)
+    with pytest.raises(ValueError, match="empty"):
+        reduce_detector_frame_gpu(
+            np.empty((0, 0), dtype=np.float64),
+            np.empty((0, 0), dtype=np.float64),
+            dark_scale_sample=1.0,
+            norm_sample=1.0,
+            compute="auto",
+            min_pixels=0,
+        )
+    with pytest.raises(ValueError, match="non-empty"):
+        reduce_detector_batch_gpu(
+            np.empty((2, 0, 8), dtype=np.float64),
+            np.empty((0, 8), dtype=np.float64),
+            dark_scales=[1.0, 1.0],
+            norm_samples=[1.0, 1.0],
+            compute="auto",
+            min_pixels=0,
+        )
+
+    # Validation errors MUST NOT be swallowed or accept bools / non-finite scalars
+    one = np.ones((4, 4), dtype=np.float64)
+    with pytest.raises(ValueError, match="not bool"):
+        reduce_detector_frame_gpu(
+            one, one, dark_scale_sample=True, norm_sample=1.0, compute="auto", min_pixels=0
+        )
+    with pytest.raises(ValueError, match="background dark scale"):
+        reduce_detector_frame_gpu(
+            one,
+            one,
+            dark_scale_sample=1.0,
+            norm_sample=1.0,
+            background_raw=one,
+            dark_scale_background=float("nan"),
+            norm_background=1.0,
+            compute="auto",
+            min_pixels=0,
+        )
+    with pytest.raises(ValueError, match="thickness_cm"):
+        scale_detector_image_gpu(one, k_factor=2.0, thickness_cm=0.0, compute="auto", min_pixels=0)
+    with pytest.raises(ValueError, match="not bool"):
+        scale_detector_image_gpu(one, k_factor=True, thickness_cm=0.1, compute="auto", min_pixels=0)
+
+    # Empty scale returns empty float64 array safely without touching OpenCL
+    empty_scaled = scale_detector_image_gpu(
+        np.empty((0, 4), dtype=np.float64),
+        k_factor=2.0,
+        thickness_cm=0.1,
+        compute="auto",
+        min_pixels=0,
+    )
+    assert empty_scaled.shape == (0, 4)
+
+    # 1x1 pixel, all-masked, uint16, negative-stride non-contiguous, read-only views
+    rng = np.random.default_rng(777)
+    base_u16 = rng.integers(50, 1500, size=(32, 32), dtype=np.uint16)
+    dark_i32 = rng.integers(1, 10, size=(32, 32), dtype=np.int32)
+    flat_neg = rng.uniform(0.8, 1.2, size=(32, 32))[::-1, ::-1]
+    sample_neg = base_u16[::-1, ::-1]
+    dark_ro = np.ascontiguousarray(dark_i32, dtype=np.float64)
+    dark_ro.setflags(write=False)
+
+    ref = reduce_detector_frame_gpu(
+        sample_neg,
+        dark_ro,
+        dark_scale_sample=1.5,
+        norm_sample=125.0,
+        k_factor=2.2,
+        thickness_cm=0.1,
+        flat=flat_neg,
+        compute="cpu",
+        min_pixels=0,
+    )
+    for pol in policies:
+        out = reduce_detector_frame_gpu(
+            sample_neg,
+            dark_ro,
+            dark_scale_sample=1.5,
+            norm_sample=125.0,
+            k_factor=2.2,
+            thickness_cm=0.1,
+            flat=flat_neg,
+            policy=pol,
+            min_pixels=0,
+        )
+        np.testing.assert_allclose(out, ref, rtol=1e-12, atol=1e-12)
+
+        # 1-pixel frame parity
+        out_1px = reduce_detector_frame_gpu(
+            np.array([[100]], dtype=np.uint16),
+            np.array([[10]], dtype=np.uint16),
+            dark_scale_sample=2.0,
+            norm_sample=4.0,
+            policy=pol,
+            min_pixels=0,
+        )
+        np.testing.assert_allclose(out_1px, [[20.0]], rtol=1e-12, atol=1e-12)
+
+        # All-masked frame with NaN pixels succeeds cleanly and fills masked_fill
+        all_nan = np.full((8, 8), np.nan, dtype=np.float64)
+        all_mask = np.ones((8, 8), dtype=np.uint8)
+        out_masked = reduce_detector_frame_gpu(
+            all_nan,
+            all_nan,
+            dark_scale_sample=1.0,
+            norm_sample=1.0,
+            mask=all_mask,
+            masked_fill=np.nan,
+            policy=pol,
+            min_pixels=0,
+        )
+        assert out_masked.shape == (8, 8)
+        assert np.all(np.isnan(out_masked))
+
+        # Unmasked all-NaN raises ValueError cleanly
+        with pytest.raises(ValueError, match="non-finite"):
+            reduce_detector_frame_gpu(
+                all_nan,
+                np.ones((8, 8)),
+                dark_scale_sample=1.0,
+                norm_sample=1.0,
+                policy=pol,
+                min_pixels=0,
+            )
+
+
+def test_porod_invariant_edge_cases_opencl_caching_and_valueerror_preservation():
+    from saxsabs import compute_porod_invariant, compute_porod_invariant_batch
+    from saxsabs.core import porod_invariant as pi_mod
+
+    abs_meta = {"intensity_state": "absolute_cm^-1", "intensity_unit": "1/cm"}
+    q = np.linspace(0.01, 0.40, 256, dtype=np.float64)
+    i_ok = 1e-4 / np.power(np.hypot(q, 0.03), 4) + 0.01
+
+    # Empty, 1-point, all-NaN curves MUST raise ValueError
+    with pytest.raises(ValueError, match="empty"):
+        compute_porod_invariant(np.array([]), np.array([]), sample_profile=abs_meta)
+    with pytest.raises(ValueError, match="at least 3"):
+        compute_porod_invariant(np.array([0.05]), np.array([1.0]), sample_profile=abs_meta)
+    with pytest.raises(ValueError, match="at least 3"):
+        compute_porod_invariant(q, np.full_like(q, np.nan), sample_profile=abs_meta)
+
+    # Non-bool allow_relative MUST raise ValueError (not silently coerce truthy strings/ints)
+    with pytest.raises(ValueError, match="allow_relative must be a bool"):
+        compute_porod_invariant(q, i_ok, allow_relative="false")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="allow_relative must be a bool"):
+        compute_porod_invariant_batch(q, i_ok[None, :], allow_relative=1)  # type: ignore[arg-type]
+
+    # Non-finite intensity in batch MUST raise ValueError even on GPU path
+    i_bad = np.vstack([i_ok, i_ok])
+    i_bad[1, 10] = np.nan
+    with pytest.raises(ValueError, match="non-finite"):
+        compute_porod_invariant_batch(
+            q, i_bad, sample_profile=abs_meta, compute="auto", min_elements_for_gpu=1
+        )
+
+    # Negative-stride / integer batch parity across CPU, auto (CuPy), and explicit OpenCL
+    i_int = np.round(np.vstack([i_ok, 1.5 * i_ok]) * 100.0).astype(np.int32)[::-1, :]
+    e_neg = (0.05 * i_int.astype(np.float64))[::-1, :]
+    res_cpu = compute_porod_invariant_batch(
+        q, i_int, e_neg, sample_profile=abs_meta, compute="cpu"
+    )
+    for mode in ("auto", "opencl"):
+        pol = resolve_compute_policy(mode)
+        res = compute_porod_invariant_batch(
+            q, i_int, e_neg, sample_profile=abs_meta, policy=pol, min_elements_for_gpu=1
+        )
+        np.testing.assert_allclose(res.q_window_integrals, res_cpu.q_window_integrals, rtol=1e-12)
+        np.testing.assert_allclose(
+            res.q_window_uncertainties, res_cpu.q_window_uncertainties, rtol=1e-12
+        )
+        if mode == "opencl" and pol.array_backend == "opencl":
+            assert res.compute_backend == "opencl"
+            assert pol.opencl_target in pi_mod._OPENCL_POROD_CACHE
+
+
+def test_integrate1d_with_policy_preserves_valueerror_without_gpu_fallback():
+    class _ShapeCheckingPyFAIDouble:
+        __module__ = "pyFAI.integrator.azimuthal"
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def integrate1d(self, image, npt, **kwargs):
+            self.calls += 1
+            raise ValueError("shape mismatch between image and mask")
+
+    ai_double = _ShapeCheckingPyFAIDouble()
+    with pytest.raises(ValueError, match="shape mismatch"):
+        integrate1d_with_policy(
+            ai_double,
+            np.ones((16, 16), dtype=np.float32),
+            32,
+            requested_method="csr",
+            compute="auto",
+        )
+    # ValueError must NOT trigger a second CPU retry!
+    assert ai_double.calls == 1
+
+    with pytest.raises(ValueError, match="empty"):
+        integrate1d_with_policy(ai_double, np.empty((0, 0)), 32, compute="cpu")
+    with pytest.raises(ValueError, match="npt"):
+        integrate1d_with_policy(ai_double, np.ones((4, 4)), 0, compute="cpu")
+    with pytest.raises(ValueError, match="not bool"):
+        integrate1d_with_policy(ai_double, np.ones((4, 4)), True, compute="cpu")
+
+
+def test_multithreaded_gpu_concurrency_reduction_porod_and_pyfai():
+    from concurrent.futures import ThreadPoolExecutor
+
+    from saxsabs import compute_porod_invariant_batch
+
+    # 1. Concurrent OpenCL + CuPy 2D reduction with non-contiguous writable arrays
+    rng = np.random.default_rng(202606)
+    shape = (128, 128)
+    samples = [rng.uniform(20.0, 500.0, size=shape).astype(np.float32)[::-1, :] for _ in range(12)]
+    dark = rng.uniform(1.0, 5.0, size=shape).astype(np.float32)
+    flat = rng.uniform(0.9, 1.1, size=shape).astype(np.float32)
+
+    refs = [
+        reduce_detector_frame_gpu(
+            s,
+            dark,
+            dark_scale_sample=1.0,
+            norm_sample=100.0,
+            k_factor=2.0,
+            thickness_cm=0.1,
+            flat=flat,
+            compute="cpu",
+            min_pixels=0,
+        )
+        for s in samples
+    ]
+    for mode in ("auto", "opencl"):
+        pol = resolve_compute_policy(mode)
+        if pol.array_backend == "cpu":
+            continue
+
+        def _worker_reduce(idx: int, policy=pol) -> np.ndarray:
+            return reduce_detector_frame_gpu(
+                samples[idx],
+                dark,
+                dark_scale_sample=1.0,
+                norm_sample=100.0,
+                k_factor=2.0,
+                thickness_cm=0.1,
+                flat=flat,
+                policy=policy,
+                min_pixels=0,
+            )
+
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            outs = list(pool.map(_worker_reduce, range(len(samples))))
+        for out, ref in zip(outs, refs, strict=True):
+            np.testing.assert_allclose(out, ref, rtol=1e-12, atol=1e-12)
+
+    # 2. Concurrent Porod invariant batch on OpenCL & auto (CuPy)
+    q = np.linspace(0.01, 0.50, 512, dtype=np.float64)
+    base = 1e-4 / np.power(np.hypot(q, 0.03), 4) + 0.01
+    abs_meta = {"intensity_state": "absolute_cm^-1", "intensity_unit": "1/cm"}
+    batches = [np.vstack([(1.0 + 0.1 * k) * base for _ in range(8)]) for k in range(10)]
+    porod_refs = [
+        compute_porod_invariant_batch(q, b, sample_profile=abs_meta, compute="cpu")
+        for b in batches
+    ]
+    for mode in ("auto", "opencl"):
+        pol = resolve_compute_policy(mode)
+        if pol.array_backend == "cpu":
+            continue
+
+        def _worker_porod(idx: int, policy=pol):
+            return compute_porod_invariant_batch(
+                q,
+                batches[idx],
+                sample_profile=abs_meta,
+                policy=policy,
+                min_elements_for_gpu=1,
+            )
+
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            p_outs = list(pool.map(_worker_porod, range(len(batches))))
+        for p_out, p_ref in zip(p_outs, porod_refs, strict=True):
+            np.testing.assert_allclose(
+                p_out.q_window_integrals, p_ref.q_window_integrals, rtol=1e-12
+            )
+
+    # 3. Concurrent pyFAI integrate1d_with_policy sharing ONE AzimuthalIntegrator instance
+    caps = detect_compute_capabilities()
+    if caps.pyfai_available and caps.pyfai_opencl_available and caps.recommended_opencl_device:
+        from pyFAI.integrator.azimuthal import AzimuthalIntegrator
+
+        ai = AzimuthalIntegrator(
+            dist=1.5,
+            poni1=shape[0] * 172e-6 * 0.5,
+            poni2=shape[1] * 172e-6 * 0.5,
+            pixel1=172e-6,
+            pixel2=172e-6,
+            wavelength=4.13e-11,
+        )
+        frames = [
+            np.ascontiguousarray(s, dtype=np.float32) for s in samples[:8]
+        ]
+        cpu_1d = [
+            integrate1d_with_policy(ai, f, 128, requested_method="csr", compute="cpu", unit="q_A^-1")[0]
+            for f in frames
+        ]
+
+        def _worker_1d(idx: int):
+            return integrate1d_with_policy(
+                ai, frames[idx], 128, requested_method="csr", compute="auto", unit="q_A^-1"
+            )
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            gpu_1d = list(pool.map(_worker_1d, range(len(frames))))
+        for (res_g, meta_g), res_c in zip(gpu_1d, cpu_1d, strict=True):
+            assert meta_g.gpu_active is True
+            assert meta_g.backend == "opencl"
+            np.testing.assert_allclose(res_g.radial, res_c.radial, rtol=0.0, atol=1e-12)
+            np.testing.assert_allclose(res_g.intensity, res_c.intensity, rtol=1e-4, atol=1e-3)

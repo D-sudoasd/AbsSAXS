@@ -11,14 +11,17 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 import math
+import threading
 from typing import Any
+import warnings as _warnings
 
 import numpy as np
 
 from ._profile_math import as_1d_float_array, validate_optional_uncertainty_array, validate_q_window
-from ._validation import is_bool_like
 from .compute import (
     ComputePolicy,
+    _NON_FALLBACK_ERRORS,
+    _register_cache_clear_hook,
     compute_vram_batch_size,
     resolve_compute_policy,
 )
@@ -120,15 +123,15 @@ __kernel void kratky_weighted_batch_fp64(
     __global const double* wq2,
     __global double* out_integrals,
     __global double* out_variances,
-    const int n_q,
+    const long n_q,
     const int has_sigma
 ) {
-    const int row = get_global_id(0);
-    const int base = row * n_q;
+    const long row = get_global_id(0);
+    const long base = row * n_q;
     double acc_i = 0.0;
     double acc_v = 0.0;
     int any_nan_s = 0;
-    for (int j = 0; j < n_q; ++j) {
+    for (long j = 0; j < n_q; ++j) {
         const double w = wq2[j];
         acc_i += w * intensities[base + j];
         if (has_sigma != 0) {
@@ -145,6 +148,97 @@ __kernel void kratky_weighted_batch_fp64(
     out_variances[row] = (has_sigma != 0 && any_nan_s == 0) ? acc_v : NAN;
 }
 """
+
+
+class _OpenCLPorodExecutor:
+    """Thread-safe cached OpenCL FP64 context, queue, and kernel for batch Porod invariants."""
+
+    def __init__(self, target: tuple[int, int]) -> None:
+        import pyopencl as cl
+
+        plat = cl.get_platforms()[target[0]]
+        dev = plat.get_devices()[target[1]]
+        if "cl_khr_fp64" not in str(getattr(dev, "extensions", "") or ""):
+            raise RuntimeError("OpenCL device lacks cl_khr_fp64 required for Porod invariant")
+        self._cl = cl
+        self._ctx = cl.Context([dev])
+        self._queue = cl.CommandQueue(self._ctx)
+        with _warnings.catch_warnings():
+            _warnings.simplefilter("ignore", getattr(cl, "CompilerWarning", Warning))
+            self._program = cl.Program(self._ctx, _OPENCL_INVARIANT_KERNEL_FP64).build()
+        self._kernel = self._program.kratky_weighted_batch_fp64
+        self._lock = threading.RLock()
+
+    def execute(
+        self,
+        i_win: np.ndarray,
+        e_win: np.ndarray | None,
+        wq2: np.ndarray,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        cl = self._cl
+        mf = cl.mem_flags
+        n_curves, n_q = i_win.shape
+        if n_curves == 0 or n_q == 0:
+            return (
+                np.empty(n_curves, dtype=np.float64),
+                np.empty(n_curves, dtype=np.float64),
+            )
+        i_contig = np.ascontiguousarray(i_win, dtype=np.float64)
+        w_contig = np.ascontiguousarray(wq2, dtype=np.float64)
+        has_sigma = 1 if e_win is not None else 0
+        s_contig = (
+            np.ascontiguousarray(e_win, dtype=np.float64)
+            if e_win is not None
+            else np.zeros((1,), dtype=np.float64)
+        )
+        out_int = np.empty(n_curves, dtype=np.float64)
+        out_var = np.empty(n_curves, dtype=np.float64)
+        with self._lock:
+            buf_i = cl.Buffer(self._ctx, mf.READ_ONLY | mf.COPY_HOST_PTR, hostbuf=i_contig)
+            buf_s = cl.Buffer(self._ctx, mf.READ_ONLY | mf.COPY_HOST_PTR, hostbuf=s_contig)
+            buf_w = cl.Buffer(self._ctx, mf.READ_ONLY | mf.COPY_HOST_PTR, hostbuf=w_contig)
+            buf_oi = cl.Buffer(self._ctx, mf.WRITE_ONLY, size=out_int.nbytes)
+            buf_ov = cl.Buffer(self._ctx, mf.WRITE_ONLY, size=out_var.nbytes)
+            self._kernel(
+                self._queue,
+                (n_curves,),
+                None,
+                buf_i,
+                buf_s,
+                buf_w,
+                buf_oi,
+                buf_ov,
+                np.int64(n_q),
+                np.int32(has_sigma),
+            )
+            cl.enqueue_copy(self._queue, out_int, buf_oi, is_blocking=False)
+            cl.enqueue_copy(self._queue, out_var, buf_ov, is_blocking=True)
+        stds = np.where(np.isfinite(out_var), np.sqrt(np.maximum(out_var, 0.0)), np.nan)
+        return out_int, stds
+
+
+_OPENCL_POROD_CACHE_LOCK = threading.RLock()
+_OPENCL_POROD_CACHE_MAX = 16
+_OPENCL_POROD_CACHE: dict[tuple[int, int], _OpenCLPorodExecutor] = {}
+
+
+def _clear_opencl_porod_cache() -> None:
+    with _OPENCL_POROD_CACHE_LOCK:
+        _OPENCL_POROD_CACHE.clear()
+
+
+_register_cache_clear_hook(_clear_opencl_porod_cache)
+
+
+def _get_opencl_porod_executor(target: tuple[int, int]) -> _OpenCLPorodExecutor:
+    with _OPENCL_POROD_CACHE_LOCK:
+        executor = _OPENCL_POROD_CACHE.get(target)
+        if executor is None:
+            if len(_OPENCL_POROD_CACHE) >= _OPENCL_POROD_CACHE_MAX:
+                _OPENCL_POROD_CACHE.pop(next(iter(_OPENCL_POROD_CACHE)))
+            executor = _OpenCLPorodExecutor(target)
+            _OPENCL_POROD_CACHE[target] = executor
+        return executor
 
 
 def _resolve_intensity_provenance(
@@ -246,18 +340,12 @@ def _eval_batch_gpu_cupy(
     import cupy as cp
 
     with cp.cuda.Device(device_index):
-        wq2_g = cp.asarray(wq2, dtype=cp.float64)
-        i_full_g = cp.asarray(i_chunk, dtype=cp.float64)
-        if not bool(cp.all(cp.isfinite(i_full_g))):
-            raise ValueError("intensities batch contains non-finite values")
+        wq2_g = cp.asarray(np.ascontiguousarray(wq2, dtype=np.float64))
+        i_full_g = cp.asarray(np.ascontiguousarray(i_chunk, dtype=np.float64))
         i_g = i_full_g[:, win_slice]
         integrals_g = i_g @ wq2_g
         if e_chunk is not None:
-            e_full_g = cp.asarray(e_chunk, dtype=cp.float64)
-            if bool(cp.any(cp.isinf(e_full_g))) or bool(
-                cp.any(cp.isfinite(e_full_g) & (e_full_g < 0.0))
-            ):
-                raise ValueError("uncertainties must be non-negative finite or NaN")
+            e_full_g = cp.asarray(np.ascontiguousarray(e_chunk, dtype=np.float64))
             e_g = e_full_g[:, win_slice]
             any_nan = ~cp.all(cp.isfinite(e_g), axis=1)
             safe_e = cp.where(cp.isfinite(e_g), e_g, 0.0)
@@ -271,7 +359,7 @@ def _eval_batch_gpu_cupy(
         bg_out: np.ndarray | None = None
         if porod_slice is not None and q4_porod is not None:
             ip_g = i_full_g[:, porod_slice]
-            x_g = cp.asarray(q4_porod, dtype=cp.float64)
+            x_g = cp.asarray(np.ascontiguousarray(q4_porod, dtype=np.float64))
             y_g = ip_g * x_g[None, :]
             x_mean = cp.mean(x_g)
             dx = x_g - x_mean
@@ -298,52 +386,8 @@ def _eval_batch_gpu_opencl(
     i_porod: np.ndarray | None = None,
     q4_porod: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray | None, np.ndarray | None]:
-    import pyopencl as cl
-
-    plat = cl.get_platforms()[target[0]]
-    dev = plat.get_devices()[target[1]]
-    if "cl_khr_fp64" not in str(getattr(dev, "extensions", "") or ""):
-        raise RuntimeError("OpenCL device lacks cl_khr_fp64 required for Porod invariant")
-    ctx = cl.Context([dev])
-    queue = cl.CommandQueue(ctx)
-    prg = cl.Program(ctx, _OPENCL_INVARIANT_KERNEL_FP64).build()
-
-    n_curves, n_q = i_win.shape
-    mf = cl.mem_flags
-    i_contig = np.ascontiguousarray(i_win, dtype=np.float64)
-    w_contig = np.ascontiguousarray(wq2, dtype=np.float64)
-    has_sigma = 1 if e_win is not None else 0
-    s_contig = (
-        np.ascontiguousarray(e_win, dtype=np.float64)
-        if e_win is not None
-        else np.zeros((1,), dtype=np.float64)
-    )
-
-    buf_i = cl.Buffer(ctx, mf.READ_ONLY | mf.COPY_HOST_PTR, hostbuf=i_contig)
-    buf_s = cl.Buffer(ctx, mf.READ_ONLY | mf.COPY_HOST_PTR, hostbuf=s_contig)
-    buf_w = cl.Buffer(ctx, mf.READ_ONLY | mf.COPY_HOST_PTR, hostbuf=w_contig)
-    out_int = np.empty(n_curves, dtype=np.float64)
-    out_var = np.empty(n_curves, dtype=np.float64)
-    buf_oi = cl.Buffer(ctx, mf.WRITE_ONLY, size=out_int.nbytes)
-    buf_ov = cl.Buffer(ctx, mf.WRITE_ONLY, size=out_var.nbytes)
-
-    prg.kratky_weighted_batch_fp64(
-        queue,
-        (n_curves,),
-        None,
-        buf_i,
-        buf_s,
-        buf_w,
-        buf_oi,
-        buf_ov,
-        np.int32(n_q),
-        np.int32(has_sigma),
-    )
-    cl.enqueue_copy(queue, out_int, buf_oi)
-    cl.enqueue_copy(queue, out_var, buf_ov)
-    queue.finish()
-
-    stds = np.where(np.isfinite(out_var), np.sqrt(np.maximum(out_var, 0.0)), np.nan)
+    executor = _get_opencl_porod_executor(target)
+    out_int, stds = executor.execute(i_win, e_win, wq2)
     kp_out, bg_out = _eval_porod_cpu(i_porod, q4_porod)
     return out_int, stds, kp_out, bg_out
 
@@ -408,6 +452,10 @@ def compute_porod_invariant_batch(
     Executes on the discrete GPU by default (``compute="auto"`` -> CuPy FP64 -> OpenCL FP64)
     with dynamic 16 GB VRAM batch sizing and automatic OOM chunk-halving + CPU fallback.
     """
+    if not isinstance(allow_relative, bool):
+        raise ValueError("allow_relative must be a bool")
+    if not isinstance(include_porod_tail, bool):
+        raise ValueError("include_porod_tail must be a bool")
     state_str, unit_str, _ = _resolve_intensity_provenance(
         sample_profile, allow_relative=allow_relative
     )
@@ -422,6 +470,8 @@ def compute_porod_invariant_batch(
         raise ValueError(f"intensities must have shape (n_curves, {q_arr.size})")
     if i_mat.shape[0] == 0:
         raise ValueError("intensities batch must contain at least one curve")
+    if not np.all(np.isfinite(i_mat)):
+        raise ValueError("intensities batch contains non-finite values")
 
     e_mat: np.ndarray | None = None
     if uncertainties is not None:
@@ -430,6 +480,8 @@ def compute_porod_invariant_batch(
             e_mat = e_mat[None, :]
         if e_mat.shape != i_mat.shape:
             raise ValueError("uncertainties shape must match intensities")
+        if np.any(np.isinf(e_mat)) or np.any(np.isfinite(e_mat) & (e_mat < 0.0)):
+            raise ValueError("uncertainties must be non-negative finite or NaN")
 
     win = validate_q_window(q_window, name="q_window", allow_none=True)
     porod_win = validate_q_window(porod_q_window, name="porod_q_window", allow_none=True)
@@ -504,13 +556,6 @@ def compute_porod_invariant_batch(
                     )
                     backend_used = "cupy"
                 else:
-                    if not np.all(np.isfinite(i_mat[idx:end])):
-                        raise ValueError("intensities batch contains non-finite values")
-                    if e_mat is not None and (
-                        np.any(np.isinf(e_mat[idx:end]))
-                        or np.any(np.isfinite(e_mat[idx:end]) & (e_mat[idx:end] < 0.0))
-                    ):
-                        raise ValueError("uncertainties must be non-negative finite or NaN")
                     assert eff_policy.opencl_target is not None
                     c_int, c_std, c_kp, c_bg = _eval_batch_gpu_opencl(
                         i_mat[idx:end, win_slice],
@@ -529,7 +574,7 @@ def compute_porod_invariant_batch(
                 gpu_active = True
                 device_used = eff_policy.gpu_device_name
                 idx = end
-            except ValueError:
+            except _NON_FALLBACK_ERRORS:
                 raise
             except Exception as exc:
                 err_name = type(exc).__name__.lower()
@@ -550,12 +595,6 @@ def compute_porod_invariant_batch(
     if not gpu_active:
         if not use_gpu:
             fallback_reason = eff_policy.fallback_reason
-        if not np.all(np.isfinite(i_mat)):
-            raise ValueError("intensities batch contains non-finite values")
-        if e_mat is not None and (
-            np.any(np.isinf(e_mat)) or np.any(np.isfinite(e_mat) & (e_mat < 0.0))
-        ):
-            raise ValueError("uncertainties must be non-negative finite or NaN")
         integrals, stds, kp_arr, bg_arr = _eval_batch_cpu(
             i_mat[:, win_slice],
             e_mat[:, win_slice] if e_mat is not None else None,
@@ -635,10 +674,10 @@ def compute_porod_invariant(
     or ``uncertainty=None``, ``q_window_uncertainty`` and ``invariant_q_star_uncertainty``
     are ``None`` rather than an invented zero.
     """
-    if is_bool_like(allow_relative) and not isinstance(allow_relative, bool):
+    if not isinstance(allow_relative, bool):
         raise ValueError("allow_relative must be a bool")
     state_str, unit_str, kp_unit_str = _resolve_intensity_provenance(
-        sample_profile, allow_relative=bool(allow_relative)
+        sample_profile, allow_relative=allow_relative
     )
     q_clean, i_clean, e_clean = _prepare_ascending_q_profile(q, intensity, uncertainty)
     batch_res = compute_porod_invariant_batch(

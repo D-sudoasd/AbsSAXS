@@ -669,7 +669,7 @@ def test_process_sample_task_parallel_worker_avoids_tk_vars_and_writes_full_prov
         )
 
     assert all(res["row"]["Status"] == "成功" for res in results)
-    for res, stem in zip(results, ("sample_a", "sample_b")):
+    for res, stem in zip(results, ("sample_a", "sample_b"), strict=True):
         row = res["row"]
         assert row["BG_Alpha"] == pytest.approx(0.9)
         assert row["FluorescenceEnabled"] is True

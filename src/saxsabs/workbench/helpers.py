@@ -778,7 +778,7 @@ class WorkbenchScientificHelpersMixin:
             if not pairs:
                 nums = [float(x) for x in FLOAT_PATTERN.findall(norm)]
                 if len(nums) >= 2 and len(nums) % 2 == 0:
-                    pairs = list(zip(nums[::2], nums[1::2]))
+                    pairs = list(zip(nums[::2], nums[1::2], strict=True))
 
         if not pairs:
             if raw:

@@ -53,9 +53,8 @@ def test_time_gap_clustering(tmp_path):
     for i, delta_min in enumerate([0, 10, 80, 95, 200]):
         p = tmp_path / f"run_{i}.tif"
         p.touch()
-        # Force mtime
+        # Force mtime (touch updates it; we need os.utime)
         mtime = base + delta_min * 60
-        p.stat().st_mtime  # touch updates it; we need os.utime
         import os
         os.utime(p, (mtime, mtime))
         files.append(p)

@@ -928,10 +928,11 @@ class External1DTabMixin:
                 prefixes=(),
                 suffixes=(),
                 candidates=None,
+                default_cols=cols,
             ):
                 best = None
                 best_score = 0
-                for c in cols if candidates is None else candidates:
+                for c in default_cols if candidates is None else candidates:
                     if c in used:
                         continue
                     score = match_score(clean_name(c), exact, prefixes, suffixes)

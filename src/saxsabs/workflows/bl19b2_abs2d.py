@@ -684,11 +684,68 @@ def _run_bl19b2_abs2d_locked(
     preview_lock = threading.Lock()
     instrument_lock = threading.Lock()
 
+    def _prepare_sample_frame(
+        source: Path,
+        rel: Path,
+    ) -> dict[str, Any]:
+        """Capture, classify, and validate one sample frame before reduction."""
+        nonlocal instrument_ai
+        source_snapshot = capture_detector_source(source)
+        header = source_snapshot.header
+        sample = source_snapshot.image
+        frame_class = classify_sample_frame(
+            header,
+            beer_lambert_thickness=config.sample_thickness_cm is None,
+            transmission_abs_uncertainty=config.transmission_abs_uncertainty,
+        )
+        if frame_class.status != "ok":
+            return {
+                "rejected": {
+                    "kind": "rejected",
+                    "rejected_row": {
+                        "relative_path": str(rel),
+                        "kind": "sample",
+                        "status": frame_class.status,
+                        "reason": frame_class.reason,
+                    },
+                }
+            }
+        assert header.exposure_s is not None
+        assert header.monitor is not None
+        assert header.transmission is not None
+        if config.sample_thickness_cm is not None:
+            thickness = float(config.sample_thickness_cm)
+        else:
+            assert config.mu_cm_inv is not None
+            thickness = float(
+                estimate_thickness_cm(
+                    header.transmission,
+                    config.mu_cm_inv,
+                    transmission_abs_uncertainty=config.transmission_abs_uncertainty,
+                )
+            )
+        if sample.shape != dark.shape:
+            raise ValueError(f"sample shape mismatch: {sample.shape} vs dark{dark.shape}")
+        with instrument_lock:
+            if instrument_ai is None:
+                instrument_ai = run_asset_cache.get_integrator(safe_poni)
+            instrument_warnings = validate_instrument_consistency(
+                header,
+                image_shape=sample.shape,
+                integrator=instrument_ai,
+                label=str(rel),
+                reference_header=standard_instrument_header,
+            )
+        return {
+            "source_snapshot": source_snapshot,
+            "thickness": thickness,
+            "instrument_warnings": instrument_warnings,
+        }
+
     def _run_frame_entry(
         entry: tuple[int, Path, Path, OutputPaths, str],
         preloaded: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        nonlocal instrument_ai
         _idx, source, rel, paths, action = entry
         if action == "resume":
             row = _frame_qc_row_from_metadata(
@@ -739,50 +796,14 @@ def _run_bl19b2_abs2d_locked(
                 thickness = float(preloaded["thickness"])
                 instrument_warnings = preloaded["instrument_warnings"]
             else:
-                source_snapshot = capture_detector_source(source)
+                prepared = _prepare_sample_frame(source, rel)
+                if "rejected" in prepared:
+                    return prepared["rejected"]
+                source_snapshot = prepared["source_snapshot"]
                 header = source_snapshot.header
                 sample = source_snapshot.image
-                frame_class = classify_sample_frame(
-                    header,
-                    beer_lambert_thickness=config.sample_thickness_cm is None,
-                    transmission_abs_uncertainty=config.transmission_abs_uncertainty,
-                )
-                if frame_class.status != "ok":
-                    return {
-                        "kind": "rejected",
-                        "rejected_row": {
-                            "relative_path": str(rel),
-                            "kind": "sample",
-                            "status": frame_class.status,
-                            "reason": frame_class.reason,
-                        },
-                    }
-                assert header.exposure_s is not None
-                assert header.monitor is not None
-                assert header.transmission is not None
-                if config.sample_thickness_cm is not None:
-                    thickness = float(config.sample_thickness_cm)
-                else:
-                    assert config.mu_cm_inv is not None
-                    thickness = float(
-                        estimate_thickness_cm(
-                            header.transmission,
-                            config.mu_cm_inv,
-                            transmission_abs_uncertainty=config.transmission_abs_uncertainty,
-                        )
-                    )
-                if sample.shape != dark.shape:
-                    raise ValueError(f"sample shape mismatch: {sample.shape} vs dark{dark.shape}")
-                with instrument_lock:
-                    if instrument_ai is None:
-                        instrument_ai = run_asset_cache.get_integrator(safe_poni)
-                    instrument_warnings = validate_instrument_consistency(
-                        header,
-                        image_shape=sample.shape,
-                        integrator=instrument_ai,
-                        label=str(rel),
-                        reference_header=standard_instrument_header,
-                    )
+                thickness = float(prepared["thickness"])
+                instrument_warnings = prepared["instrument_warnings"]
 
             assert header.exposure_s is not None
             assert header.monitor is not None
@@ -1038,59 +1059,19 @@ def _run_bl19b2_abs2d_locked(
     def _prefetch_gpu_entry(
         entry: tuple[int, Path, Path, OutputPaths, str],
     ) -> dict[str, Any]:
-        nonlocal instrument_ai
         _idx, source, rel, _paths, action = entry
         if action == "resume":
             return {"state": "passthrough", "entry": entry}
         try:
-            source_snapshot = capture_detector_source(source)
+            prepared = _prepare_sample_frame(source, rel)
+            if "rejected" in prepared:
+                return {"state": "done", "outcome": prepared["rejected"]}
+            source_snapshot = prepared["source_snapshot"]
             header = source_snapshot.header
-            sample = source_snapshot.image
-            frame_class = classify_sample_frame(
-                header,
-                beer_lambert_thickness=config.sample_thickness_cm is None,
-                transmission_abs_uncertainty=config.transmission_abs_uncertainty,
-            )
-            if frame_class.status != "ok":
-                return {
-                    "state": "done",
-                    "outcome": {
-                        "kind": "rejected",
-                        "rejected_row": {
-                            "relative_path": str(rel),
-                            "kind": "sample",
-                            "status": frame_class.status,
-                            "reason": frame_class.reason,
-                        },
-                    },
-                }
             assert header.exposure_s is not None
             assert header.monitor is not None
             assert header.transmission is not None
             assert dark_header.exposure_s is not None
-            if config.sample_thickness_cm is not None:
-                thickness = float(config.sample_thickness_cm)
-            else:
-                assert config.mu_cm_inv is not None
-                thickness = float(
-                    estimate_thickness_cm(
-                        header.transmission,
-                        config.mu_cm_inv,
-                        transmission_abs_uncertainty=config.transmission_abs_uncertainty,
-                    )
-                )
-            if sample.shape != dark.shape:
-                raise ValueError(f"sample shape mismatch: {sample.shape} vs dark{dark.shape}")
-            with instrument_lock:
-                if instrument_ai is None:
-                    instrument_ai = run_asset_cache.get_integrator(safe_poni)
-                instrument_warnings = validate_instrument_consistency(
-                    header,
-                    image_shape=sample.shape,
-                    integrator=instrument_ai,
-                    label=str(rel),
-                    reference_header=standard_instrument_header,
-                )
             norm_s = compute_norm_factor(
                 header.exposure_s,
                 header.monitor,
@@ -1102,8 +1083,8 @@ def _run_bl19b2_abs2d_locked(
                 "state": "ready",
                 "entry": entry,
                 "source_snapshot": source_snapshot,
-                "thickness": thickness,
-                "instrument_warnings": instrument_warnings,
+                "thickness": float(prepared["thickness"]),
+                "instrument_warnings": prepared["instrument_warnings"],
                 "norm_s": norm_s,
                 "dark_scale_s": dark_scale_s,
             }
@@ -1122,6 +1103,13 @@ def _run_bl19b2_abs2d_locked(
                     "manifest_row": {"raw_sample": str(source), **fail_row},
                 },
             }
+
+    def _finish_slot(item: dict[str, Any]) -> dict[str, Any]:
+        if item["state"] == "done":
+            return item["outcome"]
+        if item["state"] == "passthrough":
+            return _run_frame_entry(item["entry"])
+        return _run_frame_entry(item["entry"], preloaded=item)
 
     if use_gpu_reduction and len(pending_indices) > 1:
         vram_chunk = compute_vram_batch_size(
@@ -1167,13 +1155,6 @@ def _run_bl19b2_abs2d_locked(
                     except ValueError:
                         # Isolate non-finite sample failures per frame via individual execution
                         pass
-
-                def _finish_slot(item: dict[str, Any]) -> dict[str, Any]:
-                    if item["state"] == "done":
-                        return item["outcome"]
-                    if item["state"] == "passthrough":
-                        return _run_frame_entry(item["entry"])
-                    return _run_frame_entry(item["entry"], preloaded=item)
 
                 chunk_outcomes = (
                     [_finish_slot(it) for it in prefetched]
