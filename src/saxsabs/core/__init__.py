@@ -101,12 +101,21 @@ from .compute import (
     ComputePolicy,
     GPUDeviceInfo,
     PyFAIMethodResolution,
+    compute_vram_batch_size,
     detect_compute_capabilities,
+    query_gpu_vram_bytes,
+    reduce_detector_batch_gpu,
     reduce_detector_frame_gpu,
     resolve_compute_policy,
     resolve_pyfai_method,
     resolve_workers,
     run_hardware_benchmark,
+)
+from .porod_invariant import (
+    BatchPorodInvariantResult,
+    PorodInvariantResult,
+    compute_porod_invariant,
+    compute_porod_invariant_batch,
 )
 
 __all__ = [
@@ -202,10 +211,17 @@ __all__ = [
     "ComputePolicy",
     "GPUDeviceInfo",
     "PyFAIMethodResolution",
+    "compute_vram_batch_size",
     "detect_compute_capabilities",
+    "query_gpu_vram_bytes",
+    "reduce_detector_batch_gpu",
     "reduce_detector_frame_gpu",
     "resolve_compute_policy",
     "resolve_pyfai_method",
     "resolve_workers",
     "run_hardware_benchmark",
+    "BatchPorodInvariantResult",
+    "PorodInvariantResult",
+    "compute_porod_invariant",
+    "compute_porod_invariant_batch",
 ]
