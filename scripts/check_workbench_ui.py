@@ -626,7 +626,11 @@ def _verify_app(args, report):
                         _settle(root)
                         key = f"{size}-{language}-{theme}-{name}"
                         if not args.baseline_only:
-                            _check(report, key + "-layout", lambda: _check_page_layout(app, name))
+                            _check(
+                                report,
+                                key + "-layout",
+                                lambda page_name=name: _check_page_layout(app, page_name),
+                            )
                         assert (root.winfo_width(), root.winfo_height()) == tuple(
                             int(part) for part in size.split("x")
                         ), "Window did not adopt requested client dimensions."

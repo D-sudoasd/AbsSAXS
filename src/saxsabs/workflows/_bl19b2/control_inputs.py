@@ -195,7 +195,7 @@ def _required_positive_derivation_mapping(
     if not isinstance(raw, dict) or not raw:
         raise ValueError(f"thickness derivation {field_name} must be a non-empty object")
     values: dict[str, float] = {}
-    for element, value in raw.items():
+    for element in raw:
         if not isinstance(element, str) or not element.strip():
             raise ValueError(
                 f"thickness derivation {field_name} contains an invalid element key"

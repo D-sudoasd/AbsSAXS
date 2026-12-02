@@ -98,7 +98,7 @@ class TestMuRhoSingle:
         assert val > 0
 
     def test_unknown_element_raises(self):
-        with pytest.raises(Exception):
+        with pytest.raises(ValueError, match="unknown element"):
             mu_rho_single("Xx", 10.0)
 
     @pytest.mark.parametrize("bad_energy", [0.0, -1.0, float("nan"), float("inf")])

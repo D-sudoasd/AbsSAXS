@@ -358,7 +358,7 @@ def _validate_source_files(
             raise ValueError(
                 f"{path_field} must have one ordered path per {hash_field} entry"
             )
-        for index, (path, expected_hash) in enumerate(zip(paths, expected_hashes)):
+        for index, (path, expected_hash) in enumerate(zip(paths, expected_hashes, strict=True)):
             if sha256_file(path) != expected_hash:
                 raise ValueError(
                     f"{hash_field}[{index}] does not match {path_field}[{index}]"

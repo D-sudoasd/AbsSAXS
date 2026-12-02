@@ -109,7 +109,9 @@ def write_hdf5_image(
     path.parent.mkdir(parents=True, exist_ok=True)
     # Sequential full-frame delivery benefits from fewer, larger chunks. Keep
     # portable, lossless gzip and all float32/float64 values and NaN payloads.
-    chunks = tuple(min(size, limit) for size, limit in zip(image.shape, (128, 256)))
+    chunks = tuple(
+        min(size, limit) for size, limit in zip(image.shape, (128, 256), strict=True)
+    )
     with h5py.File(str(path), "w") as f:
         entry = f.create_group("entry")
         entry.attrs["NX_class"] = "NXentry"

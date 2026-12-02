@@ -3012,7 +3012,7 @@ def test_tab3_run_preloads_buffer_once_and_reports_provenance(tmp_path):
             f"# q_A^-1 {intensity_column} Error\n"
             + "\n".join(
                 f"{q:.3f} {intensity:.3f} 0.1"
-                for q, intensity in zip((0.01, 0.02, 0.03), values)
+                for q, intensity in zip((0.01, 0.02, 0.03), values, strict=True)
             )
             + "\n",
             encoding="utf-8",
@@ -3183,7 +3183,7 @@ def test_tab3_high_q_fluorescence_does_not_reuse_first_file_f0(tmp_path):
             "# q_A^-1 I_rel Error\n"
             + "\n".join(
                 f"{q:.3f} {intensity:.3f} 0.1"
-                for q, intensity in zip((0.01, 0.02, 0.03), values)
+                for q, intensity in zip((0.01, 0.02, 0.03), values, strict=True)
             )
             + "\n",
             encoding="utf-8",
@@ -4236,7 +4236,7 @@ def test_build_composite_bg_net_metadata_single_read_and_wide_q_custom_plus_wate
     i_wide = np.linspace(12.0, 4.0, 12)
     ref_curve.write_text(
         "# q_A^-1 I_abs_cm^-1\n"
-        + "\n".join(f"{qv:.6f}\t{iv:.6f}" for qv, iv in zip(q_wide, i_wide))
+        + "\n".join(f"{qv:.6f}\t{iv:.6f}" for qv, iv in zip(q_wide, i_wide, strict=True))
         + "\n",
         encoding="utf-8",
     )

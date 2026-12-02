@@ -533,7 +533,7 @@ class _WorkersAction(argparse.Action):
         option_string: str | None = None,
     ) -> None:
         setattr(namespace, self.dest, values)
-        setattr(namespace, "_workers_explicit", True)
+        namespace._workers_explicit = True
 
 
 def _effective_cli_workers(args: argparse.Namespace) -> int | str:

@@ -21,7 +21,7 @@ This module implements the unified compute backend contract for AbsSAXS:
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 import importlib.util
@@ -35,6 +35,7 @@ import threading
 import time
 from typing import Any, Iterator
 import warnings as _warnings
+import weakref
 
 import numpy as np
 
@@ -599,10 +600,56 @@ def _make_gpu_device_info(
 # Hardware & backend probing (cached, thread-safe, zero eager imports)
 # ---------------------------------------------------------------------------
 
-_CACHE_LOCK = threading.Lock()
+_CACHE_LOCK = threading.RLock()
 _CAPABILITIES_CACHE: ComputeCapabilities | None = None
 _CPU_CAPS_CACHE: ComputeCapabilities | None = None
+_PYFAI_METHOD_CACHE_MAX = 64
 _PYFAI_METHOD_CACHE: dict[tuple[int, str, tuple[int, int]], Any] = {}
+_PYFAI_AI_LOCK_GUARD = threading.Lock()
+_PYFAI_AI_LOCKS: weakref.WeakKeyDictionary[Any, threading.RLock] = weakref.WeakKeyDictionary()
+_PYFAI_AI_FALLBACK_LOCK = threading.RLock()
+_CACHE_CLEAR_HOOKS: list[Callable[[], None]] = []
+
+_NON_FALLBACK_ERRORS = (ValueError, TypeError, KeyError, IndexError, FileNotFoundError)
+
+
+def _register_cache_clear_hook(hook: Callable[[], None]) -> None:
+    """Register an internal callback invoked by :func:`clear_compute_cache`."""
+    with _CACHE_LOCK:
+        if hook not in _CACHE_CLEAR_HOOKS:
+            _CACHE_CLEAR_HOOKS.append(hook)
+
+
+def _get_pyfai_integrator_lock(ai: Any) -> threading.RLock:
+    """Return a per-integrator re-entrant lock serializing pyFAI OpenCL/CSR state."""
+    with _PYFAI_AI_LOCK_GUARD:
+        try:
+            lock = _PYFAI_AI_LOCKS.get(ai)
+            if lock is None:
+                lock = threading.RLock()
+                _PYFAI_AI_LOCKS[ai] = lock
+            return lock
+        except TypeError:
+            return _PYFAI_AI_FALLBACK_LOCK
+
+
+def _coerce_finite_scalar(name: str, value: Any) -> float:
+    if isinstance(value, (bool, np.bool_)):
+        raise ValueError(f"{name} must be finite, not bool")
+    try:
+        out = float(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"{name} must be finite, got {value!r}") from exc
+    if not math.isfinite(out):
+        raise ValueError(f"{name} must be finite")
+    return out
+
+
+def _coerce_positive_scalar(name: str, value: Any) -> float:
+    out = _coerce_finite_scalar(name, value)
+    if out <= 0.0:
+        raise ValueError(f"{name} must be finite and > 0")
+    return out
 
 
 def clear_compute_cache() -> None:
@@ -612,8 +659,11 @@ def clear_compute_cache() -> None:
         _CAPABILITIES_CACHE = None
         _CPU_CAPS_CACHE = None
         _PYFAI_METHOD_CACHE.clear()
+        hooks = tuple(_CACHE_CLEAR_HOOKS)
     with _OPENCL_CACHE_LOCK:
         _OPENCL_EXECUTOR_CACHE.clear()
+    for hook in hooks:
+        hook()
 
 
 def _detect_host_memory_mb() -> int | None:
@@ -773,7 +823,7 @@ def _probe_opencl() -> tuple[bool, str | None, tuple[GPUDeviceInfo, ...], list[s
             driver = str(getattr(dev, "driver_version", "") or "").strip() or None
             unified: bool | None = None
             try:
-                unified = bool(getattr(dev, "host_unified_memory"))
+                unified = bool(dev.host_unified_memory)
             except Exception:
                 unified = None
             vendor_id = int(getattr(dev, "vendor_id", 0) or 0) or None
@@ -1702,6 +1752,11 @@ def resolve_pyfai_method(
             if selected:
                 method_obj = Method(int(dim), split, "csr", "opencl", target)
                 with _CACHE_LOCK:
+                    if (
+                        len(_PYFAI_METHOD_CACHE) >= _PYFAI_METHOD_CACHE_MAX
+                        and cache_key not in _PYFAI_METHOD_CACHE
+                    ):
+                        _PYFAI_METHOD_CACHE.pop(next(iter(_PYFAI_METHOD_CACHE)))
                     _PYFAI_METHOD_CACHE[cache_key] = method_obj
                 return PyFAIMethodResolution(
                     method=method_obj,
@@ -1744,7 +1799,19 @@ def integrate1d_with_policy(
     policy: ComputePolicy | None = None,
     **kwargs: Any,
 ) -> tuple[Any, PyFAIMethodResolution]:
-    """Execute ``ai.integrate1d`` using resolved GPU/CPU method with automatic CPU fallback."""
+    """Execute ``ai.integrate1d`` using resolved GPU/CPU method with automatic CPU fallback.
+
+    Serializes calls per integrator instance with a re-entrant lock because ``pyFAI``
+    OpenCL CSR plans and command queues are not thread-safe under concurrent calls.
+    """
+    if isinstance(npt, (bool, np.bool_)):
+        raise ValueError("npt must be an integer >= 1, not bool")
+    npt_int = int(npt)
+    if npt_int < 1:
+        raise ValueError(f"npt must be >= 1, got {npt!r}")
+    if isinstance(image, np.ndarray) and image.size == 0:
+        raise ValueError("detector image must not be empty")
+
     resolved = resolve_pyfai_method(
         requested_method,
         compute=compute,
@@ -1757,35 +1824,41 @@ def integrate1d_with_policy(
     if resolved.method is not None:
         call_kwargs["method"] = resolved.method
 
-    try:
-        if resolved.gpu_active:
-            with _warnings.catch_warnings():
-                _warnings.filterwarnings("ignore", message="Non-empty compiler output encountered.*")
-                return ai.integrate1d(image, int(npt), **call_kwargs), resolved
-        return ai.integrate1d(image, int(npt), **call_kwargs), resolved
-    except Exception as exc:
-        if not resolved.gpu_active:
+    ai_lock = _get_pyfai_integrator_lock(ai)
+    with ai_lock:
+        try:
+            if resolved.gpu_active:
+                with _warnings.catch_warnings():
+                    _warnings.filterwarnings(
+                        "ignore", message="Non-empty compiler output encountered.*"
+                    )
+                    return ai.integrate1d(image, npt_int, **call_kwargs), resolved
+            return ai.integrate1d(image, npt_int, **call_kwargs), resolved
+        except _NON_FALLBACK_ERRORS:
             raise
-        fallback_kwargs = dict(kwargs)
-        if resolved.fallback_method is not None:
-            fallback_kwargs["method"] = resolved.fallback_method
-        result = ai.integrate1d(image, int(npt), **fallback_kwargs)
-        fallback_resolution = PyFAIMethodResolution(
-            method=resolved.fallback_method,
-            fallback_method=resolved.fallback_method,
-            backend="cpu",
-            gpu_active=False,
-            opencl_device=None,
-            device_name=None,
-            split=resolved.split,
-            method_kwargs=(
-                {"method": resolved.fallback_method}
-                if resolved.fallback_method is not None
-                else {}
-            ),
-            fallback_reason=f"pyFAI OpenCL runtime error ({exc}); fell back to CPU",
-        )
-        return result, fallback_resolution
+        except Exception as exc:
+            if not resolved.gpu_active:
+                raise
+            fallback_kwargs = dict(kwargs)
+            if resolved.fallback_method is not None:
+                fallback_kwargs["method"] = resolved.fallback_method
+            result = ai.integrate1d(image, npt_int, **fallback_kwargs)
+            fallback_resolution = PyFAIMethodResolution(
+                method=resolved.fallback_method,
+                fallback_method=resolved.fallback_method,
+                backend="cpu",
+                gpu_active=False,
+                opencl_device=None,
+                device_name=None,
+                split=resolved.split,
+                method_kwargs=(
+                    {"method": resolved.fallback_method}
+                    if resolved.fallback_method is not None
+                    else {}
+                ),
+                fallback_reason=f"pyFAI OpenCL runtime error ({exc}); fell back to CPU",
+            )
+            return result, fallback_resolution
 
 
 # ---------------------------------------------------------------------------
@@ -1803,10 +1876,10 @@ __kernel void reduce_detector_fp64(
     __global double *out,
     __global volatile int *nonfinite_flag,
     const double dark_scale_sample,
-    const double inv_norm_sample,
+    const double norm_sample,
     const double alpha,
     const double dark_scale_bg,
-    const double inv_norm_bg,
+    const double norm_bg,
     const double abs_scale,
     const int bg_mode,
     const int apply_flat,
@@ -1823,7 +1896,7 @@ __kernel void reduce_detector_fp64(
         return;
     }
 
-    double val = (s - d * dark_scale_sample) * inv_norm_sample;
+    double val = (s - d * dark_scale_sample) / norm_sample;
 
     if (bg_mode == 1) {
         double bg_n = bg_ref[i];
@@ -1840,7 +1913,7 @@ __kernel void reduce_detector_fp64(
             out[i] = NAN;
             return;
         }
-        double bg_n = (bg_raw - d * dark_scale_bg) * inv_norm_bg;
+        double bg_n = (bg_raw - d * dark_scale_bg) / norm_bg;
         val = val - alpha * bg_n;
     }
 
@@ -1895,10 +1968,10 @@ __kernel void reduce_detector_fp32(
     __global float *out,
     __global volatile int *nonfinite_flag,
     const float dark_scale_sample,
-    const float inv_norm_sample,
+    const float norm_sample,
     const float alpha,
     const float dark_scale_bg,
-    const float inv_norm_bg,
+    const float norm_bg,
     const float abs_scale,
     const int bg_mode,
     const int apply_flat,
@@ -1915,7 +1988,7 @@ __kernel void reduce_detector_fp32(
         return;
     }
 
-    float val = (s - d * dark_scale_sample) * inv_norm_sample;
+    float val = (s - d * dark_scale_sample) / norm_sample;
 
     if (bg_mode == 1) {
         float bg_n = bg_ref[i];
@@ -1932,7 +2005,7 @@ __kernel void reduce_detector_fp32(
             out[i] = NAN;
             return;
         }
-        float bg_n = (bg_raw - d * dark_scale_bg) * inv_norm_bg;
+        float bg_n = (bg_raw - d * dark_scale_bg) / norm_bg;
         val = val - alpha * bg_n;
     }
 
@@ -2015,7 +2088,7 @@ class _OpenCLReductionExecutor:
         # Cache of truly immutable (owned, write=False) reference arrays kept resident on GPU:
         # role -> (arr_ref, data_ptr, shape, dtype_str, cl.Buffer)
         self._resident_refs: dict[str, tuple[np.ndarray, int, tuple[int, ...], str, Any]] = {}
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
 
     @property
     def fp64(self) -> bool:
@@ -2051,7 +2124,7 @@ class _OpenCLReductionExecutor:
         dtype: Any,
         *,
         allow_resident: bool,
-    ) -> Any:
+    ) -> tuple[Any, np.ndarray | None]:
         cl = self._cl
         mf = cl.mem_flags
         # Keep truly immutable (owned, write=False) reference arrays resident on the GPU
@@ -2062,6 +2135,7 @@ class _OpenCLReductionExecutor:
             and not raw_arr.flags.writeable
             and raw_arr.dtype == dtype
             and raw_arr.flags.c_contiguous
+            and raw_arr.size > 0
         ):
             cached = self._resident_refs.get(role)
             if cached is not None:
@@ -2072,7 +2146,7 @@ class _OpenCLReductionExecutor:
                     and shape == raw_arr.shape
                     and dt_str == raw_arr.dtype.str
                 ):
-                    return buf
+                    return buf, None
             buf = cl.Buffer(self._ctx, mf.READ_ONLY | mf.COPY_HOST_PTR, hostbuf=raw_arr)
             self._resident_refs[role] = (
                 raw_arr,
@@ -2081,12 +2155,13 @@ class _OpenCLReductionExecutor:
                 raw_arr.dtype.str,
                 buf,
             )
-            return buf
+            return buf, None
 
         contig = np.ascontiguousarray(raw_arr, dtype=dtype)
         buf = self._get_scratch_buf(role, contig.nbytes, mf.READ_ONLY)
         cl.enqueue_copy(self._queue, buf, contig, is_blocking=False)
-        return buf
+        # Return contig so caller retains host memory until async DMA finishes.
+        return buf, contig
 
     def execute(
         self,
@@ -2109,6 +2184,8 @@ class _OpenCLReductionExecutor:
         scalar = np.float64 if self._fp64 else np.float32
 
         n_elem = int(sample.size)
+        if n_elem == 0:
+            raise ValueError("detector image and dark must not be empty")
         out = np.empty(sample.shape, dtype=dtype)
         flag_host = np.zeros(1, dtype=np.int32)
         active_buffers = 3 + (1 if (bg_ref is not None and bg_mode != 0) else 0) + (
@@ -2119,21 +2196,29 @@ class _OpenCLReductionExecutor:
         sample_contig = np.ascontiguousarray(sample, dtype=dtype)
 
         with self._lock:
-            s_buf = self._upload_input("sample", sample_contig, dtype, allow_resident=False)
-            d_buf = self._upload_input("dark", dark, dtype, allow_resident=True)
+            host_refs: list[np.ndarray] = []
+            s_buf, s_ref = self._upload_input("sample", sample_contig, dtype, allow_resident=False)
+            if s_ref is not None:
+                host_refs.append(s_ref)
+            d_buf, d_ref = self._upload_input("dark", dark, dtype, allow_resident=True)
+            if d_ref is not None:
+                host_refs.append(d_ref)
             if bg_ref is not None and bg_mode != 0:
-                bg_buf = self._upload_input("bg", bg_ref, dtype, allow_resident=True)
+                bg_buf, bg_ref_host = self._upload_input("bg", bg_ref, dtype, allow_resident=True)
+                if bg_ref_host is not None:
+                    host_refs.append(bg_ref_host)
             else:
                 bg_buf = self._dummy_buf
             if flat is not None:
-                fl_buf = self._upload_input("flat", flat, dtype, allow_resident=True)
+                fl_buf, fl_ref = self._upload_input("flat", flat, dtype, allow_resident=True)
+                if fl_ref is not None:
+                    host_refs.append(fl_ref)
             else:
                 fl_buf = self._dummy_buf
             out_buf = self._get_scratch_buf("out", out.nbytes, mf.WRITE_ONLY)
             cl.enqueue_copy(self._queue, self._flag_buf, flag_host, is_blocking=False)
 
-            inv_norm_s = 1.0 / norm_sample
-            inv_norm_bg = (1.0 / norm_bg) if norm_bg > 0.0 else 0.0
+            eff_norm_bg_arg = norm_bg if norm_bg > 0.0 else 1.0
             self._reduce_kernel(
                 self._queue,
                 (n_elem,),
@@ -2145,10 +2230,10 @@ class _OpenCLReductionExecutor:
                 out_buf,
                 self._flag_buf,
                 scalar(dark_scale_sample),
-                scalar(inv_norm_s),
+                scalar(norm_sample),
                 scalar(alpha),
                 scalar(dark_scale_bg),
-                scalar(inv_norm_bg),
+                scalar(eff_norm_bg_arg),
                 scalar(abs_scale),
                 np.int32(bg_mode),
                 np.int32(1 if flat is not None else 0),
@@ -2156,6 +2241,8 @@ class _OpenCLReductionExecutor:
             )
             cl.enqueue_copy(self._queue, out, out_buf, is_blocking=False)
             cl.enqueue_copy(self._queue, flag_host, self._flag_buf, is_blocking=True)
+            # host_refs intentionally live until after blocking readback completes.
+            del host_refs
 
         if out.dtype != np.float64:
             out = out.astype(np.float64, copy=False)
@@ -2174,13 +2261,20 @@ class _OpenCLReductionExecutor:
         scalar = np.float64 if self._fp64 else np.float32
 
         n_elem = int(img.size)
+        if n_elem == 0:
+            return np.empty(img.shape, dtype=np.float64)
         out = np.empty(img.shape, dtype=dtype)
         self._ensure_vram_fits(out.nbytes, buffer_count=2 + (1 if flat is not None else 0))
         img_contig = np.ascontiguousarray(img, dtype=dtype)
         with self._lock:
-            s_buf = self._upload_input("sample", img_contig, dtype, allow_resident=False)
+            host_refs: list[np.ndarray] = []
+            s_buf, s_ref = self._upload_input("sample", img_contig, dtype, allow_resident=False)
+            if s_ref is not None:
+                host_refs.append(s_ref)
             if flat is not None:
-                fl_buf = self._upload_input("flat", flat, dtype, allow_resident=True)
+                fl_buf, fl_ref = self._upload_input("flat", flat, dtype, allow_resident=True)
+                if fl_ref is not None:
+                    host_refs.append(fl_ref)
             else:
                 fl_buf = self._dummy_buf
             out_buf = self._get_scratch_buf("out", out.nbytes, mf.WRITE_ONLY)
@@ -2196,13 +2290,15 @@ class _OpenCLReductionExecutor:
                 np.int64(n_elem),
             )
             cl.enqueue_copy(self._queue, out, out_buf, is_blocking=True)
+            del host_refs
 
         if out.dtype != np.float64:
             out = out.astype(np.float64, copy=False)
         return out
 
 
-_OPENCL_CACHE_LOCK = threading.Lock()
+_OPENCL_CACHE_LOCK = threading.RLock()
+_OPENCL_EXECUTOR_CACHE_MAX = 16
 _OPENCL_EXECUTOR_CACHE: dict[tuple[int, int], _OpenCLReductionExecutor] = {}
 
 
@@ -2210,6 +2306,8 @@ def _get_opencl_executor(target: tuple[int, int]) -> _OpenCLReductionExecutor:
     with _OPENCL_CACHE_LOCK:
         executor = _OPENCL_EXECUTOR_CACHE.get(target)
         if executor is None:
+            if len(_OPENCL_EXECUTOR_CACHE) >= _OPENCL_EXECUTOR_CACHE_MAX:
+                _OPENCL_EXECUTOR_CACHE.pop(next(iter(_OPENCL_EXECUTOR_CACHE)))
             executor = _OpenCLReductionExecutor(target)
             _OPENCL_EXECUTOR_CACHE[target] = executor
         return executor
@@ -2233,18 +2331,18 @@ def _reduce_cupy(
     import cupy as cp
 
     with cp.cuda.Device(device_index):
-        s_g = cp.asarray(sample, dtype=cp.float64)
-        d_g = cp.asarray(dark, dtype=cp.float64)
+        s_g = cp.asarray(np.ascontiguousarray(sample, dtype=np.float64))
+        d_g = cp.asarray(np.ascontiguousarray(dark, dtype=np.float64))
         if not bool(cp.all(cp.isfinite(s_g))) or not bool(cp.all(cp.isfinite(d_g))):
             return np.empty(0, dtype=np.float64), 1
         val = (s_g - d_g * dark_scale_sample) / norm_sample
         if bg_mode == 1 and bg_ref is not None:
-            bg_g = cp.asarray(bg_ref, dtype=cp.float64)
+            bg_g = cp.asarray(np.ascontiguousarray(bg_ref, dtype=np.float64))
             if not bool(cp.all(cp.isfinite(bg_g))):
                 return np.empty(0, dtype=np.float64), 2
             val = val - alpha * bg_g
         elif bg_mode == 2 and bg_ref is not None:
-            bg_g = cp.asarray(bg_ref, dtype=cp.float64)
+            bg_g = cp.asarray(np.ascontiguousarray(bg_ref, dtype=np.float64))
             if not bool(cp.all(cp.isfinite(bg_g))):
                 return np.empty(0, dtype=np.float64), 2
             bg_n = (bg_g - d_g * dark_scale_bg) / norm_bg
@@ -2254,7 +2352,7 @@ def _reduce_cupy(
         if not bool(cp.all(cp.isfinite(val))):
             return np.empty(0, dtype=np.float64), 4
         if flat is not None:
-            fl_g = cp.asarray(flat, dtype=cp.float64)
+            fl_g = cp.asarray(np.ascontiguousarray(flat, dtype=np.float64))
             valid = cp.isfinite(fl_g) & (fl_g > 0.0)
             val = cp.where(valid, val / cp.where(valid, fl_g, 1.0), cp.nan)
         return cp.asnumpy(val), 0
@@ -2433,29 +2531,24 @@ def reduce_detector_frame_gpu(
             raise ValueError(f"background shape mismatch: {bg_ref.shape} vs {sample_arr.shape}")
         if dark_scale_background is None or norm_background is None:
             raise ValueError("background_raw requires dark_scale_background and norm_background")
-        eff_dark_scale_bg = float(dark_scale_background)
-        eff_norm_bg = float(norm_background)
+        eff_dark_scale_bg = _coerce_finite_scalar(
+            "background dark scale", dark_scale_background
+        )
+        eff_norm_bg = _coerce_positive_scalar(
+            "background normalization factor", norm_background
+        )
         bg_mode = 2
 
-    if not math.isfinite(float(dark_scale_sample)):
-        raise ValueError("detector dark scale must be finite")
-    if not math.isfinite(float(norm_sample)) or float(norm_sample) <= 0.0:
-        raise ValueError("detector normalization factor must be finite and > 0")
-    if bg_mode == 2 and (not math.isfinite(eff_norm_bg) or eff_norm_bg <= 0.0):
-        raise ValueError("background normalization factor must be finite and > 0")
-    if not math.isfinite(float(alpha)) or float(alpha) <= 0.0:
-        raise ValueError("alpha must be finite and > 0")
+    eff_dark_scale_sample = _coerce_finite_scalar("detector dark scale", dark_scale_sample)
+    eff_norm_sample = _coerce_positive_scalar("detector normalization factor", norm_sample)
+    eff_alpha = _coerce_positive_scalar("alpha", alpha)
 
     abs_scale = 1.0
     if k_factor is not None or thickness_cm is not None:
         if k_factor is None or thickness_cm is None:
             raise ValueError("k_factor and thickness_cm must be provided together")
-        k_val = float(k_factor)
-        d_val = float(thickness_cm)
-        if not math.isfinite(k_val) or k_val <= 0.0:
-            raise ValueError("k_factor must be finite and > 0")
-        if not math.isfinite(d_val) or d_val <= 0.0:
-            raise ValueError("thickness_cm must be finite and > 0")
+        k_val = _coerce_positive_scalar("k_factor", k_factor)
+        d_val = _coerce_positive_scalar("thickness_cm", thickness_cm)
         abs_scale = k_val / d_val
 
     eff_flat: np.ndarray | None = None
@@ -2493,11 +2586,11 @@ def reduce_detector_frame_gpu(
                         sample_arr,
                         dark_arr,
                         device_index=int(eff_policy.array_device_index or 0),
-                        dark_scale_sample=float(dark_scale_sample),
-                        norm_sample=float(norm_sample),
+                        dark_scale_sample=eff_dark_scale_sample,
+                        norm_sample=eff_norm_sample,
                         bg_ref=bg_ref,
                         bg_mode=bg_mode,
-                        alpha=float(alpha),
+                        alpha=eff_alpha,
                         dark_scale_bg=eff_dark_scale_bg,
                         norm_bg=eff_norm_bg,
                         abs_scale=abs_scale,
@@ -2509,11 +2602,11 @@ def reduce_detector_frame_gpu(
                         sample_arr,
                         dark_arr,
                         device_index=int(eff_policy.array_device_index or 0),
-                        dark_scale_sample=float(dark_scale_sample),
-                        norm_sample=float(norm_sample),
+                        dark_scale_sample=eff_dark_scale_sample,
+                        norm_sample=eff_norm_sample,
                         bg_ref=bg_ref,
                         bg_mode=bg_mode,
-                        alpha=float(alpha),
+                        alpha=eff_alpha,
                         dark_scale_bg=eff_dark_scale_bg,
                         norm_bg=eff_norm_bg,
                         abs_scale=abs_scale,
@@ -2526,11 +2619,11 @@ def reduce_detector_frame_gpu(
                     out, flag = executor.execute(
                         sample_arr,
                         dark_arr,
-                        dark_scale_sample=float(dark_scale_sample),
-                        norm_sample=float(norm_sample),
+                        dark_scale_sample=eff_dark_scale_sample,
+                        norm_sample=eff_norm_sample,
                         bg_ref=bg_ref,
                         bg_mode=bg_mode,
-                        alpha=float(alpha),
+                        alpha=eff_alpha,
                         dark_scale_bg=eff_dark_scale_bg,
                         norm_bg=eff_norm_bg,
                         abs_scale=abs_scale,
@@ -2551,7 +2644,7 @@ def reduce_detector_frame_gpu(
                 if return_details:
                     return out, details
                 return (out, backend_used) if return_backend else out
-            except ValueError:
+            except _NON_FALLBACK_ERRORS:
                 raise
             except Exception as exc:
                 # Graceful fallback to NumPy CPU on any optional GPU runtime error
@@ -2566,11 +2659,11 @@ def reduce_detector_frame_gpu(
     out, _ = _reduce_numpy(
         sample_arr,
         dark_arr,
-        dark_scale_sample=float(dark_scale_sample),
-        norm_sample=float(norm_sample),
+        dark_scale_sample=eff_dark_scale_sample,
+        norm_sample=eff_norm_sample,
         bg_ref=bg_ref,
         bg_mode=bg_mode,
-        alpha=float(alpha),
+        alpha=eff_alpha,
         dark_scale_bg=eff_dark_scale_bg,
         norm_bg=eff_norm_bg,
         abs_scale=abs_scale,
@@ -2608,7 +2701,9 @@ def scale_detector_image_gpu(
     non-finite, matching ``build_absolute_detector_image`` semantics.
     """
     img = np.asarray(img_net, dtype=np.float64)
-    abs_scale = float(k_factor) / float(thickness_cm)
+    k_val = _coerce_positive_scalar("k_factor", k_factor)
+    d_val = _coerce_positive_scalar("thickness_cm", thickness_cm)
+    abs_scale = k_val / d_val
     eff_flat: np.ndarray | None = None
     if flat is not None and apply_flat:
         eff_flat = np.asarray(flat, dtype=np.float64)
@@ -2629,9 +2724,11 @@ def scale_detector_image_gpu(
                     import cupy as cp
 
                     with cp.cuda.Device(int(eff_policy.array_device_index or 0)):
-                        val = cp.asarray(img, dtype=cp.float64) * abs_scale
+                        val = (
+                            cp.asarray(np.ascontiguousarray(img, dtype=np.float64)) * abs_scale
+                        )
                         if eff_flat is not None:
-                            fl_g = cp.asarray(eff_flat, dtype=cp.float64)
+                            fl_g = cp.asarray(np.ascontiguousarray(eff_flat, dtype=np.float64))
                             valid = cp.isfinite(fl_g) & (fl_g > 0.0)
                             val = cp.where(valid, val / cp.where(valid, fl_g, 1.0), cp.nan)
                         gpu_out = cp.asnumpy(val)
@@ -2650,7 +2747,9 @@ def scale_detector_image_gpu(
                             )
                             valid = torch.isfinite(fl_t) & (fl_t > 0.0)
                             safe_fl = torch.where(valid, fl_t, torch.ones_like(fl_t))
-                            val = torch.where(valid, val / safe_fl, torch.full_like(val, float("nan")))
+                            val = torch.where(
+                                valid, val / safe_fl, torch.full_like(val, float("nan"))
+                            )
                         gpu_out = val.cpu().numpy()
                     backend_used = "torch"
                 else:
@@ -2666,6 +2765,8 @@ def scale_detector_image_gpu(
                         fallback_reason=eff_policy.fallback_reason,
                     )
                 return (gpu_out, backend_used) if return_backend else gpu_out
+            except _NON_FALLBACK_ERRORS:
+                raise
             except Exception as exc:
                 backend_used = "cpu"
                 fallback_reason = (
@@ -2713,7 +2814,7 @@ def reduce_detector_batch_gpu(
     stack = np.asarray(samples, dtype=np.float64)
     if stack.ndim == 2:
         stack = stack[None, :, :]
-    if stack.ndim != 3 or stack.shape[0] == 0:
+    if stack.ndim != 3 or stack.size == 0:
         raise ValueError("samples must be a non-empty (B, H, W) detector stack")
 
     n_frames, h, w = stack.shape
@@ -2729,18 +2830,14 @@ def reduce_detector_batch_gpu(
     if not np.all(np.isfinite(ds_arr)) or not np.all(np.isfinite(ns_arr) & (ns_arr > 0.0)):
         raise ValueError("dark_scales must be finite and norm_samples must be finite > 0")
 
-    alpha_val = float(alpha)
-    if not math.isfinite(alpha_val) or alpha_val <= 0.0:
-        raise ValueError("alpha must be finite and > 0")
+    alpha_val = _coerce_positive_scalar("alpha", alpha)
 
     abs_scales = np.ones(n_frames, dtype=np.float64)
     if k_factor is not None or thicknesses_cm is not None:
         if k_factor is None or thicknesses_cm is None:
             raise ValueError("k_factor and thicknesses_cm must be provided together")
-        k_val = float(k_factor)
+        k_val = _coerce_positive_scalar("k_factor", k_factor)
         thk_arr = np.asarray(thicknesses_cm, dtype=np.float64)
-        if not math.isfinite(k_val) or k_val <= 0.0:
-            raise ValueError("k_factor must be finite and > 0")
         if thk_arr.shape != (n_frames,) or not np.all(np.isfinite(thk_arr) & (thk_arr > 0.0)):
             raise ValueError("thicknesses_cm must be finite and > 0 for every frame")
         abs_scales = k_val / thk_arr
@@ -2805,26 +2902,32 @@ def reduce_detector_batch_gpu(
                     import cupy as cp
 
                     with cp.cuda.Device(int(eff_policy.array_device_index or 0)):
-                        s_g = cp.asarray(sub_s, dtype=cp.float64)
-                        d_g = cp.asarray(dark_arr, dtype=cp.float64)
+                        s_g = cp.asarray(np.ascontiguousarray(sub_s, dtype=np.float64))
+                        d_g = cp.asarray(np.ascontiguousarray(dark_arr, dtype=np.float64))
                         if not bool(cp.all(cp.isfinite(s_g))) or not bool(cp.all(cp.isfinite(d_g))):
                             raise ValueError("detector or dark image contains non-finite values")
-                        ds_g = cp.asarray(sub_ds[:, None, None], dtype=cp.float64)
-                        ns_g = cp.asarray(sub_ns[:, None, None], dtype=cp.float64)
+                        ds_g = cp.asarray(
+                            np.ascontiguousarray(sub_ds[:, None, None], dtype=np.float64)
+                        )
+                        ns_g = cp.asarray(
+                            np.ascontiguousarray(sub_ns[:, None, None], dtype=np.float64)
+                        )
                         sn_g = (s_g - d_g[None, :, :] * ds_g) / ns_g
                         if not bool(cp.all(cp.isfinite(sn_g))):
                             raise ValueError("normalized detector image contains non-finite values")
                         val_g = sn_g
                         if bg_arr is not None:
-                            bg_g = cp.asarray(bg_arr, dtype=cp.float64)
+                            bg_g = cp.asarray(np.ascontiguousarray(bg_arr, dtype=np.float64))
                             if not bool(cp.all(cp.isfinite(bg_g))):
                                 raise ValueError("background image contains non-finite values")
                             val_g = val_g - alpha_val * bg_g[None, :, :]
-                        val_g = val_g * cp.asarray(sub_as[:, None, None], dtype=cp.float64)
+                        val_g = val_g * cp.asarray(
+                            np.ascontiguousarray(sub_as[:, None, None], dtype=np.float64)
+                        )
                         if not bool(cp.all(cp.isfinite(val_g))):
                             raise ValueError("net detector image contains non-finite values")
                         if eff_flat is not None:
-                            fl_g = cp.asarray(eff_flat, dtype=cp.float64)
+                            fl_g = cp.asarray(np.ascontiguousarray(eff_flat, dtype=np.float64))
                             valid = cp.isfinite(fl_g) & (fl_g > 0.0)
                             safe_fl = cp.where(valid, fl_g, 1.0)[None, :, :]
                             val_g = cp.where(valid[None, :, :], val_g / safe_fl, cp.nan)
@@ -2837,28 +2940,45 @@ def reduce_detector_batch_gpu(
 
                     dev = torch.device(f"cuda:{int(eff_policy.array_device_index or 0)}")
                     with torch.no_grad():
-                        s_t = torch.as_tensor(np.ascontiguousarray(sub_s), device=dev)
-                        d_t = torch.as_tensor(np.ascontiguousarray(dark_arr), device=dev)
+                        s_t = torch.as_tensor(
+                            np.ascontiguousarray(sub_s, dtype=np.float64), device=dev
+                        )
+                        d_t = torch.as_tensor(
+                            np.ascontiguousarray(dark_arr, dtype=np.float64), device=dev
+                        )
                         if not bool(torch.isfinite(s_t).all()) or not bool(
                             torch.isfinite(d_t).all()
                         ):
                             raise ValueError("detector or dark image contains non-finite values")
-                        ds_t = torch.as_tensor(sub_ds[:, None, None], device=dev)
-                        ns_t = torch.as_tensor(sub_ns[:, None, None], device=dev)
+                        ds_t = torch.as_tensor(
+                            np.ascontiguousarray(sub_ds[:, None, None], dtype=np.float64),
+                            device=dev,
+                        )
+                        ns_t = torch.as_tensor(
+                            np.ascontiguousarray(sub_ns[:, None, None], dtype=np.float64),
+                            device=dev,
+                        )
                         sn_t = (s_t - d_t.unsqueeze(0) * ds_t) / ns_t
                         if not bool(torch.isfinite(sn_t).all()):
                             raise ValueError("normalized detector image contains non-finite values")
                         val_t = sn_t
                         if bg_arr is not None:
-                            bg_t = torch.as_tensor(np.ascontiguousarray(bg_arr), device=dev)
+                            bg_t = torch.as_tensor(
+                                np.ascontiguousarray(bg_arr, dtype=np.float64), device=dev
+                            )
                             if not bool(torch.isfinite(bg_t).all()):
                                 raise ValueError("background image contains non-finite values")
                             val_t = val_t - alpha_val * bg_t.unsqueeze(0)
-                        val_t = val_t * torch.as_tensor(sub_as[:, None, None], device=dev)
+                        val_t = val_t * torch.as_tensor(
+                            np.ascontiguousarray(sub_as[:, None, None], dtype=np.float64),
+                            device=dev,
+                        )
                         if not bool(torch.isfinite(val_t).all()):
                             raise ValueError("net detector image contains non-finite values")
                         if eff_flat is not None:
-                            fl_t = torch.as_tensor(np.ascontiguousarray(eff_flat), device=dev)
+                            fl_t = torch.as_tensor(
+                                np.ascontiguousarray(eff_flat, dtype=np.float64), device=dev
+                            )
                             valid = torch.isfinite(fl_t) & (fl_t > 0.0)
                             safe_fl = torch.where(valid, fl_t, torch.ones_like(fl_t)).unsqueeze(0)
                             val_t = torch.where(
@@ -2914,7 +3034,7 @@ def reduce_detector_batch_gpu(
                 gpu_active = True
                 device_used = eff_policy.gpu_device_name
                 idx = end
-            except ValueError:
+            except _NON_FALLBACK_ERRORS:
                 raise
             except Exception as exc:
                 err_name = type(exc).__name__.lower()
