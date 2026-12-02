@@ -43,7 +43,7 @@ ENV_GPU_DEVICE = "SAXS_GPU_DEVICE"
 ENV_WORKERS = "SAXS_WORKERS"
 
 VALID_COMPUTE_BACKENDS = ("auto", "gpu", "cuda", "opencl", "cpu")
-DEFAULT_GPU_PIXEL_THRESHOLD = 131_072  # 512 x 256 pixels; tiny synthetic arrays stay on CPU
+DEFAULT_GPU_PIXEL_THRESHOLD = 65_536  # 256 x 256 pixels; tiny synthetic arrays stay on CPU
 MAX_WORKERS_LIMIT = 32
 
 _DISCRETE_NVIDIA_TOKENS = (
@@ -416,12 +416,14 @@ def classify_gpu_device(
     *,
     compute_units: int = 0,
     host_unified_memory: bool | None = None,
+    vendor_id: int | None = None,
 ) -> tuple[bool, bool]:
     """Return ``(is_discrete, is_integrated)`` for a GPU device description.
 
-    Discrete NVIDIA GPUs (RTX/GTX/GeForce/Quadro/Tesla/NVIDIA) are always classified
-    as discrete; AMD/Intel APUs and integrated graphics (such as Ryzen ``gfx1036``,
-    ``Radeon(TM) Graphics``, and ``Intel UHD/Iris``) are classified as integrated.
+    Discrete NVIDIA GPUs (RTX/GTX/GeForce/Quadro/Tesla/NVIDIA or PCI vendor 0x10DE)
+    are always classified as discrete; AMD/Intel APUs and integrated graphics (such as
+    Ryzen ``gfx1036``, ``Radeon(TM) Graphics``, and ``Intel UHD/Iris``) are classified
+    as integrated.
     """
     combined = f"{name} {vendor} {platform_name}".lower()
     name_low = str(name or "").lower()
@@ -429,7 +431,7 @@ def classify_gpu_device(
     if _INTEGRATED_GPU_RE.search(name_low) or _INTEGRATED_GPU_RE.search(combined):
         return False, True
 
-    if any(tok in combined for tok in _DISCRETE_NVIDIA_TOKENS):
+    if vendor_id == 0x10DE or any(tok in combined for tok in _DISCRETE_NVIDIA_TOKENS):
         if "tegra" in combined or "orin" in combined:
             return False, True
         return True, False
@@ -546,6 +548,7 @@ def _make_gpu_device_info(
     cuda_compute_capability: tuple[int, int] | None = None,
     driver_version: str | None = None,
     host_unified_memory: bool | None = None,
+    vendor_id: int | None = None,
     blackwell_sm120_ready: bool | None = None,
     smoke_test_passed: bool = True,
     notes: tuple[str, ...] = (),
@@ -556,6 +559,7 @@ def _make_gpu_device_info(
         platform_name,
         compute_units=compute_units,
         host_unified_memory=host_unified_memory,
+        vendor_id=vendor_id,
     )
     score = score_gpu_device(
         name=name,
@@ -772,9 +776,10 @@ def _probe_opencl() -> tuple[bool, str | None, tuple[GPUDeviceInfo, ...], list[s
                 unified = bool(getattr(dev, "host_unified_memory"))
             except Exception:
                 unified = None
+            vendor_id = int(getattr(dev, "vendor_id", 0) or 0) or None
 
             # NVIDIA OpenCL compiles PTX/SPIR via driver JIT -> day-1 Blackwell sm_120 ready
-            is_nv = "nvidia" in f"{d_name} {vendor} {p_name}".lower()
+            is_nv = vendor_id == 0x10DE or "nvidia" in f"{d_name} {vendor} {p_name}".lower()
             notes = ("driver_jit_ptx_ready",) if is_nv else ()
             devices.append(
                 _make_gpu_device_info(
@@ -790,6 +795,7 @@ def _probe_opencl() -> tuple[bool, str | None, tuple[GPUDeviceInfo, ...], list[s
                     fp64_supported=fp64,
                     driver_version=driver,
                     host_unified_memory=unified,
+                    vendor_id=vendor_id,
                     blackwell_sm120_ready=True if is_nv else None,
                     smoke_test_passed=True,
                     notes=notes,
@@ -1125,12 +1131,15 @@ def detect_compute_capabilities(*, force_refresh: bool = False) -> ComputeCapabi
     warnings.extend(th_warn)
     pyfai_ok, pyfai_ver, pyfai_ocl = _probe_pyfai()
 
-    rec_ocl = next((d for d in ocl_devs if d.smoke_test_passed), None)
+    rec_ocl = next(
+        (d for d in ocl_devs if d.smoke_test_passed and not d.is_integrated),
+        None,
+    )
 
-    # Array compute order: cupy -> torch.cuda -> pyopencl (discrete preferred over integrated)
-    usable_cupy = [d for d in cp_devs if d.smoke_test_passed]
-    usable_torch = [d for d in th_devs if d.smoke_test_passed]
-    usable_ocl = [d for d in ocl_devs if d.smoke_test_passed]
+    # Array compute order: cupy -> torch.cuda -> pyopencl (strictly avoiding integrated GPUs)
+    usable_cupy = [d for d in cp_devs if d.smoke_test_passed and not d.is_integrated]
+    usable_torch = [d for d in th_devs if d.smoke_test_passed and not d.is_integrated]
+    usable_ocl = [d for d in ocl_devs if d.smoke_test_passed and not d.is_integrated]
 
     rec_array: GPUDeviceInfo | None = None
     for discrete_only in (True, False):
@@ -1212,6 +1221,8 @@ def normalize_gpu_device_selector(gpu_device: str | None = None) -> str:
 def _match_device(
     devices: tuple[GPUDeviceInfo, ...] | list[GPUDeviceInfo],
     selector: str,
+    *,
+    allow_integrated_auto: bool = False,
 ) -> GPUDeviceInfo | None:
     usable = [d for d in rank_gpu_devices(list(devices)) if d.smoke_test_passed]
     if not usable:
@@ -1219,7 +1230,9 @@ def _match_device(
     sel = selector.strip()
     sel_low = sel.lower()
     if not sel or sel_low == "auto":
-        return usable[0]
+        if allow_integrated_auto:
+            return usable[0]
+        return next((d for d in usable if not d.is_integrated), None)
 
     # Exact "<platform>:<device>" OpenCL match
     plat_dev_match = re.fullmatch(r"(\d+)\s*:\s*(\d+)", sel)
@@ -1480,6 +1493,70 @@ def resolve_workers(
         item_count = max(1, int(n_items))
         target = min(target, item_count)
     return max(1, min(target, limit))
+
+
+def query_gpu_vram_bytes(
+    policy: ComputePolicy | None = None,
+    *,
+    compute: str | None = None,
+    gpu_device: str | None = None,
+) -> tuple[int, int]:
+    """Return ``(free_bytes, total_bytes)`` for the active discrete GPU (0, 0 if CPU)."""
+    eff_policy = (
+        policy
+        if policy is not None
+        else resolve_compute_policy(compute, gpu_device=gpu_device)
+    )
+    if not eff_policy.gpu_active:
+        return 0, 0
+
+    dev_idx = int(eff_policy.array_device_index or 0)
+    if eff_policy.array_backend == "cupy":
+        try:
+            import cupy as cp
+
+            with cp.cuda.Device(dev_idx):
+                free_b, total_b = cp.cuda.runtime.memGetInfo()
+                return int(free_b), int(total_b)
+        except Exception:
+            pass
+    elif eff_policy.array_backend == "torch":
+        try:
+            import torch
+
+            free_b, total_b = torch.cuda.mem_get_info(dev_idx)
+            return int(free_b), int(total_b)
+        except Exception:
+            pass
+
+    for dev in eff_policy.capabilities.all_gpu_devices():
+        if dev.is_discrete and not dev.is_integrated and dev.memory_mb > 0:
+            if eff_policy.gpu_device_id is None or dev.device_id == eff_policy.gpu_device_id:
+                total_b = int(dev.memory_mb) * 1024 * 1024
+                return int(total_b * 0.8), total_b
+    return 0, 0
+
+
+def compute_vram_batch_size(
+    elements_per_item: int,
+    *,
+    bytes_per_element: int = 32,
+    utilization: float = 0.65,
+    max_batch: int = 64,
+    policy: ComputePolicy | None = None,
+) -> int:
+    """Size a GPU frame/spectrum batch dynamically from queried 16 GB+ discrete VRAM."""
+    elems = max(1, int(elements_per_item))
+    bpe = max(8, int(bytes_per_element))
+    cap = max(1, int(max_batch))
+    util = min(0.85, max(0.10, float(utilization)))
+    free_b, total_b = query_gpu_vram_bytes(policy)
+    avail_b = free_b if free_b > 0 else total_b
+    if avail_b <= 0:
+        return min(8, cap)
+    budget_b = int(avail_b * util)
+    per_item_b = elems * bpe
+    return max(1, min(cap, budget_b // max(1, per_item_b)))
 
 
 @contextmanager
@@ -2307,6 +2384,8 @@ def reduce_detector_frame_gpu(
     alpha: float = 1.0,
     k_factor: float | None = None,
     thickness_cm: float | None = None,
+    mask: np.ndarray | None = None,
+    masked_fill: float | None = None,
     flat: np.ndarray | None = None,
     apply_flat: bool = True,
     compute: str | None = None,
@@ -2385,6 +2464,18 @@ def reduce_detector_frame_gpu(
         if eff_flat.shape != sample_arr.shape:
             raise ValueError(f"flat shape mismatch: {eff_flat.shape} vs {sample_arr.shape}")
 
+    mask_bool: np.ndarray | None = None
+    if mask is not None:
+        mask_raw = np.asarray(mask)
+        if mask_raw.shape != sample_arr.shape:
+            raise ValueError(f"mask shape mismatch: {mask_raw.shape} vs {sample_arr.shape}")
+        mask_bool = mask_raw != 0
+        if np.any(mask_bool):
+            sample_arr = np.where(mask_bool, 0.0, sample_arr)
+            dark_arr = np.where(mask_bool, 0.0, dark_arr)
+            if bg_ref is not None:
+                bg_ref = np.where(mask_bool, 0.0, bg_ref)
+
     use_gpu_threshold = max(0, int(min_pixels))
     backend_used = "cpu"
     device_used: str | None = None
@@ -2448,6 +2539,8 @@ def reduce_detector_frame_gpu(
                     backend_used = "opencl"
                 if flag != 0:
                     _raise_for_nonfinite_flag(flag, sample_arr, dark_arr, bg_mode)
+                if mask_bool is not None and masked_fill is not None:
+                    out = np.where(mask_bool, float(masked_fill), out)
                 device_used = eff_policy.gpu_device_name
                 details = ArrayExecutionDetails(
                     backend=backend_used,
@@ -2483,6 +2576,8 @@ def reduce_detector_frame_gpu(
         abs_scale=abs_scale,
         flat=eff_flat,
     )
+    if mask_bool is not None and masked_fill is not None:
+        out = np.where(mask_bool, float(masked_fill), out)
     if return_details:
         return out, ArrayExecutionDetails(
             backend=backend_used,
@@ -2592,6 +2687,289 @@ def scale_detector_image_gpu(
             fallback_reason=fallback_reason,
         )
     return (out, "cpu") if return_backend else out
+
+
+def reduce_detector_batch_gpu(
+    samples: Sequence[np.ndarray] | np.ndarray,
+    dark: np.ndarray,
+    *,
+    dark_scales: Sequence[float] | np.ndarray,
+    norm_samples: Sequence[float] | np.ndarray,
+    background_normed: np.ndarray | None = None,
+    alpha: float = 1.0,
+    k_factor: float | None = None,
+    thicknesses_cm: Sequence[float] | np.ndarray | None = None,
+    mask: np.ndarray | None = None,
+    masked_fill: float | None = None,
+    flat: np.ndarray | None = None,
+    apply_flat: bool = True,
+    return_sample_normed: bool = False,
+    compute: str | None = None,
+    gpu_device: str | None = None,
+    policy: ComputePolicy | None = None,
+    min_pixels: int = DEFAULT_GPU_PIXEL_THRESHOLD,
+) -> tuple[np.ndarray, ArrayExecutionDetails] | tuple[np.ndarray, np.ndarray, ArrayExecutionDetails]:
+    """VRAM-batched (B, H, W) 2D detector reduction with OOM chunk-halving & CPU fallback."""
+    stack = np.asarray(samples, dtype=np.float64)
+    if stack.ndim == 2:
+        stack = stack[None, :, :]
+    if stack.ndim != 3 or stack.shape[0] == 0:
+        raise ValueError("samples must be a non-empty (B, H, W) detector stack")
+
+    n_frames, h, w = stack.shape
+    frame_shape = (h, w)
+    dark_arr = np.asarray(dark, dtype=np.float64)
+    if dark_arr.shape != frame_shape:
+        raise ValueError(f"dark shape mismatch: {dark_arr.shape} vs {frame_shape}")
+
+    ds_arr = np.asarray(dark_scales, dtype=np.float64)
+    ns_arr = np.asarray(norm_samples, dtype=np.float64)
+    if ds_arr.shape != (n_frames,) or ns_arr.shape != (n_frames,):
+        raise ValueError("dark_scales and norm_samples must have length equal to n_frames")
+    if not np.all(np.isfinite(ds_arr)) or not np.all(np.isfinite(ns_arr) & (ns_arr > 0.0)):
+        raise ValueError("dark_scales must be finite and norm_samples must be finite > 0")
+
+    alpha_val = float(alpha)
+    if not math.isfinite(alpha_val) or alpha_val <= 0.0:
+        raise ValueError("alpha must be finite and > 0")
+
+    abs_scales = np.ones(n_frames, dtype=np.float64)
+    if k_factor is not None or thicknesses_cm is not None:
+        if k_factor is None or thicknesses_cm is None:
+            raise ValueError("k_factor and thicknesses_cm must be provided together")
+        k_val = float(k_factor)
+        thk_arr = np.asarray(thicknesses_cm, dtype=np.float64)
+        if not math.isfinite(k_val) or k_val <= 0.0:
+            raise ValueError("k_factor must be finite and > 0")
+        if thk_arr.shape != (n_frames,) or not np.all(np.isfinite(thk_arr) & (thk_arr > 0.0)):
+            raise ValueError("thicknesses_cm must be finite and > 0 for every frame")
+        abs_scales = k_val / thk_arr
+
+    bg_arr: np.ndarray | None = None
+    if background_normed is not None:
+        bg_arr = np.asarray(background_normed, dtype=np.float64)
+        if bg_arr.shape != frame_shape:
+            raise ValueError(f"background_normed shape mismatch: {bg_arr.shape} vs {frame_shape}")
+
+    eff_flat: np.ndarray | None = None
+    if flat is not None and apply_flat:
+        eff_flat = np.asarray(flat, dtype=np.float64)
+        if eff_flat.shape != frame_shape:
+            raise ValueError(f"flat shape mismatch: {eff_flat.shape} vs {frame_shape}")
+
+    mask_bool: np.ndarray | None = None
+    if mask is not None:
+        mask_raw = np.asarray(mask)
+        if mask_raw.shape != frame_shape:
+            raise ValueError(f"mask shape mismatch: {mask_raw.shape} vs {frame_shape}")
+        mask_bool = mask_raw != 0
+        if np.any(mask_bool):
+            stack = np.where(mask_bool[None, :, :], 0.0, stack)
+            dark_arr = np.where(mask_bool, 0.0, dark_arr)
+            if bg_arr is not None:
+                bg_arr = np.where(mask_bool, 0.0, bg_arr)
+
+    eff_policy = (
+        policy
+        if policy is not None
+        else resolve_compute_policy(compute, gpu_device=gpu_device)
+    )
+    out_abs = np.empty_like(stack, dtype=np.float64)
+    out_norm = (
+        np.empty_like(stack, dtype=np.float64) if return_sample_normed else np.empty((0, 0, 0))
+    )
+
+    backend_used = "cpu"
+    gpu_active = False
+    device_used: str | None = None
+    fallback_reason: str | None = None
+
+    if h * w >= max(0, int(min_pixels)) and eff_policy.array_backend in {"cupy", "torch", "opencl"}:
+        chunk = compute_vram_batch_size(
+            h * w,
+            bytes_per_element=40,
+            max_batch=min(n_frames, 64),
+            policy=eff_policy,
+        )
+        chunk = max(1, min(chunk, n_frames))
+        idx = 0
+        gpu_failed = False
+        while idx < n_frames:
+            end = min(n_frames, idx + chunk)
+            sub_s = stack[idx:end]
+            sub_ds = ds_arr[idx:end]
+            sub_ns = ns_arr[idx:end]
+            sub_as = abs_scales[idx:end]
+            try:
+                if eff_policy.array_backend == "cupy":
+                    import cupy as cp
+
+                    with cp.cuda.Device(int(eff_policy.array_device_index or 0)):
+                        s_g = cp.asarray(sub_s, dtype=cp.float64)
+                        d_g = cp.asarray(dark_arr, dtype=cp.float64)
+                        if not bool(cp.all(cp.isfinite(s_g))) or not bool(cp.all(cp.isfinite(d_g))):
+                            raise ValueError("detector or dark image contains non-finite values")
+                        ds_g = cp.asarray(sub_ds[:, None, None], dtype=cp.float64)
+                        ns_g = cp.asarray(sub_ns[:, None, None], dtype=cp.float64)
+                        sn_g = (s_g - d_g[None, :, :] * ds_g) / ns_g
+                        if not bool(cp.all(cp.isfinite(sn_g))):
+                            raise ValueError("normalized detector image contains non-finite values")
+                        val_g = sn_g
+                        if bg_arr is not None:
+                            bg_g = cp.asarray(bg_arr, dtype=cp.float64)
+                            if not bool(cp.all(cp.isfinite(bg_g))):
+                                raise ValueError("background image contains non-finite values")
+                            val_g = val_g - alpha_val * bg_g[None, :, :]
+                        val_g = val_g * cp.asarray(sub_as[:, None, None], dtype=cp.float64)
+                        if not bool(cp.all(cp.isfinite(val_g))):
+                            raise ValueError("net detector image contains non-finite values")
+                        if eff_flat is not None:
+                            fl_g = cp.asarray(eff_flat, dtype=cp.float64)
+                            valid = cp.isfinite(fl_g) & (fl_g > 0.0)
+                            safe_fl = cp.where(valid, fl_g, 1.0)[None, :, :]
+                            val_g = cp.where(valid[None, :, :], val_g / safe_fl, cp.nan)
+                        out_abs[idx:end] = cp.asnumpy(val_g)
+                        if return_sample_normed:
+                            out_norm[idx:end] = cp.asnumpy(sn_g)
+                    backend_used = "cupy"
+                elif eff_policy.array_backend == "torch":
+                    import torch
+
+                    dev = torch.device(f"cuda:{int(eff_policy.array_device_index or 0)}")
+                    with torch.no_grad():
+                        s_t = torch.as_tensor(np.ascontiguousarray(sub_s), device=dev)
+                        d_t = torch.as_tensor(np.ascontiguousarray(dark_arr), device=dev)
+                        if not bool(torch.isfinite(s_t).all()) or not bool(
+                            torch.isfinite(d_t).all()
+                        ):
+                            raise ValueError("detector or dark image contains non-finite values")
+                        ds_t = torch.as_tensor(sub_ds[:, None, None], device=dev)
+                        ns_t = torch.as_tensor(sub_ns[:, None, None], device=dev)
+                        sn_t = (s_t - d_t.unsqueeze(0) * ds_t) / ns_t
+                        if not bool(torch.isfinite(sn_t).all()):
+                            raise ValueError("normalized detector image contains non-finite values")
+                        val_t = sn_t
+                        if bg_arr is not None:
+                            bg_t = torch.as_tensor(np.ascontiguousarray(bg_arr), device=dev)
+                            if not bool(torch.isfinite(bg_t).all()):
+                                raise ValueError("background image contains non-finite values")
+                            val_t = val_t - alpha_val * bg_t.unsqueeze(0)
+                        val_t = val_t * torch.as_tensor(sub_as[:, None, None], device=dev)
+                        if not bool(torch.isfinite(val_t).all()):
+                            raise ValueError("net detector image contains non-finite values")
+                        if eff_flat is not None:
+                            fl_t = torch.as_tensor(np.ascontiguousarray(eff_flat), device=dev)
+                            valid = torch.isfinite(fl_t) & (fl_t > 0.0)
+                            safe_fl = torch.where(valid, fl_t, torch.ones_like(fl_t)).unsqueeze(0)
+                            val_t = torch.where(
+                                valid.unsqueeze(0),
+                                val_t / safe_fl,
+                                torch.full_like(val_t, float("nan")),
+                            )
+                        out_abs[idx:end] = val_t.cpu().numpy()
+                        if return_sample_normed:
+                            out_norm[idx:end] = sn_t.cpu().numpy()
+                    backend_used = "torch"
+                else:
+                    assert eff_policy.opencl_target is not None
+                    executor = _get_opencl_executor(eff_policy.opencl_target)
+                    for local_i in range(end - idx):
+                        fi = idx + local_i
+                        if return_sample_normed:
+                            sn_i, fl_sn = executor.execute(
+                                stack[fi],
+                                dark_arr,
+                                dark_scale_sample=float(ds_arr[fi]),
+                                norm_sample=float(ns_arr[fi]),
+                                bg_ref=None,
+                                bg_mode=0,
+                                alpha=1.0,
+                                dark_scale_bg=0.0,
+                                norm_bg=1.0,
+                                abs_scale=1.0,
+                                flat=None,
+                            )
+                            if fl_sn != 0:
+                                _raise_for_nonfinite_flag(fl_sn, stack[fi], dark_arr, 0)
+                            out_norm[fi] = sn_i
+                        abs_i, fl_abs = executor.execute(
+                            stack[fi],
+                            dark_arr,
+                            dark_scale_sample=float(ds_arr[fi]),
+                            norm_sample=float(ns_arr[fi]),
+                            bg_ref=bg_arr,
+                            bg_mode=1 if bg_arr is not None else 0,
+                            alpha=alpha_val,
+                            dark_scale_bg=0.0,
+                            norm_bg=1.0,
+                            abs_scale=float(abs_scales[fi]),
+                            flat=eff_flat,
+                        )
+                        if fl_abs != 0:
+                            _raise_for_nonfinite_flag(
+                                fl_abs, stack[fi], dark_arr, 1 if bg_arr is not None else 0
+                            )
+                        out_abs[fi] = abs_i
+                    backend_used = "opencl"
+                gpu_active = True
+                device_used = eff_policy.gpu_device_name
+                idx = end
+            except ValueError:
+                raise
+            except Exception as exc:
+                err_name = type(exc).__name__.lower()
+                if ("memory" in err_name or "outofmemory" in err_name) and chunk > 1:
+                    chunk = max(1, chunk // 2)
+                    continue
+                gpu_failed = True
+                fallback_reason = (
+                    f"batched 2D {eff_policy.array_backend} error ({exc}); fell back to CPU"
+                )
+                break
+
+        if gpu_failed:
+            backend_used = "cpu"
+            gpu_active = False
+            device_used = None
+    else:
+        fallback_reason = eff_policy.fallback_reason
+
+    if not gpu_active:
+        if not np.all(np.isfinite(stack)) or not np.all(np.isfinite(dark_arr)):
+            raise ValueError("detector or dark image contains non-finite values")
+        with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+            sn_cpu = (stack - dark_arr[None, :, :] * ds_arr[:, None, None]) / ns_arr[:, None, None]
+            if not np.all(np.isfinite(sn_cpu)):
+                raise ValueError("normalized detector image contains non-finite values")
+            val_cpu = sn_cpu
+            if bg_arr is not None:
+                if not np.all(np.isfinite(bg_arr)):
+                    raise ValueError("background image contains non-finite values")
+                val_cpu = val_cpu - alpha_val * bg_arr[None, :, :]
+            val_cpu = val_cpu * abs_scales[:, None, None]
+            if not np.all(np.isfinite(val_cpu)):
+                raise ValueError("net detector image contains non-finite values")
+            if eff_flat is not None:
+                valid = np.isfinite(eff_flat) & (eff_flat > 0.0)
+                val_cpu = np.where(valid[None, :, :], val_cpu / eff_flat[None, :, :], np.nan)
+        out_abs[:] = val_cpu
+        if return_sample_normed:
+            out_norm[:] = sn_cpu
+
+    if mask_bool is not None and masked_fill is not None:
+        out_abs = np.where(mask_bool[None, :, :], float(masked_fill), out_abs)
+        if return_sample_normed:
+            out_norm = np.where(mask_bool[None, :, :], float(masked_fill), out_norm)
+
+    details = ArrayExecutionDetails(
+        backend=backend_used,
+        gpu_active=gpu_active,
+        device_name=device_used,
+        fallback_reason=fallback_reason if not gpu_active else eff_policy.fallback_reason,
+    )
+    if return_sample_normed:
+        return out_abs, out_norm, details
+    return out_abs, details
 
 
 # ---------------------------------------------------------------------------
@@ -2815,12 +3193,15 @@ __all__ = [
     "blas_thread_guard",
     "classify_gpu_device",
     "clear_compute_cache",
+    "compute_vram_batch_size",
     "detect_compute_capabilities",
     "integrate1d_with_policy",
     "normalize_compute_backend",
     "normalize_gpu_device_selector",
     "parse_workers_arg",
+    "query_gpu_vram_bytes",
     "rank_gpu_devices",
+    "reduce_detector_batch_gpu",
     "reduce_detector_frame_gpu",
     "resolve_compute_policy",
     "resolve_pyfai_method",

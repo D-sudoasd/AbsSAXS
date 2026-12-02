@@ -1487,3 +1487,184 @@ def test_workbench_default_workers_and_integrate1d_sector_use_compute_policy(
     assert len(metas2) == 2
     assert len(policy_calls) == 3
     np.testing.assert_allclose(res2.intensity, [4.0, 5.0, 6.0])
+
+
+# ---------------------------------------------------------------------------
+# 6. Round-3 GPU default acceleration: gfx1036 avoidance, VRAM batching, & Porod invariant
+# ---------------------------------------------------------------------------
+
+
+def test_auto_policy_strictly_avoids_sole_integrated_gfx1036_and_honors_pci_vendor_id():
+    # Even if ONLY AMD gfx1036 (36 GiB shared RAM, 1 CU) is present, auto MUST NOT select it!
+    sole_igpu = compute_mod._make_gpu_device_info(
+        backend="opencl",
+        device_id="0:0",
+        name="gfx1036",
+        vendor="Advanced Micro Devices, Inc.",
+        platform_name="AMD Accelerated Parallel Processing",
+        platform_index=0,
+        device_index=0,
+        compute_units=1,
+        memory_mb=36899,
+        fp64_supported=True,
+        host_unified_memory=True,
+    )
+    caps_igpu_only = ComputeCapabilities(
+        **{
+            **_make_caps(opencl_devices=(sole_igpu,)).__dict__,
+            "recommended_gpu": None,
+            "recommended_opencl_device": None,
+            "recommended_array_device": None,
+        }
+    )
+    pol_auto = resolve_compute_policy("auto", capabilities=caps_igpu_only)
+    assert pol_auto.gpu_active is False
+    assert pol_auto.effective_backend == "cpu"
+    assert pol_auto.opencl_target is None
+
+    # PCI vendor_id == 0x10DE is classified as discrete NVIDIA even with minimal vendor text
+    assert classify_gpu_device("Generic Graphics Device", vendor_id=0x10DE) == (True, False)
+
+
+def test_vram_batch_sizing_and_batched_masked_2d_reduction_gpu_vs_cpu_parity():
+    from saxsabs import compute_vram_batch_size, query_gpu_vram_bytes, reduce_detector_batch_gpu
+
+    pol_auto = resolve_compute_policy("auto")
+    free_b, total_b = query_gpu_vram_bytes(pol_auto)
+    if pol_auto.gpu_active:
+        assert total_b > 0
+    batch_sz = compute_vram_batch_size(512 * 512, bytes_per_element=40, max_batch=32, policy=pol_auto)
+    assert 1 <= batch_sz <= 32
+
+    rng = np.random.default_rng(202612)
+    stack = rng.uniform(80.0, 1200.0, size=(4, 256, 256)).astype(np.float64)
+    dark = rng.uniform(1.0, 4.0, size=(256, 256)).astype(np.float64)
+    bg_norm = rng.uniform(0.002, 0.015, size=(256, 256)).astype(np.float64)
+    mask = np.zeros((256, 256), dtype=np.uint8)
+    mask[0:4, 0:4] = 1
+    # Inject hot/NaN masked pixels: masked pixels must not fail closed and must be filled cleanly
+    stack_masked = stack.copy()
+    stack_masked[:, 0:2, 0:2] = np.nan
+
+    abs_cpu, norm_cpu, det_cpu = reduce_detector_batch_gpu(
+        stack_masked,
+        dark,
+        dark_scales=[1.0, 1.2, 0.8, 1.5],
+        norm_samples=[500.0, 520.0, 480.0, 510.0],
+        background_normed=bg_norm,
+        alpha=0.98,
+        k_factor=2.4,
+        thicknesses_cm=[0.10, 0.11, 0.09, 0.12],
+        mask=mask,
+        masked_fill=np.nan,
+        return_sample_normed=True,
+        compute="cpu",
+        min_pixels=0,
+    )
+    abs_gpu, norm_gpu, det_gpu = reduce_detector_batch_gpu(
+        stack_masked,
+        dark,
+        dark_scales=[1.0, 1.2, 0.8, 1.5],
+        norm_samples=[500.0, 520.0, 480.0, 510.0],
+        background_normed=bg_norm,
+        alpha=0.98,
+        k_factor=2.4,
+        thicknesses_cm=[0.10, 0.11, 0.09, 0.12],
+        mask=mask,
+        masked_fill=np.nan,
+        return_sample_normed=True,
+        compute="auto",
+        min_pixels=0,
+    )
+    assert det_cpu.backend == "cpu"
+    if pol_auto.array_backend != "cpu":
+        assert det_gpu.gpu_active is True
+        assert det_gpu.backend in {"cupy", "torch", "opencl"}
+        assert "gfx1036" not in (det_gpu.device_name or "").lower()
+    np.testing.assert_allclose(abs_gpu, abs_cpu, rtol=1e-11, atol=1e-11, equal_nan=True)
+    np.testing.assert_allclose(norm_gpu, norm_cpu, rtol=1e-11, atol=1e-11, equal_nan=True)
+    assert np.all(np.isnan(abs_gpu[:, 0:4, 0:4]))
+
+
+def test_porod_invariant_gpu_vs_cpu_parity_missingness_and_tail_analysis():
+    from saxsabs import compute_porod_invariant, compute_porod_invariant_batch
+
+    q = np.linspace(0.01, 0.50, 2000, dtype=np.float64)
+    kp_true = 1.2e-4
+    bg_true = 0.015
+    # Analytic Porod-dominated curve I(q) = kp / q^4 + bg at high q, smooth Guinier rolloff at low q
+    i_curve = kp_true / np.power(np.hypot(q, 0.03), 4) + bg_true
+    err_curve = 0.01 * i_curve
+    abs_meta = {"intensity_state": "absolute_cm^-1", "intensity_unit": "1/cm"}
+
+    res_cpu = compute_porod_invariant(
+        q,
+        i_curve,
+        err_curve,
+        sample_profile=abs_meta,
+        q_window=(0.01, 0.50),
+        porod_q_window=(0.30, 0.50),
+        include_porod_tail=True,
+        compute="cpu",
+    )
+    res_gpu = compute_porod_invariant(
+        q,
+        i_curve,
+        err_curve,
+        sample_profile=abs_meta,
+        q_window=(0.01, 0.50),
+        porod_q_window=(0.30, 0.50),
+        include_porod_tail=True,
+        compute="auto",
+        min_points_for_gpu=64,
+    )
+    assert res_cpu.compute_backend == "cpu"
+    pol = resolve_compute_policy("auto")
+    if pol.array_backend in {"cupy", "opencl"}:
+        assert res_gpu.gpu_active is True
+        assert res_gpu.compute_backend in {"cupy", "opencl"}
+        assert "gfx1036" not in (res_gpu.gpu_device or "").lower()
+
+    assert res_gpu.q_window_integral == pytest.approx(res_cpu.q_window_integral, rel=1e-12)
+    assert res_gpu.q_window_uncertainty == pytest.approx(res_cpu.q_window_uncertainty, rel=1e-12)
+    assert res_gpu.invariant_q_star == pytest.approx(res_cpu.invariant_q_star, rel=1e-12)
+    assert res_gpu.porod_constant == pytest.approx(res_cpu.porod_constant, rel=1e-11)
+    assert res_gpu.porod_background == pytest.approx(bg_true, rel=2e-2)
+    assert res_gpu.total_integral is not None and res_gpu.total_integral > res_gpu.q_window_integral
+    assert res_gpu.specific_surface_cm_inv is not None and res_gpu.specific_surface_cm_inv > 0
+
+    # Missing uncertainty stays explicitly None (never fabricated as zero)
+    err_partial = err_curve.copy()
+    err_partial[100] = np.nan
+    res_missing = compute_porod_invariant(
+        q, i_curve, err_partial, sample_profile=abs_meta, compute="auto"
+    )
+    assert res_missing.q_window_uncertainty is None
+    assert res_missing.invariant_q_star_uncertainty is None
+
+    # Multi-curve batch (64 curves x 2000 q-points) GPU vs CPU parity
+    scales = np.linspace(0.5, 2.5, 64, dtype=np.float64)[:, None]
+    batch_i = scales * i_curve[None, :]
+    batch_e = scales * err_curve[None, :]
+    b_cpu = compute_porod_invariant_batch(
+        q,
+        batch_i,
+        batch_e,
+        sample_profile=abs_meta,
+        porod_q_window=(0.30, 0.50),
+        include_porod_tail=True,
+        compute="cpu",
+    )
+    b_gpu = compute_porod_invariant_batch(
+        q,
+        batch_i,
+        batch_e,
+        sample_profile=abs_meta,
+        porod_q_window=(0.30, 0.50),
+        include_porod_tail=True,
+        compute="auto",
+    )
+    np.testing.assert_allclose(b_gpu.q_window_integrals, b_cpu.q_window_integrals, rtol=1e-12)
+    np.testing.assert_allclose(b_gpu.q_window_uncertainties, b_cpu.q_window_uncertainties, rtol=1e-12)
+    assert b_gpu.porod_constants is not None and b_cpu.porod_constants is not None
+    np.testing.assert_allclose(b_gpu.porod_constants, b_cpu.porod_constants, rtol=1e-11)

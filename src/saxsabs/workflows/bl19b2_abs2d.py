@@ -27,7 +27,8 @@ from saxsabs.core.calibration_profile import CalibrationAssetCache
 from saxsabs.core.compute import (
     DEFAULT_GPU_PIXEL_THRESHOLD,
     blas_thread_guard,
-    reduce_detector_frame_gpu,
+    compute_vram_batch_size,
+    reduce_detector_batch_gpu,
     resolve_compute_policy,
     resolve_workers,
     summarize_batch_compute,
@@ -685,6 +686,7 @@ def _run_bl19b2_abs2d_locked(
 
     def _run_frame_entry(
         entry: tuple[int, Path, Path, OutputPaths, str],
+        preloaded: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         nonlocal instrument_ai
         _idx, source, rel, paths, action = entry
@@ -730,80 +732,106 @@ def _run_bl19b2_abs2d_locked(
             }
 
         try:
-            source_snapshot = capture_detector_source(source)
-            header = source_snapshot.header
-            sample = source_snapshot.image
-            frame_class = classify_sample_frame(
-                header,
-                beer_lambert_thickness=config.sample_thickness_cm is None,
-                transmission_abs_uncertainty=config.transmission_abs_uncertainty,
-            )
-            if frame_class.status != "ok":
-                return {
-                    "kind": "rejected",
-                    "rejected_row": {
-                        "relative_path": str(rel),
-                        "kind": "sample",
-                        "status": frame_class.status,
-                        "reason": frame_class.reason,
-                    },
-                }
+            if preloaded is not None:
+                source_snapshot = preloaded["source_snapshot"]
+                header = source_snapshot.header
+                sample = source_snapshot.image
+                thickness = float(preloaded["thickness"])
+                instrument_warnings = preloaded["instrument_warnings"]
+            else:
+                source_snapshot = capture_detector_source(source)
+                header = source_snapshot.header
+                sample = source_snapshot.image
+                frame_class = classify_sample_frame(
+                    header,
+                    beer_lambert_thickness=config.sample_thickness_cm is None,
+                    transmission_abs_uncertainty=config.transmission_abs_uncertainty,
+                )
+                if frame_class.status != "ok":
+                    return {
+                        "kind": "rejected",
+                        "rejected_row": {
+                            "relative_path": str(rel),
+                            "kind": "sample",
+                            "status": frame_class.status,
+                            "reason": frame_class.reason,
+                        },
+                    }
+                assert header.exposure_s is not None
+                assert header.monitor is not None
+                assert header.transmission is not None
+                if config.sample_thickness_cm is not None:
+                    thickness = float(config.sample_thickness_cm)
+                else:
+                    assert config.mu_cm_inv is not None
+                    thickness = float(
+                        estimate_thickness_cm(
+                            header.transmission,
+                            config.mu_cm_inv,
+                            transmission_abs_uncertainty=config.transmission_abs_uncertainty,
+                        )
+                    )
+                if sample.shape != dark.shape:
+                    raise ValueError(f"sample shape mismatch: {sample.shape} vs dark{dark.shape}")
+                with instrument_lock:
+                    if instrument_ai is None:
+                        instrument_ai = run_asset_cache.get_integrator(safe_poni)
+                    instrument_warnings = validate_instrument_consistency(
+                        header,
+                        image_shape=sample.shape,
+                        integrator=instrument_ai,
+                        label=str(rel),
+                        reference_header=standard_instrument_header,
+                    )
+
             assert header.exposure_s is not None
             assert header.monitor is not None
             assert header.transmission is not None
-            if config.sample_thickness_cm is not None:
-                thickness = float(config.sample_thickness_cm)
-            else:
-                assert config.mu_cm_inv is not None
-                thickness = float(
-                    estimate_thickness_cm(
-                        header.transmission,
-                        config.mu_cm_inv,
-                        transmission_abs_uncertainty=config.transmission_abs_uncertainty,
-                    )
-                )
-            if sample.shape != dark.shape:
-                raise ValueError(f"sample shape mismatch: {sample.shape} vs dark{dark.shape}")
-            with instrument_lock:
-                if instrument_ai is None:
-                    instrument_ai = run_asset_cache.get_integrator(safe_poni)
-                instrument_warnings = validate_instrument_consistency(
-                    header,
-                    image_shape=sample.shape,
-                    integrator=instrument_ai,
-                    label=str(rel),
-                    reference_header=standard_instrument_header,
-                )
-
-            sample_normed, norm_s = normalize_dark_corrected_image(
-                sample,
-                dark_gpu,
-                image_exposure_s=header.exposure_s,
-                dark_exposure_s=dark_header.exposure_s,
-                monitor=header.monitor,
-                transmission=header.transmission,
-                monitor_mode=config.monitor_mode,
-                policy=compute_policy,
-            )
-            if use_gpu_reduction:
+            if preloaded is not None and "image_abs" in preloaded:
+                norm_s = float(preloaded["norm_s"])
+                sample_normed = preloaded["sample_normed"]
+                image_abs = preloaded["image_abs"]
+                frame_backend = str(preloaded["frame_backend"])
+                frame_gpu_device = preloaded["frame_gpu_device"]
+                frame_fallback_reason = preloaded["frame_fallback_reason"]
+            elif use_gpu_reduction:
                 assert dark_header.exposure_s is not None
-                image_abs, arr_details = reduce_detector_frame_gpu(
-                    sample,
+                norm_s = compute_norm_factor(
+                    header.exposure_s,
+                    header.monitor,
+                    header.transmission,
+                    config.monitor_mode,
+                )
+                dark_scale_s = float(header.exposure_s) / float(dark_header.exposure_s)
+                abs_batch, norm_batch, arr_details = reduce_detector_batch_gpu(
+                    sample[None, :, :],
                     dark_gpu,
-                    dark_scale_sample=float(header.exposure_s) / float(dark_header.exposure_s),
-                    norm_sample=norm_s,
+                    dark_scales=[dark_scale_s],
+                    norm_samples=[norm_s],
                     background_normed=bg_net_gpu,
                     alpha=config.alpha,
                     k_factor=calibration.k_factor,
-                    thickness_cm=thickness,
+                    thicknesses_cm=[thickness],
+                    return_sample_normed=True,
                     policy=compute_policy,
                     min_pixels=0,
-                    return_details=True,
                 )
+                image_abs = abs_batch[0]
+                sample_normed = norm_batch[0]
                 frame_backend = arr_details.backend
                 frame_gpu_device = arr_details.device_name if arr_details.gpu_active else None
                 frame_fallback_reason = arr_details.fallback_reason
             else:
+                sample_normed, norm_s = normalize_dark_corrected_image(
+                    sample,
+                    dark_gpu,
+                    image_exposure_s=header.exposure_s,
+                    dark_exposure_s=dark_header.exposure_s,
+                    monitor=header.monitor,
+                    transmission=header.transmission,
+                    monitor_mode=config.monitor_mode,
+                    policy=compute_policy,
+                )
                 image_abs = (sample_normed - config.alpha * bg_net) * (
                     calibration.k_factor / thickness
                 )
@@ -1007,7 +1035,153 @@ def _run_bl19b2_abs2d_locked(
                 "manifest_row": {"raw_sample": str(source), **fail_row},
             }
 
-    if eff_workers == 1 or len(frame_plan) <= 1:
+    def _prefetch_gpu_entry(
+        entry: tuple[int, Path, Path, OutputPaths, str],
+    ) -> dict[str, Any]:
+        nonlocal instrument_ai
+        _idx, source, rel, _paths, action = entry
+        if action == "resume":
+            return {"state": "passthrough", "entry": entry}
+        try:
+            source_snapshot = capture_detector_source(source)
+            header = source_snapshot.header
+            sample = source_snapshot.image
+            frame_class = classify_sample_frame(
+                header,
+                beer_lambert_thickness=config.sample_thickness_cm is None,
+                transmission_abs_uncertainty=config.transmission_abs_uncertainty,
+            )
+            if frame_class.status != "ok":
+                return {
+                    "state": "done",
+                    "outcome": {
+                        "kind": "rejected",
+                        "rejected_row": {
+                            "relative_path": str(rel),
+                            "kind": "sample",
+                            "status": frame_class.status,
+                            "reason": frame_class.reason,
+                        },
+                    },
+                }
+            assert header.exposure_s is not None
+            assert header.monitor is not None
+            assert header.transmission is not None
+            assert dark_header.exposure_s is not None
+            if config.sample_thickness_cm is not None:
+                thickness = float(config.sample_thickness_cm)
+            else:
+                assert config.mu_cm_inv is not None
+                thickness = float(
+                    estimate_thickness_cm(
+                        header.transmission,
+                        config.mu_cm_inv,
+                        transmission_abs_uncertainty=config.transmission_abs_uncertainty,
+                    )
+                )
+            if sample.shape != dark.shape:
+                raise ValueError(f"sample shape mismatch: {sample.shape} vs dark{dark.shape}")
+            with instrument_lock:
+                if instrument_ai is None:
+                    instrument_ai = run_asset_cache.get_integrator(safe_poni)
+                instrument_warnings = validate_instrument_consistency(
+                    header,
+                    image_shape=sample.shape,
+                    integrator=instrument_ai,
+                    label=str(rel),
+                    reference_header=standard_instrument_header,
+                )
+            norm_s = compute_norm_factor(
+                header.exposure_s,
+                header.monitor,
+                header.transmission,
+                config.monitor_mode,
+            )
+            dark_scale_s = float(header.exposure_s) / float(dark_header.exposure_s)
+            return {
+                "state": "ready",
+                "entry": entry,
+                "source_snapshot": source_snapshot,
+                "thickness": thickness,
+                "instrument_warnings": instrument_warnings,
+                "norm_s": norm_s,
+                "dark_scale_s": dark_scale_s,
+            }
+        except Exception as exc:
+            fail_row = {
+                "relative_path": str(rel),
+                "kind": "sample",
+                "status": "failed",
+                "reason": str(exc),
+            }
+            return {
+                "state": "done",
+                "outcome": {
+                    "kind": "failed",
+                    "rejected_row": fail_row,
+                    "manifest_row": {"raw_sample": str(source), **fail_row},
+                },
+            }
+
+    if use_gpu_reduction and len(pending_indices) > 1:
+        vram_chunk = compute_vram_batch_size(
+            dark.size,
+            bytes_per_element=40,
+            max_batch=max(4, eff_workers * 2),
+            policy=compute_policy,
+        )
+        frame_outcomes = []
+        with blas_thread_guard(1), ThreadPoolExecutor(max_workers=eff_workers) as pool:
+            for start_i in range(0, len(frame_plan), vram_chunk):
+                sub_plan = frame_plan[start_i : start_i + vram_chunk]
+                prefetched = (
+                    [_prefetch_gpu_entry(e) for e in sub_plan]
+                    if eff_workers == 1
+                    else list(pool.map(_prefetch_gpu_entry, sub_plan))
+                )
+                ready_slots = [i for i, p in enumerate(prefetched) if p["state"] == "ready"]
+                if ready_slots:
+                    ready_items = [prefetched[i] for i in ready_slots]
+                    try:
+                        abs_b, norm_b, b_details = reduce_detector_batch_gpu(
+                            [it["source_snapshot"].image for it in ready_items],
+                            dark_gpu,
+                            dark_scales=[it["dark_scale_s"] for it in ready_items],
+                            norm_samples=[it["norm_s"] for it in ready_items],
+                            background_normed=bg_net_gpu,
+                            alpha=config.alpha,
+                            k_factor=calibration.k_factor,
+                            thicknesses_cm=[it["thickness"] for it in ready_items],
+                            return_sample_normed=True,
+                            policy=compute_policy,
+                            min_pixels=0,
+                        )
+                        for b_idx, slot in enumerate(ready_slots):
+                            prefetched[slot]["image_abs"] = abs_b[b_idx]
+                            prefetched[slot]["sample_normed"] = norm_b[b_idx]
+                            prefetched[slot]["frame_backend"] = b_details.backend
+                            prefetched[slot]["frame_gpu_device"] = (
+                                b_details.device_name if b_details.gpu_active else None
+                            )
+                            prefetched[slot]["frame_fallback_reason"] = b_details.fallback_reason
+                    except ValueError:
+                        # Isolate non-finite sample failures per frame via individual execution
+                        pass
+
+                def _finish_slot(item: dict[str, Any]) -> dict[str, Any]:
+                    if item["state"] == "done":
+                        return item["outcome"]
+                    if item["state"] == "passthrough":
+                        return _run_frame_entry(item["entry"])
+                    return _run_frame_entry(item["entry"], preloaded=item)
+
+                chunk_outcomes = (
+                    [_finish_slot(it) for it in prefetched]
+                    if eff_workers == 1
+                    else list(pool.map(_finish_slot, prefetched))
+                )
+                frame_outcomes.extend(chunk_outcomes)
+    elif eff_workers == 1 or len(frame_plan) <= 1:
         frame_outcomes = [_run_frame_entry(entry) for entry in frame_plan]
     else:
         with blas_thread_guard(1), ThreadPoolExecutor(max_workers=eff_workers) as pool:

@@ -83,12 +83,21 @@ from .core.compute import (
     ComputePolicy,
     GPUDeviceInfo,
     PyFAIMethodResolution,
+    compute_vram_batch_size,
     detect_compute_capabilities,
+    query_gpu_vram_bytes,
+    reduce_detector_batch_gpu,
     reduce_detector_frame_gpu,
     resolve_compute_policy,
     resolve_pyfai_method,
     resolve_workers,
     run_hardware_benchmark,
+)
+from .core.porod_invariant import (
+    BatchPorodInvariantResult,
+    PorodInvariantResult,
+    compute_porod_invariant,
+    compute_porod_invariant_batch,
 )
 from .io.parsers import (
     parse_header_values,
@@ -218,15 +227,22 @@ __all__ = [
     "BatchRunSummary",
     "CalibrationSession",
     "SUPPORTED_1D_OUTPUT_FORMATS",
-    # GPU / multi-core compute backend
+    # GPU / multi-core compute backend & Porod invariant
     "ComputeCapabilities",
     "ComputePolicy",
     "GPUDeviceInfo",
     "PyFAIMethodResolution",
+    "compute_vram_batch_size",
     "detect_compute_capabilities",
+    "query_gpu_vram_bytes",
+    "reduce_detector_batch_gpu",
     "reduce_detector_frame_gpu",
     "resolve_compute_policy",
     "resolve_pyfai_method",
     "resolve_workers",
     "run_hardware_benchmark",
+    "BatchPorodInvariantResult",
+    "PorodInvariantResult",
+    "compute_porod_invariant",
+    "compute_porod_invariant_batch",
 ]
