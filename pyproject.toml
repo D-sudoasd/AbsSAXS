@@ -39,6 +39,9 @@ gui = [
 ]
 io = ["fabio>=2023.0"]
 hdf5 = ["h5py>=3.8"]
+# Portable pip-installable GPU extra via OpenCL (pyFAI CSR + 2D reduction/Porod).
+# Optional CUDA array acceleration (`cupy-cuda13x` for CUDA 13 or `cupy-cuda12x` for CUDA 12)
+# is probed automatically first when installed in the environment matching the host CUDA runtime.
 gpu = ["pyopencl>=2024.1"]
 bl19b2 = [
   "fabio>=2023.0",

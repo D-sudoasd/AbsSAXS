@@ -195,11 +195,28 @@ signatures, resume semantics, and optional-dependency laziness unchanged:
   `pyFAI` azimuthal integration resolves to OpenCL CSR on the selected discrete
   GPU (`Method(1, "bbox", "csr", "opencl", (platform_id, device_id))`) with
   automatic runtime fallback to CPU Cython CSR.
-- **Synthetic Pilatus-2M microbenchmark** (`py -3.11 -m saxsabs hardware --benchmark`,
-  5 warm repeats on synthetic `1679 × 1475` float64/float32 frames, Ryzen 9
-  9950X3D 16C/32T + NVIDIA GeForce GTX 1070 8 GiB, Driver 582.78, pyopencl
-  2026.1.1, pyFAI 2025.12.1; synthetic engineering benchmark, not beamline
-  acceptance):
+- **Synthetic Pilatus-2M microbenchmark — RTX 5060 Ti (`sm_120`, live current host)**
+  (`py -3 -m saxsabs hardware --benchmark --json`, 5 warm repeats on synthetic
+  `1679 × 1475` float64/float32 frames and `256 × 5500` Porod curves, Python
+  3.12.10, Ryzen 9 9950X3D 16C/32T + NVIDIA GeForce RTX 5060 Ti 16 GiB, Driver
+  621.47, CuPy 14.2.0 / CUDA 13.2 runtime, pyopencl 2026.1.5, pyFAI 2026.5.0;
+  synthetic engineering benchmark, not beamline acceptance):
+
+| Operation (synthetic Pilatus-2M / 5500-pt curves) | CPU | RTX 5060 Ti GPU | Speedup | Numerical parity vs CPU |
+|---|---:|---:|---:|---|
+| Fused 2D detector reduction (`cupy` FP64, resident static refs) | 68.36 ms/frame | 9.50 ms/frame | 7.19× | `max_abs_diff = 0.0` |
+| Fused 2D detector reduction (`opencl` FP64, resident static refs) | 68.36 ms/frame | 8.86 ms/frame | 7.71× | `max_abs_diff = 0.0` |
+| Batched 2D detector reduction (`8` frames, `cupy` FP64) | 415.73 ms/batch (51.97 ms/frame) | 56.88 ms/batch (7.11 ms/frame) | 7.31× | `max_abs_diff = 0.0` |
+| Batched 2D detector reduction (`8` frames, `opencl` FP64) | 415.73 ms/batch (51.97 ms/frame) | 87.92 ms/batch (10.99 ms/frame) | 4.73× | `max_abs_diff = 0.0` |
+| `pyFAI` CSR 1D integration (`5500` pts, `q_A^-1`, OpenCL CSR) | 55.17 ms/frame | 2.66 ms/frame | 20.77× | `I_max_diff = 3.81e-06`, `q_max_diff = 0.0` |
+| Porod invariant batch (`256 × 5500` pts + tail, `cupy` FP64) | 19.37 ms/batch | 10.25 ms/batch | 1.89× | `integral_rel_diff = 1.70e-15`, `kp_rel_diff = 6.19e-15` |
+| Porod invariant batch (`256 × 5500` pts + tail, `opencl` FP64) | 19.37 ms/batch | 21.59 ms/batch | 0.90× | `integral_rel_diff = 6.33e-15`, `kp_rel_diff = 0.0` |
+
+- **Historical GTX 1070 baseline** (prior GPU hardware: `py -3.11 -m saxsabs
+  hardware --benchmark`, 5 warm repeats on synthetic `1679 × 1475`
+  float64/float32 frames, Ryzen 9 9950X3D 16C/32T + NVIDIA GeForce GTX 1070
+  8 GiB, Driver 582.78, pyopencl 2026.1.1, pyFAI 2025.12.1; retained as
+  historical reference only):
 
 | Operation (synthetic 1679 × 1475 frame) | CPU (ms/frame) | GTX 1070 OpenCL (ms/frame) | Speedup | Numerical parity vs CPU |
 |---|---:|---:|---:|---|

@@ -2006,3 +2006,559 @@ def test_multithreaded_gpu_concurrency_reduction_porod_and_pyfai():
             assert meta_g.backend == "opencl"
             np.testing.assert_allclose(res_g.radial, res_c.radial, rtol=0.0, atol=1e-12)
             np.testing.assert_allclose(res_g.intensity, res_c.intensity, rtol=1e-4, atol=1e-3)
+
+
+def test_cupy_and_opencl_resident_ref_caching_with_mask_and_cross_backend_parity():
+    from saxsabs import reduce_detector_batch_gpu
+    from saxsabs.core.compute import clear_compute_cache, scale_detector_image_gpu
+
+    clear_compute_cache()
+    caps = detect_compute_capabilities()
+    rng = np.random.default_rng(20261207)
+    shape = (64, 64)
+
+    dark = np.ascontiguousarray(rng.uniform(0.5, 4.0, size=shape), dtype=np.float64)
+    bg_norm = np.ascontiguousarray(rng.uniform(0.002, 0.02, size=shape), dtype=np.float64)
+    flat = np.ascontiguousarray(rng.uniform(0.9, 1.1, size=shape), dtype=np.float64)
+    flat[2, 2] = 0.0
+    flat[2, 3] = np.nan
+    mask = np.zeros(shape, dtype=np.uint8)
+    mask[0:4, 0:4] = 1
+    mask[2, 2] = 1
+
+    # Inject NaN into masked pixels of immutable refs & samples to ensure mask prevents failure
+    # without creating host np.where copies that would break GPU resident caching.
+    dark[0:2, 0:2] = np.nan
+    bg_norm[0:2, 0:2] = np.nan
+    dark.setflags(write=False)
+    bg_norm.setflags(write=False)
+    flat.setflags(write=False)
+    mask.setflags(write=False)
+
+    s1 = rng.uniform(50.0, 1200.0, size=shape).astype(np.float64)
+    s2 = rng.uniform(60.0, 1400.0, size=shape).astype(np.float64)
+    s1[0:3, 0:3] = np.nan
+    s2[0:3, 0:3] = np.inf
+
+    for fill_val in (np.nan, None):
+        ref1 = reduce_detector_frame_gpu(
+            s1,
+            dark,
+            dark_scale_sample=1.2,
+            norm_sample=500.0,
+            background_normed=bg_norm,
+            alpha=0.95,
+            k_factor=2.5,
+            thickness_cm=0.1,
+            mask=mask,
+            masked_fill=fill_val,
+            flat=flat,
+            compute="cpu",
+            min_pixels=0,
+        )
+        ref2 = reduce_detector_frame_gpu(
+            s2,
+            dark,
+            dark_scale_sample=1.2,
+            norm_sample=500.0,
+            background_normed=bg_norm,
+            alpha=0.95,
+            k_factor=2.5,
+            thickness_cm=0.1,
+            mask=mask,
+            masked_fill=fill_val,
+            flat=flat,
+            compute="cpu",
+            min_pixels=0,
+        )
+
+        for mode in ("cuda", "opencl"):
+            pol = resolve_compute_policy(mode, capabilities=caps)
+            if pol.array_backend == "cpu":
+                continue
+            out1, b1 = reduce_detector_frame_gpu(
+                s1,
+                dark,
+                dark_scale_sample=1.2,
+                norm_sample=500.0,
+                background_normed=bg_norm,
+                alpha=0.95,
+                k_factor=2.5,
+                thickness_cm=0.1,
+                mask=mask,
+                masked_fill=fill_val,
+                flat=flat,
+                policy=pol,
+                min_pixels=0,
+                return_backend=True,
+            )
+            assert b1 == pol.array_backend
+            if pol.array_backend == "cupy":
+                exec_obj = compute_mod._get_cupy_executor(int(pol.array_device_index or 0))
+            else:
+                assert pol.opencl_target is not None
+                exec_obj = compute_mod._get_opencl_executor(pol.opencl_target)
+            cached_ids_1 = {
+                role: id(entry[-1]) for role, entry in exec_obj._resident_refs.items()
+            }
+            assert set(cached_ids_1.keys()) == {"dark", "bg", "flat", "mask"}
+
+            out2, b2 = reduce_detector_frame_gpu(
+                s2,
+                dark,
+                dark_scale_sample=1.2,
+                norm_sample=500.0,
+                background_normed=bg_norm,
+                alpha=0.95,
+                k_factor=2.5,
+                thickness_cm=0.1,
+                mask=mask,
+                masked_fill=fill_val,
+                flat=flat,
+                policy=pol,
+                min_pixels=0,
+                return_backend=True,
+            )
+            assert b2 == pol.array_backend
+            cached_ids_2 = {
+                role: id(entry[-1]) for role, entry in exec_obj._resident_refs.items()
+            }
+            assert cached_ids_2 == cached_ids_1
+
+            np.testing.assert_allclose(out1, ref1, rtol=1e-12, atol=1e-12, equal_nan=True)
+            np.testing.assert_allclose(out2, ref2, rtol=1e-12, atol=1e-12, equal_nan=True)
+
+    # Error isolation: masked NaN in sample + unmasked NaN in dark must attribute to dark
+    dark_unmasked_bad = np.ones(shape, dtype=np.float64)
+    dark_unmasked_bad[10, 10] = np.nan
+    for mode in ("cuda", "opencl"):
+        pol = resolve_compute_policy(mode, capabilities=caps)
+        if pol.array_backend == "cpu":
+            continue
+        with pytest.raises(ValueError, match="dark image contains non-finite"):
+            reduce_detector_frame_gpu(
+                s1,
+                dark_unmasked_bad,
+                dark_scale_sample=1.0,
+                norm_sample=100.0,
+                mask=mask,
+                policy=pol,
+                min_pixels=0,
+            )
+
+    # Batch reduction & scale parity across cupy, opencl, and cpu (including masked_fill=None)
+    stack = np.stack([s1, s2], axis=0)
+    batch_cpu, norm_cpu, _ = reduce_detector_batch_gpu(
+        stack,
+        dark,
+        dark_scales=[1.0, 1.2],
+        norm_samples=[500.0, 600.0],
+        background_normed=bg_norm,
+        alpha=0.95,
+        k_factor=2.5,
+        thicknesses_cm=[0.1, 0.12],
+        mask=mask,
+        masked_fill=None,
+        flat=flat,
+        return_sample_normed=True,
+        compute="cpu",
+        min_pixels=0,
+    )
+    scale_cpu = scale_detector_image_gpu(
+        ref1, k_factor=2.0, thickness_cm=0.2, flat=flat, compute="cpu", min_pixels=0
+    )
+    for mode in ("cuda", "opencl"):
+        pol = resolve_compute_policy(mode, capabilities=caps)
+        if pol.array_backend == "cpu":
+            continue
+        batch_g, norm_g, det_g = reduce_detector_batch_gpu(
+            stack,
+            dark,
+            dark_scales=[1.0, 1.2],
+            norm_samples=[500.0, 600.0],
+            background_normed=bg_norm,
+            alpha=0.95,
+            k_factor=2.5,
+            thicknesses_cm=[0.1, 0.12],
+            mask=mask,
+            masked_fill=None,
+            flat=flat,
+            return_sample_normed=True,
+            policy=pol,
+            min_pixels=0,
+        )
+        assert det_g.gpu_active is True
+        assert det_g.backend == pol.array_backend
+        np.testing.assert_allclose(batch_g, batch_cpu, rtol=1e-12, atol=1e-12, equal_nan=True)
+        np.testing.assert_allclose(norm_g, norm_cpu, rtol=1e-12, atol=1e-12, equal_nan=True)
+
+        scale_g, sb = scale_detector_image_gpu(
+            ref1,
+            k_factor=2.0,
+            thickness_cm=0.2,
+            flat=flat,
+            policy=pol,
+            min_pixels=0,
+            return_backend=True,
+        )
+        assert sb == pol.array_backend
+        np.testing.assert_allclose(scale_g, scale_cpu, rtol=1e-12, atol=1e-12, equal_nan=True)
+
+    clear_compute_cache()
+    assert compute_mod._OPENCL_EXECUTOR_CACHE == {}
+    assert compute_mod._CUPY_EXECUTOR_CACHE == {}
+
+
+def test_run_hardware_benchmark_reports_cpu_and_gpu_subentries():
+    from saxsabs import run_hardware_benchmark
+
+    bench_cpu = run_hardware_benchmark(
+        shape=(64, 64),
+        npt=64,
+        repeats=1,
+        batch_size=2,
+        porod_curves=8,
+        compute="cpu",
+    )
+    assert set(bench_cpu.keys()) >= {
+        "policy",
+        "detector_2d_reduction",
+        "detector_2d_batch_reduction",
+        "pyfai_integrate1d",
+        "porod_invariant_batch",
+    }
+    assert bench_cpu["detector_2d_reduction"]["gpu_backend"] == "cpu"
+    assert bench_cpu["detector_2d_reduction"]["backends"] == {}
+    assert bench_cpu["detector_2d_batch_reduction"]["gpu_backend"] == "cpu"
+    assert bench_cpu["porod_invariant_batch"]["gpu_backend"] == "cpu"
+
+    pol_auto = resolve_compute_policy("auto")
+    if pol_auto.array_backend != "cpu":
+        bench_gpu = run_hardware_benchmark(
+            shape=(64, 64),
+            npt=64,
+            repeats=1,
+            batch_size=2,
+            porod_curves=8,
+            compute="auto",
+        )
+        red = bench_gpu["detector_2d_reduction"]
+        batch_red = bench_gpu["detector_2d_batch_reduction"]
+        porod = bench_gpu["porod_invariant_batch"]
+        assert red["gpu_backend"] == pol_auto.array_backend
+        assert red["max_abs_diff"] is not None and red["max_abs_diff"] < 1e-11
+        assert batch_red["gpu_backend"] == pol_auto.array_backend
+        assert batch_red["max_abs_diff"] is not None and batch_red["max_abs_diff"] < 1e-11
+        assert porod["gpu_backend"] == pol_auto.array_backend
+        assert (
+            porod["integral_max_rel_diff"] is not None
+            and porod["integral_max_rel_diff"] < 1e-11
+        )
+        assert pol_auto.array_backend in red["backends"]
+        assert pol_auto.array_backend in batch_red["backends"]
+        assert pol_auto.array_backend in porod["backends"]
+
+
+def test_resolve_compute_policy_sets_opencl_target_even_without_pyfai_opencl(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from saxsabs import compute_porod_invariant_batch, reduce_detector_batch_gpu
+    from saxsabs.core import porod_invariant as pi_mod
+    from saxsabs.core.compute import scale_detector_image_gpu
+
+    nv_ocl = compute_mod._make_gpu_device_info(
+        backend="opencl",
+        device_id="0:0",
+        name="NVIDIA GeForce RTX 5060 Ti",
+        vendor="NVIDIA Corporation",
+        platform_name="NVIDIA CUDA",
+        platform_index=0,
+        device_index=0,
+        compute_units=36,
+        memory_mb=16283,
+        fp64_supported=True,
+    )
+    caps_no_pyfai_ocl = _make_caps(
+        opencl_devices=(nv_ocl,),
+        pyfai_available=False,
+        pyfai_opencl_available=False,
+    )
+    for req in ("auto", "gpu", "opencl", "cuda"):
+        pol = resolve_compute_policy(req, capabilities=caps_no_pyfai_ocl)
+        assert pol.gpu_active is True
+        assert pol.pyfai_backend == "cpu"
+        assert pol.array_backend == "opencl"
+        assert pol.opencl_target == (0, 0)
+
+    seen_targets: list[tuple[int, int]] = []
+
+    class _FakeOpenCLExecutor:
+        def execute(self, sample, *_args, **_kwargs):
+            return np.full_like(sample, 42.0, dtype=np.float64), 0
+
+        def execute_scale(self, img, *_args, **_kwargs):
+            return np.full_like(img, 7.0, dtype=np.float64)
+
+    class _FakeOpenCLPorodExecutor:
+        def execute(self, i_win, *_args, **_kwargs):
+            n = i_win.shape[0]
+            return np.full(n, 3.0, dtype=np.float64), np.full(n, 0.1, dtype=np.float64)
+
+    def _fake_get_ocl_exec(target: tuple[int, int]):
+        seen_targets.append(target)
+        return _FakeOpenCLExecutor()
+
+    def _fake_get_ocl_porod_exec(target: tuple[int, int]):
+        seen_targets.append(target)
+        return _FakeOpenCLPorodExecutor()
+
+    monkeypatch.setattr(compute_mod, "_get_opencl_executor", _fake_get_ocl_exec)
+    monkeypatch.setattr(pi_mod, "_get_opencl_porod_executor", _fake_get_ocl_porod_exec)
+
+    pol_ocl = resolve_compute_policy("opencl", capabilities=caps_no_pyfai_ocl)
+    arr = np.ones((4, 4), dtype=np.float64)
+    _, det_frame = reduce_detector_frame_gpu(
+        arr,
+        arr,
+        dark_scale_sample=1.0,
+        norm_sample=1.0,
+        policy=pol_ocl,
+        min_pixels=0,
+        return_details=True,
+    )
+    assert det_frame.backend == "opencl" and det_frame.gpu_active is True
+
+    _, det_scale = scale_detector_image_gpu(
+        arr,
+        k_factor=2.0,
+        thickness_cm=0.1,
+        policy=pol_ocl,
+        min_pixels=0,
+        return_details=True,
+    )
+    assert det_scale.backend == "opencl" and det_scale.gpu_active is True
+
+    _, det_batch = reduce_detector_batch_gpu(
+        arr[None, :, :],
+        arr,
+        dark_scales=[1.0],
+        norm_samples=[1.0],
+        policy=pol_ocl,
+        min_pixels=0,
+    )
+    assert det_batch.backend == "opencl" and det_batch.gpu_active is True
+
+    q = np.linspace(0.01, 0.5, 16, dtype=np.float64)
+    porod_res = compute_porod_invariant_batch(
+        q,
+        np.ones((2, 16), dtype=np.float64),
+        allow_relative=True,
+        policy=pol_ocl,
+        min_elements_for_gpu=1,
+    )
+    assert porod_res.compute_backend == "opencl" and porod_res.gpu_active is True
+    assert seen_targets == [(0, 0), (0, 0), (0, 0), (0, 0)]
+
+
+def test_explicit_backend_or_device_propagates_non_oom_errors_while_auto_falls_back(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from saxsabs import compute_porod_invariant_batch, reduce_detector_batch_gpu
+    from saxsabs.core import porod_invariant as pi_mod
+    from saxsabs.core.compute import scale_detector_image_gpu
+
+    nv_cp = compute_mod._make_gpu_device_info(
+        backend="cupy",
+        device_id="cuda:0",
+        name="NVIDIA GeForce RTX 5060 Ti",
+        vendor="NVIDIA Corporation",
+        platform_name="NVIDIA CUDA (CuPy)",
+        device_index=0,
+        compute_units=36,
+        memory_mb=16283,
+        fp64_supported=True,
+        cuda_compute_capability=(12, 0),
+        blackwell_sm120_ready=True,
+    )
+    nv_ocl = compute_mod._make_gpu_device_info(
+        backend="opencl",
+        device_id="0:0",
+        name="NVIDIA GeForce RTX 5060 Ti",
+        vendor="NVIDIA Corporation",
+        platform_name="NVIDIA CUDA",
+        platform_index=0,
+        device_index=0,
+        compute_units=36,
+        memory_mb=16283,
+        fp64_supported=True,
+    )
+    caps_both = _make_caps(cupy_devices=(nv_cp,), opencl_devices=(nv_ocl,))
+
+    def _boom(*_args, **_kwargs):
+        raise RuntimeError("CL_INVALID_KERNEL_ARGS / driver fault")
+
+    monkeypatch.setattr(compute_mod, "_get_cupy_executor", _boom)
+    monkeypatch.setattr(compute_mod, "_get_opencl_executor", _boom)
+    monkeypatch.setattr(pi_mod, "_eval_batch_gpu_cupy", _boom)
+    monkeypatch.setattr(pi_mod, "_get_opencl_porod_executor", _boom)
+
+    sample = np.full((8, 8), 20.0, dtype=np.float64)
+    dark = np.full((8, 8), 2.0, dtype=np.float64)
+    stack = np.stack([sample, sample], axis=0)
+    q = np.linspace(0.01, 0.5, 16, dtype=np.float64)
+    i_mat = np.ones((2, 16), dtype=np.float64)
+
+    # 1. Auto backend + auto device gracefully falls back to CPU
+    pol_auto = resolve_compute_policy("auto", gpu_device="auto", capabilities=caps_both)
+    out_auto, det_auto = reduce_detector_frame_gpu(
+        sample, dark, dark_scale_sample=1.0, norm_sample=2.0, policy=pol_auto, min_pixels=0, return_details=True
+    )
+    assert det_auto.backend == "cpu" and "fell back to CPU" in (det_auto.fallback_reason or "")
+    np.testing.assert_allclose(out_auto, 9.0)
+
+    _, det_scale_auto = scale_detector_image_gpu(
+        sample, k_factor=2.0, thickness_cm=0.1, policy=pol_auto, min_pixels=0, return_details=True
+    )
+    assert det_scale_auto.backend == "cpu" and "fell back to CPU" in (det_scale_auto.fallback_reason or "")
+
+    _, det_batch_auto = reduce_detector_batch_gpu(
+        stack, dark, dark_scales=[1.0, 1.0], norm_samples=[2.0, 2.0], policy=pol_auto, min_pixels=0
+    )
+    assert det_batch_auto.backend == "cpu" and "fell back to CPU" in (det_batch_auto.fallback_reason or "")
+
+    porod_auto = compute_porod_invariant_batch(
+        q, i_mat, allow_relative=True, policy=pol_auto, min_elements_for_gpu=1
+    )
+    assert porod_auto.compute_backend == "cpu" and "fell back to CPU" in (porod_auto.fallback_reason or "")
+
+    # 2. Explicit backend or explicit non-auto device MUST propagate non-OOM RuntimeError
+    explicit_policies = [
+        resolve_compute_policy("cuda", capabilities=caps_both),
+        resolve_compute_policy("opencl", capabilities=caps_both),
+        resolve_compute_policy("gpu", capabilities=caps_both),
+        resolve_compute_policy("auto", gpu_device="0:0", capabilities=caps_both),
+    ]
+    for exp_pol in explicit_policies:
+        with pytest.raises(RuntimeError, match="CL_INVALID_KERNEL_ARGS"):
+            reduce_detector_frame_gpu(
+                sample, dark, dark_scale_sample=1.0, norm_sample=2.0, policy=exp_pol, min_pixels=0
+            )
+        with pytest.raises(RuntimeError, match="CL_INVALID_KERNEL_ARGS"):
+            scale_detector_image_gpu(
+                sample, k_factor=2.0, thickness_cm=0.1, policy=exp_pol, min_pixels=0
+            )
+        with pytest.raises(RuntimeError, match="CL_INVALID_KERNEL_ARGS"):
+            reduce_detector_batch_gpu(
+                stack, dark, dark_scales=[1.0, 1.0], norm_samples=[2.0, 2.0], policy=exp_pol, min_pixels=0
+            )
+        with pytest.raises(RuntimeError, match="CL_INVALID_KERNEL_ARGS"):
+            compute_porod_invariant_batch(
+                q, i_mat, allow_relative=True, policy=exp_pol, min_elements_for_gpu=1
+            )
+
+    # 3. integrate1d_with_policy: explicit backend/device propagates non-OOM error, auto falls back
+    class _FailingOpenCLAI:
+        __module__ = "pyFAI.integrator.azimuthal"
+
+        def integrate1d(self, _img, npt, **kwargs):
+            if "opencl" in str(kwargs.get("method")).lower():
+                raise RuntimeError("CL_INVALID_KERNEL_ARGS / pyFAI fault")
+            return SimpleNamespace(radial=np.linspace(0.01, 0.5, npt), intensity=np.full(npt, 5.0))
+
+    monkeypatch.setattr(
+        compute_mod,
+        "resolve_pyfai_method",
+        lambda *_a, **_kw: compute_mod.PyFAIMethodResolution(
+            method="opencl-simulated",
+            fallback_method=("bbox", "csr", "cython"),
+            backend="opencl",
+            gpu_active=True,
+            opencl_device=(0, 0),
+            device_name="NVIDIA GeForce RTX 5060 Ti",
+        ),
+    )
+    pol_ocl_explicit = resolve_compute_policy("opencl", gpu_device="0:0", capabilities=caps_both)
+    with pytest.raises(RuntimeError, match="CL_INVALID_KERNEL_ARGS"):
+        integrate1d_with_policy(
+            _FailingOpenCLAI(),
+            np.ones((16, 16), dtype=np.float32),
+            32,
+            requested_method="csr",
+            policy=pol_ocl_explicit,
+        )
+    monkeypatch.setenv("SAXS_COMPUTE_BACKEND", "opencl")
+    with pytest.raises(RuntimeError, match="CL_INVALID_KERNEL_ARGS"):
+        integrate1d_with_policy(
+            _FailingOpenCLAI(),
+            np.ones((16, 16), dtype=np.float32),
+            32,
+            requested_method="csr",
+        )
+    monkeypatch.delenv("SAXS_COMPUTE_BACKEND", raising=False)
+
+    # 4. OOM on explicit backend still halves batch chunks cleanly and succeeds
+    OutOfMemoryError = type("OutOfMemoryError", (RuntimeError,), {})
+    seen_chunks: list[int] = []
+
+    class _ChunkHalvingCuPyExec:
+        def execute_batch(self, chunk_stack, *_args, out_abs_slice=None, **_kwargs):
+            seen_chunks.append(chunk_stack.shape[0])
+            if chunk_stack.shape[0] > 2:
+                raise OutOfMemoryError("CUDA out of memory")
+            if out_abs_slice is not None:
+                out_abs_slice[...] = 9.0
+            return 0
+
+    monkeypatch.setattr(compute_mod, "_get_cupy_executor", lambda _idx: _ChunkHalvingCuPyExec())
+    monkeypatch.setattr(compute_mod, "compute_vram_batch_size", lambda *_a, **_kw: 5)
+    stack5 = np.stack([sample] * 5, axis=0)
+    pol_cuda_explicit = resolve_compute_policy("cuda", gpu_device="cuda:0", capabilities=caps_both)
+    out5, det5 = reduce_detector_batch_gpu(
+        stack5,
+        dark,
+        dark_scales=[1.0] * 5,
+        norm_samples=[2.0] * 5,
+        policy=pol_cuda_explicit,
+        min_pixels=0,
+    )
+    assert seen_chunks == [5, 2, 2, 1]
+    assert det5.backend == "cupy" and det5.gpu_active is True
+    np.testing.assert_allclose(out5, 9.0)
+
+
+def test_workers_zero_is_consistent_across_cli_and_resolve_workers(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from saxsabs.cli import _effective_cli_workers
+
+    caps16 = _make_caps(physical_cores=16, logical_cores=32)
+    assert parse_workers_arg(0) == "auto"
+    assert parse_workers_arg("0") == "auto"
+    assert parse_workers_arg("  0 ") == "auto"
+
+    parser = build_parser()
+    ns_zero = parser.parse_args(
+        [
+            "calibrate-1d-batch",
+            "--k-factor",
+            "2.0",
+            "--inputs",
+            "a.csv",
+            "--output-dir",
+            "out",
+            "--workers",
+            "0",
+        ]
+    )
+    assert ns_zero.workers == "auto"
+
+    monkeypatch.setenv("SAXS_WORKERS", "0")
+    ns_env = parser.parse_args(
+        ["calibrate-1d-batch", "--k-factor", "2.0", "--inputs", "a.csv", "--output-dir", "out"]
+    )
+    assert _effective_cli_workers(ns_env) == "auto"
+    assert resolve_workers(None, n_items=100, gpu_active=False, capabilities=caps16) == 16
+
+    for bad in (-1, "-1", "bogus", True):
+        with pytest.raises(ValueError):
+            parse_workers_arg(bad)

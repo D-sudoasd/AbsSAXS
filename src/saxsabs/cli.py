@@ -567,7 +567,7 @@ def _add_compute_arguments(
             type=_parse_cli_workers,
             default="auto",
             action=_WorkersAction,
-            help="Worker threads: 'auto' (physical CPU cores) or integer >= 1 (default: auto)",
+            help="Worker threads: 'auto'/0 (physical CPU cores) or integer >= 1 (default: auto)",
         )
 
 
@@ -1529,10 +1529,30 @@ def _format_hardware_report(payload: dict[str, object]) -> str:
                 f"GPU {red['gpu_ms_per_frame']:.2f} ms vs CPU {red['cpu_ms_per_frame']:.2f} ms "
                 f"-> {red['speedup']:.2f}x speedup (max_abs_diff={red['max_abs_diff']:.2e})"
             )
+            for b_name, b_info in (red.get("backends") or {}).items():
+                if b_name != red["gpu_backend"] and b_info.get("gpu_ms_per_frame") is not None:
+                    lines.append(
+                        f"    [{b_name}] GPU {b_info['gpu_ms_per_frame']:.2f} ms "
+                        f"-> {b_info['speedup']:.2f}x (max_abs_diff={b_info['max_abs_diff']:.2e})"
+                    )
         else:
             lines.append(
                 f"  2D Detector Reduction: CPU {red['cpu_ms_per_frame']:.2f} ms/frame (GPU inactive)"
             )
+        batch_red = bench.get("detector_2d_batch_reduction")
+        if isinstance(batch_red, dict):
+            if batch_red.get("gpu_ms_per_batch") is not None:
+                lines.append(
+                    f"  2D Batch Reduction ({batch_red['batch_size']} frames, {batch_red['gpu_backend']}): "
+                    f"GPU {batch_red['gpu_ms_per_batch']:.2f} ms ({batch_red['gpu_ms_per_frame']:.2f} ms/frame) "
+                    f"vs CPU {batch_red['cpu_ms_per_batch']:.2f} ms -> {batch_red['speedup']:.2f}x speedup "
+                    f"(max_abs_diff={batch_red['max_abs_diff']:.2e})"
+                )
+            else:
+                lines.append(
+                    f"  2D Batch Reduction ({batch_red['batch_size']} frames): "
+                    f"CPU {batch_red['cpu_ms_per_batch']:.2f} ms/batch (GPU inactive)"
+                )
         pf = bench["pyfai_integrate1d"]
         if pf.get("available") and pf.get("gpu_ms_per_frame") is not None:
             lines.append(
@@ -1547,6 +1567,21 @@ def _format_hardware_report(payload: dict[str, object]) -> str:
             )
         else:
             lines.append("  pyFAI 1D CSR: pyFAI not installed")
+        porod = bench.get("porod_invariant_batch")
+        if isinstance(porod, dict):
+            if porod.get("gpu_ms_per_batch") is not None:
+                lines.append(
+                    f"  Porod Invariant Batch ({porod['n_curves']}x{porod['npt']}, {porod['gpu_backend']}): "
+                    f"GPU {porod['gpu_ms_per_batch']:.2f} ms vs CPU {porod['cpu_ms_per_batch']:.2f} ms "
+                    f"-> {porod['speedup']:.2f}x speedup "
+                    f"(integral_rel_diff={porod['integral_max_rel_diff']:.2e}, "
+                    f"kp_rel_diff={porod['porod_constant_max_rel_diff']:.2e})"
+                )
+            else:
+                lines.append(
+                    f"  Porod Invariant Batch ({porod['n_curves']}x{porod['npt']}): "
+                    f"CPU {porod['cpu_ms_per_batch']:.2f} ms/batch (GPU inactive)"
+                )
     return "\n".join(lines)
 
 

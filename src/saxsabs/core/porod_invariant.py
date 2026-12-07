@@ -21,6 +21,8 @@ from ._profile_math import as_1d_float_array, validate_optional_uncertainty_arra
 from .compute import (
     ComputePolicy,
     _NON_FALLBACK_ERRORS,
+    _is_explicit_gpu_request,
+    _is_oom_error,
     _register_cache_clear_hook,
     compute_vram_batch_size,
     resolve_compute_policy,
@@ -577,10 +579,11 @@ def compute_porod_invariant_batch(
             except _NON_FALLBACK_ERRORS:
                 raise
             except Exception as exc:
-                err_name = type(exc).__name__.lower()
-                if ("memory" in err_name or "outofmemory" in err_name) and chunk_size > 1:
+                if _is_oom_error(exc) and chunk_size > 1:
                     chunk_size = max(1, chunk_size // 2)
                     continue
+                if _is_explicit_gpu_request(eff_policy) and not _is_oom_error(exc):
+                    raise
                 gpu_failed = True
                 fallback_reason = (
                     f"Porod invariant {eff_policy.array_backend} error ({exc}); fell back to CPU"

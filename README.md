@@ -105,7 +105,7 @@ Install optional extras only when needed:
 | `gui` | `pyFAI`, `fabio`, `matplotlib`, `sv-ttk` | SAXSAbs Desktop Workbench, 2D calibration/integration, publication figure export |
 | `io` | `fabio` | Headless 2D detector-image I/O (TIFF/EDF/CBF) |
 | `hdf5` | `h5py` | NXcanSAS HDF5 writing and HDF5 calibrated-2D packages |
-| `gpu` | `pyopencl` | Discrete-GPU OpenCL acceleration for `pyFAI` CSR 1D integration and 2D detector reduction (works day-1 on Pascal through Blackwell `sm_120`) |
+| `gpu` | `pyopencl` | Portable pip-installable discrete-GPU OpenCL acceleration for `pyFAI` CSR 1D integration, 2D detector reduction, and Porod batch analysis (works day-1 on Pascal through Blackwell `sm_120`); optionally install `cupy-cuda13x` (CUDA 13) or `cupy-cuda12x` (CUDA 12) for native CUDA array/kernel acceleration |
 | `bl19b2` | `fabio`, `h5py`, `matplotlib`, `Pillow`, `pyFAI`, `tifffile` | Full strict BL19B2 2D batch & 1D integration workflows |
 | `dev` | `pytest`, `ruff`, `matplotlib`, `psutil`, `PyYAML`, build tools | Automated testing, linting, and engineering benchmarks |
 
@@ -117,6 +117,7 @@ python -m pip install -e ".[gui]"
 python -m pip install -e ".[gui,hdf5]"
 
 # Enable discrete-GPU OpenCL acceleration (optional; auto-falls back to CPU when absent)
+# Optionally add cupy-cuda13x (CUDA 13) or cupy-cuda12x (CUDA 12) matching your host CUDA runtime
 python -m pip install -e ".[bl19b2,gpu]"
 saxsabs hardware --benchmark
 ```
