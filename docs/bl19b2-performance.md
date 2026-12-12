@@ -5,6 +5,12 @@ large derived packages remain private. Only aggregate engineering evidence is
 included here. Numerical agreement does not resolve the experiment's existing
 partial uncertainty budget.
 
+## Interpreting current runs
+
+The benchmark forwards `compute`, `gpu_device` and `workers` to both stages. Check the actual backend and processed frame count recorded by each stage. Earlier reports used independent 1D defaults even when 2D was explicitly CPU-only. The downstream CSR grid remains fixed at 5,500 points and the K-calibration grid remains independently configurable.
+
+For new 1D packages, `empty_bin_policy` in the run signature records how the integration treats bins without detector support. The profile and matrix keep the full q axis, using NaN for unsupported bins. A measured zero with positive support remains zero before optional fluorescence subtraction. Metadata lists absent bins using zero-based indices in `empty_bins_0based`. The summary counts finite frames at each q and computes sample standard deviation only for two or more observations. Legacy packages can resume after a one-time check of the shared detector geometry and mask on each run. If the old convention would have hidden missing data, keep the original package and run against a fresh copy of the 2D inputs without the old `integration/` folder.
+
 ## Revisions and workload
 
 - Baseline: `722d6069df84d8e3a49771fad21702af27cceb7a`.

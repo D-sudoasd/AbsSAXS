@@ -512,6 +512,9 @@ def _pipeline(
     integration_config = bl19b2_integrate1d.Integrate1DConfig(
         package_root=output_root,
         resume=(scenario == "resume"),
+        compute=config.compute,
+        gpu_device=config.gpu_device,
+        workers=config.workers,
     )
     stage_started = time.perf_counter()
     try:
@@ -776,14 +779,24 @@ def _run_parent(args: argparse.Namespace) -> int:
             stdout=stdout,
             stderr=stderr,
         )
+        # Some OS counters are unavailable once a short-lived worker exits.
+        # Sampling failures must not orphan the worker or hide its evidence.
+        sampling_error: str | None = None
         try:
             sampler = _ProcessSampler(process.pid)
             sampler.start()
-        except (psutil.NoSuchProcess, psutil.AccessDenied):
+        except (psutil.Error, OSError, RuntimeError) as exc:
+            sampling_error = f"start: {type(exc).__name__}: {exc}"
             sampler = None
-        return_code = process.wait()
+        finally:
+            return_code = process.wait()
     parent_wall_seconds = time.perf_counter() - wall_started
-    resource_usage = sampler.stop() if sampler else {}
+    resource_usage: dict[str, Any] = {}
+    if sampler is not None:
+        try:
+            resource_usage = sampler.stop()
+        except (psutil.Error, OSError, RuntimeError) as exc:
+            sampling_error = f"stop: {type(exc).__name__}: {exc}"
     child_result: dict[str, Any] = {}
     if child_json.is_file():
         try:
@@ -818,6 +831,7 @@ def _run_parent(args: argparse.Namespace) -> int:
             "complete integration checksum and completion-manifest verification",
         ],
         "resource_usage": resource_usage,
+        "resource_sampling_error": sampling_error,
         "child_result": child_result,
         "thread_environment_matches_parent": (
             child_result.get("thread_environment") == inherited_thread_environment

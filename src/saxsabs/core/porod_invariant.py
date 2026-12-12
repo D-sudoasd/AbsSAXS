@@ -3,7 +3,7 @@
 Provides traceable 1-D and multi-curve batch numerical integration of the
 scattering invariant integrand ``q^2 * I(q)`` with explicit integration windows,
 units, missing-uncertainty preservation, optional high-q Porod tail analysis,
-and default-on discrete GPU acceleration (CuPy FP64 -> PyOpenCL FP64 -> NumPy).
+and size-aware discrete GPU acceleration (CuPy FP64 -> PyOpenCL FP64 -> NumPy).
 """
 
 from __future__ import annotations
@@ -25,6 +25,8 @@ from .compute import (
     _is_oom_error,
     _register_cache_clear_hook,
     compute_vram_batch_size,
+    normalize_compute_backend,
+    normalize_gpu_device_selector,
     resolve_compute_policy,
 )
 from .intensity_state import assess_intensity_state, IntensityState
@@ -34,6 +36,10 @@ INVARIANT_INTEGRAL_UNIT_ABS = "A^-3 cm^-1"
 INVARIANT_INTEGRAL_UNIT_REL = "A^-3 a.u."
 POROD_CONSTANT_UNIT_ABS = "A^-4 cm^-1"
 POROD_CONSTANT_UNIT_REL = "A^-4 a.u."
+
+# A host-side dot product alone is bandwidth-bound. Only a substantial shared
+# tail regression amortizes the device transfers on a full-width batch.
+_AUTO_GPU_FIT_ELEMENTS = 1024 * 1024
 
 
 @dataclass(frozen=True)
@@ -62,6 +68,7 @@ class PorodInvariantResult:
     compute_backend: str = "cpu"
     gpu_active: bool = False
     gpu_device: str | None = None
+    fallback_reason: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -89,6 +96,7 @@ class PorodInvariantResult:
             "compute_backend": self.compute_backend,
             "gpu_active": self.gpu_active,
             "gpu_device": self.gpu_device,
+            "fallback_reason": self.fallback_reason,
         }
 
 
@@ -293,6 +301,8 @@ def _prepare_ascending_q_profile(
     q: np.ndarray,
     intensity: np.ndarray,
     uncertainty: np.ndarray | None,
+    *,
+    q_window: tuple[float, float] | None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     q_arr = as_1d_float_array("q", q, require_finite=False)
     i_arr = as_1d_float_array("intensity", intensity, require_finite=False)
@@ -300,10 +310,27 @@ def _prepare_ascending_q_profile(
         raise ValueError("q and intensity shape mismatch")
     e_arr = validate_optional_uncertainty_array("uncertainty", uncertainty, reference=i_arr)
 
-    valid = np.isfinite(q_arr) & np.isfinite(i_arr) & (q_arr > 0.0)
-    if int(valid.sum()) < 3:
+    on_axis = np.isfinite(q_arr) & (q_arr > 0.0)
+    valid = on_axis & np.isfinite(i_arr)
+    if np.count_nonzero(valid) < 3:
         raise ValueError("at least 3 finite positive-q points are required")
+    # Already sorted finite profiles can go straight to the read-only batch path.
+    if valid.all() and np.all(q_arr[1:] > q_arr[:-1]):
+        return q_arr, i_arr, e_arr
+
     q_v = q_arr[valid]
+    missing = q_arr[on_axis & ~valid]
+    if missing.size:
+        window = validate_q_window(q_window, name="q_window", allow_none=True)
+        selected = q_v if window is None else q_v[(q_v >= window[0]) & (q_v <= window[1])]
+        if selected.size:
+            interior = missing[(missing > selected.min()) & (missing < selected.max())]
+            # A repeated q with a finite measurement is still observed.
+            if interior.size and not np.isin(interior, selected).all():
+                raise ValueError(
+                    "q_window crosses an internal intensity gap. "
+                    "Choose a continuous measured q interval for each integration."
+                )
     i_v = i_arr[valid]
     e_v = e_arr[valid]
 
@@ -329,6 +356,13 @@ def _prepare_ascending_q_profile(
     return q_v, i_v, e_v
 
 
+def _porod_abscissa(q4: np.ndarray) -> tuple[float, np.ndarray, float]:
+    """Center the shared q⁴ grid on the host to avoid a scalar device readback."""
+    mean = float(np.mean(q4))
+    dx = q4 - mean
+    return mean, dx, float(np.sum(dx * dx))
+
+
 def _eval_batch_gpu_cupy(
     i_chunk: np.ndarray,
     e_chunk: np.ndarray | None,
@@ -343,40 +377,43 @@ def _eval_batch_gpu_cupy(
 
     with cp.cuda.Device(device_index):
         wq2_g = cp.asarray(np.ascontiguousarray(wq2, dtype=np.float64))
-        i_full_g = cp.asarray(np.ascontiguousarray(i_chunk, dtype=np.float64))
-        i_g = i_full_g[:, win_slice]
-        integrals_g = i_g @ wq2_g
+        # Share one upload for intersecting windows. Never transfer an unused
+        # gap between disjoint windows, or errors outside the integration range.
+        lo, hi = win_slice.start, win_slice.stop
+        if porod_slice is not None and porod_slice.start <= hi and lo <= porod_slice.stop:
+            lo, hi = min(lo, porod_slice.start), max(hi, porod_slice.stop)
+        values = cp.asarray(np.ascontiguousarray(i_chunk[:, lo:hi]))
+        i_g = values[:, win_slice.start - lo : win_slice.stop - lo]
+        results = [i_g @ wq2_g]
         if e_chunk is not None:
-            e_full_g = cp.asarray(np.ascontiguousarray(e_chunk, dtype=np.float64))
-            e_g = e_full_g[:, win_slice]
-            any_nan = ~cp.all(cp.isfinite(e_g), axis=1)
-            safe_e = cp.where(cp.isfinite(e_g), e_g, 0.0)
-            wq2_sq_g = wq2_g * wq2_g
-            vars_g = (safe_e * safe_e) @ wq2_sq_g
-            stds_g = cp.where(any_nan, cp.nan, cp.sqrt(vars_g))
-        else:
-            stds_g = cp.full(i_chunk.shape[0], cp.nan, dtype=cp.float64)
+            e_g = cp.asarray(np.ascontiguousarray(e_chunk[:, win_slice]))
+            missing = cp.any(cp.isnan(e_g), axis=1)
+            cp.square(e_g, out=e_g)
+            stds_g = cp.sqrt(e_g @ (wq2_g * wq2_g))
+            results.append(cp.where(missing, cp.nan, stds_g))
 
-        kp_out: np.ndarray | None = None
-        bg_out: np.ndarray | None = None
         if porod_slice is not None and q4_porod is not None:
-            ip_g = i_full_g[:, porod_slice]
-            x_g = cp.asarray(np.ascontiguousarray(q4_porod, dtype=np.float64))
-            y_g = ip_g * x_g[None, :]
-            x_mean = cp.mean(x_g)
-            dx = x_g - x_mean
-            denom = float(cp.sum(dx * dx))
+            if lo <= porod_slice.start and porod_slice.stop <= hi:
+                ip_g = values[:, porod_slice.start - lo : porod_slice.stop - lo]
+            else:
+                ip_g = cp.asarray(np.ascontiguousarray(i_chunk[:, porod_slice]))
+            x_mean, dx, denom = _porod_abscissa(q4_porod)
+            y_g = ip_g * cp.asarray(q4_porod)
             y_mean = cp.mean(y_g, axis=1)
             if denom > 0.0:
-                bg_g = ((y_g - y_mean[:, None]) @ dx) / denom
+                y_g -= y_mean[:, None]
+                bg_g = (y_g @ cp.asarray(dx)) / denom
                 kp_g = y_mean - bg_g * x_mean
             else:
                 bg_g = cp.zeros_like(y_mean)
                 kp_g = y_mean
-            kp_out = cp.asnumpy(kp_g)
-            bg_out = cp.asnumpy(bg_g)
+            results.extend((kp_g, bg_g))
 
-        return cp.asnumpy(integrals_g), cp.asnumpy(stds_g), kp_out, bg_out
+        # A single synchronization per chunk, including the optional tail fit.
+        rows = iter(cp.asnumpy(cp.stack(results)))
+        integrals = next(rows)
+        stds = next(rows) if e_chunk is not None else np.full_like(integrals, np.nan)
+        return integrals, stds, next(rows, None), next(rows, None)
 
 
 def _eval_batch_gpu_opencl(
@@ -400,18 +437,23 @@ def _eval_porod_cpu(
 ) -> tuple[np.ndarray | None, np.ndarray | None]:
     if i_porod is None or q4_porod is None:
         return None, None
-    y = i_porod * q4_porod[None, :]
-    x_mean = float(np.mean(q4_porod))
-    dx = q4_porod - x_mean
-    denom = float(np.sum(dx * dx))
-    y_mean = np.mean(y, axis=1)
-    if denom > 0.0:
-        bg = ((y - y_mean[:, None]) @ dx) / denom
-        kp = y_mean - bg * x_mean
-    else:
-        bg = np.zeros_like(y_mean)
-        kp = y_mean
-    return kp, bg
+    x_mean, dx, denom = _porod_abscissa(q4_porod)
+    # Reuse a cache-sized scratch matrix for the centered regression. A row
+    # always stays intact so blocking never changes its q window or weights.
+    n_curves, width = i_porod.shape
+    block_rows = min(n_curves, max(1, (1024 * 1024) // q4_porod.nbytes))
+    scratch = np.empty((block_rows, width), dtype=np.float64)
+    means = np.empty(n_curves, dtype=np.float64)
+    bg = np.zeros(n_curves, dtype=np.float64)
+    for start in range(0, n_curves, block_rows):
+        rows = slice(start, min(start + block_rows, n_curves))
+        y = scratch[: rows.stop - start]
+        np.multiply(i_porod[rows], q4_porod, out=y)
+        np.mean(y, axis=1, out=means[rows])
+        if denom > 0.0:
+            y -= means[rows, None]
+            bg[rows] = (y @ dx) / denom
+    return (means - bg * x_mean if denom > 0.0 else means), bg
 
 
 def _eval_batch_cpu(
@@ -424,14 +466,20 @@ def _eval_batch_cpu(
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray | None, np.ndarray | None]:
     integrals = i_win @ wq2
     if e_win is not None:
-        any_nan = ~np.all(np.isfinite(e_win), axis=1)
-        safe_e = np.where(np.isfinite(e_win), e_win, 0.0)
-        variances = (safe_e * safe_e) @ (wq2 * wq2)
-        stds = np.where(any_nan, np.nan, np.sqrt(variances))
+        # Direct contraction propagates NaNs and avoids two full batch temporaries.
+        variances = np.einsum("ij,ij,j->i", e_win, e_win, wq2 * wq2)
+        stds = np.sqrt(variances)
     else:
         stds = np.full(i_win.shape[0], np.nan, dtype=np.float64)
     kp_out, bg_out = _eval_porod_cpu(i_porod, q4_porod)
     return integrals, stds, kp_out, bg_out
+
+
+def _automatic_device(compute: str | None, gpu_device: str | None) -> bool:
+    return (
+        normalize_compute_backend(compute) == "auto"
+        and normalize_gpu_device_selector(gpu_device).lower() == "auto"
+    )
 
 
 def compute_porod_invariant_batch(
@@ -447,12 +495,13 @@ def compute_porod_invariant_batch(
     compute: str | None = None,
     gpu_device: str | None = None,
     policy: ComputePolicy | None = None,
-    min_elements_for_gpu: int = 1024,
+    min_elements_for_gpu: int | None = None,
 ) -> BatchPorodInvariantResult:
     """Compute Kratky invariant Q^2*I(Q) integrals and optional Porod fits for a curve batch.
 
-    Executes on the discrete GPU by default (``compute="auto"`` -> CuPy FP64 -> OpenCL FP64)
-    with dynamic 16 GB VRAM batch sizing and automatic OOM chunk-halving + CPU fallback.
+    Auto keeps reductions and sliced host windows on CPU. Large full-width
+    batches with a broad Porod fit use FP64 GPU selection and OOM backoff.
+    Explicit policies, devices and minimum sizes retain their dispatch semantics.
     """
     if not isinstance(allow_relative, bool):
         raise ValueError("allow_relative must be a bool")
@@ -482,7 +531,7 @@ def compute_porod_invariant_batch(
             e_mat = e_mat[None, :]
         if e_mat.shape != i_mat.shape:
             raise ValueError("uncertainties shape must match intensities")
-        if np.any(np.isinf(e_mat)) or np.any(np.isfinite(e_mat) & (e_mat < 0.0)):
+        if np.any(np.isinf(e_mat)) or np.any(e_mat < 0.0):
             raise ValueError("uncertainties must be non-negative finite or NaN")
 
     win = validate_q_window(q_window, name="q_window", allow_none=True)
@@ -515,25 +564,38 @@ def compute_porod_invariant_batch(
     n_curves = i_mat.shape[0]
     n_pts = w_hi - w_lo
     total_elements = n_curves * n_pts
-    eff_policy = (
-        policy if policy is not None else resolve_compute_policy(compute, gpu_device=gpu_device)
+    # Sliced windows require strided packing before transfer. Avoid probing a
+    # driver at all when the direct CPU reduction is preferable.
+    auto_gpu_work = (
+        n_pts == q_arr.size
+        and q4_porod is not None
+        and 2 * q4_porod.size >= n_pts
+        and n_curves * q4_porod.size >= _AUTO_GPU_FIT_ELEMENTS
     )
-
-    integrals = np.empty(n_curves, dtype=np.float64)
-    stds = np.empty(n_curves, dtype=np.float64)
-    kp_arr = np.empty(n_curves, dtype=np.float64) if porod_win is not None else None
-    bg_arr = np.empty(n_curves, dtype=np.float64) if porod_win is not None else None
+    prefer_cpu = (
+        min_elements_for_gpu is None
+        and policy is None
+        and not auto_gpu_work
+        and _automatic_device(compute, gpu_device)
+    )
+    eff_policy = policy
+    if eff_policy is None and not prefer_cpu:
+        eff_policy = resolve_compute_policy(compute, gpu_device=gpu_device)
+    cutoff = 1024 if min_elements_for_gpu is None else max(0, int(min_elements_for_gpu))
 
     backend_used = "cpu"
     gpu_active = False
     device_used: str | None = None
-    fallback_reason: str | None = None
-
-    use_gpu = (
-        eff_policy.array_backend in {"cupy", "opencl"}
-        and total_elements >= max(0, int(min_elements_for_gpu))
-    )
-    if use_gpu:
+    fallback_reason = "below_porod_gpu_threshold" if prefer_cpu else None
+    if (
+        eff_policy is not None
+        and eff_policy.array_backend in {"cupy", "opencl"}
+        and total_elements >= cutoff
+    ):
+        integrals = np.empty(n_curves, dtype=np.float64)
+        stds = np.empty(n_curves, dtype=np.float64)
+        kp_arr = np.empty(n_curves, dtype=np.float64) if porod_win is not None else None
+        bg_arr = np.empty(n_curves, dtype=np.float64) if porod_win is not None else None
         chunk_size = compute_vram_batch_size(
             q_arr.size,
             bytes_per_element=32,
@@ -596,7 +658,7 @@ def compute_porod_invariant_batch(
             device_used = None
 
     if not gpu_active:
-        if not use_gpu:
+        if fallback_reason is None and eff_policy is not None:
             fallback_reason = eff_policy.fallback_reason
         integrals, stds, kp_arr, bg_arr = _eval_batch_cpu(
             i_mat[:, win_slice],
@@ -669,10 +731,12 @@ def compute_porod_invariant(
     compute: str | None = None,
     gpu_device: str | None = None,
     policy: ComputePolicy | None = None,
-    min_points_for_gpu: int = 256,
+    min_points_for_gpu: int | None = None,
 ) -> PorodInvariantResult:
     """Compute traceable SAXS Kratky invariant integral(q^2 I(q) dq) and optional Porod fit.
 
+    An explicitly missing intensity between measured q values blocks the
+    integral across that gap. Each contiguous interval can be selected separately.
     Preserves explicit missingness: if any uncertainty inside ``q_window`` is ``NaN``
     or ``uncertainty=None``, ``q_window_uncertainty`` and ``invariant_q_star_uncertainty``
     are ``None`` rather than an invented zero.
@@ -682,7 +746,11 @@ def compute_porod_invariant(
     state_str, unit_str, kp_unit_str = _resolve_intensity_provenance(
         sample_profile, allow_relative=allow_relative
     )
-    q_clean, i_clean, e_clean = _prepare_ascending_q_profile(q, intensity, uncertainty)
+    q_clean, i_clean, e_clean = _prepare_ascending_q_profile(q, intensity, uncertainty, q_window=q_window)
+    if min_points_for_gpu is None and (
+        policy is not None or not _automatic_device(compute, gpu_device)
+    ):
+        min_points_for_gpu = 256
     batch_res = compute_porod_invariant_batch(
         q_clean,
         i_clean[None, :],
@@ -728,9 +796,7 @@ def compute_porod_invariant(
         if np.all(np.isfinite(e_p)):
             x = np.power(q_clean[p_mask], 4)
             sy = x * e_p
-            x_mean = float(np.mean(x))
-            dx = x - x_mean
-            denom = float(np.sum(dx * dx))
+            x_mean, dx, denom = _porod_abscissa(x)
             n_p = float(x.size)
             if denom > 0.0:
                 # OLS linear coefficients c_j for intercept K_P = y_mean - slope * x_mean
@@ -773,6 +839,7 @@ def compute_porod_invariant(
         compute_backend=batch_res.compute_backend,
         gpu_active=batch_res.gpu_active,
         gpu_device=batch_res.gpu_device,
+        fallback_reason=batch_res.fallback_reason,
     )
 
 

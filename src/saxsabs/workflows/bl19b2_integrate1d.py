@@ -282,9 +282,12 @@ def _apply_optional_fluorescence(
         if config.fluorescence_qmin is None or config.fluorescence_qmax is None:
             raise ValueError("fluorescence_qmin and fluorescence_qmax must be provided together")
         window = (float(config.fluorescence_qmin), float(config.fluorescence_qmax))
+    # The correction accepts only measured points. Keep the original grid in
+    # the package and restore gaps at the same indices after subtraction.
+    valid = np.isfinite(intensity)
     result = subtract_fluorescence(
-        q,
-        intensity,
+        q[valid],
+        intensity[valid],
         None,
         sample_profile=_absolute_1d_sample_profile(),
         method=config.fluorescence_method,
@@ -294,7 +297,11 @@ def _apply_optional_fluorescence(
         beta_uncertainty=config.fluorescence_beta_uncertainty,
         high_q_window=window,
     )
-    return result.i_subtracted, {
+    if not np.all(np.isfinite(result.i_subtracted)):
+        raise ValueError("fluorescence produced a non-finite value in a supported bin")
+    corrected = np.full_like(intensity, np.nan)
+    corrected[valid] = result.i_subtracted
+    return corrected, {
         "method": result.method,
         "f0": result.f0,
         "beta": result.beta,
@@ -312,14 +319,23 @@ def _profile_bytes(q: np.ndarray, intensity: np.ndarray) -> bytes:
     return text.getvalue().encode("utf-8")
 
 
-def _read_profile(path: Path, npt: int) -> tuple[np.ndarray, np.ndarray]:
+def _read_profile(
+    path: Path, npt: int, empty_bins: list[int] | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
     with path.open("r", encoding="utf-8", newline="") as stream:
         reader = csv.reader(stream)
         if next(reader, None) != ["q_A^-1", "I_abs_cm^-1"]:
             raise ValueError(f"invalid 1D profile header: {path}")
         data = np.asarray([[float(x), float(y)] for x, y in reader], dtype=np.float64)
-    if data.shape != (npt, 2) or not np.all(np.isfinite(data)) or np.any(np.diff(data[:, 0]) <= 0):
+    if (data.shape != (npt, 2) or not np.all(np.isfinite(data[:, 0]))
+            or np.any(np.diff(data[:, 0]) <= 0) or np.any(np.isinf(data[:, 1]))
+            or not np.any(np.isfinite(data[:, 1]))):
         raise ValueError(f"invalid 1D profile values: {path}")
+    missing = np.flatnonzero(np.isnan(data[:, 1])).tolist()
+    expected = [] if empty_bins is None else empty_bins
+    if (not isinstance(expected, list) or any(type(i) is not int for i in expected)
+            or expected != missing):
+        raise ValueError(f"1D profile support mismatch: {path}")
     return data[:, 0], data[:, 1]
 
 
@@ -545,6 +561,30 @@ def _load_validate_edf(item: _InputRow, metadata: dict[str, Any], mask: np.ndarr
     return image
 
 
+def _supported_bins(result: Any, npt: int, *, require_support: bool) -> np.ndarray:
+    """Read CSR support from pyFAI. Fractional pixel contributions are valid."""
+    support = None
+    for attribute in ("count", "sum_normalization"):
+        raw = getattr(result, attribute, None)
+        if raw is None or callable(raw):  # Legacy tuple.count is a method.
+            continue
+        values = np.asarray(raw, dtype=np.float64)
+        if values.shape != (npt,) or not np.all(np.isfinite(values)) or np.any(values < 0):
+            raise ValueError(f"invalid pyFAI {attribute} in 1D integration")
+        valid = values > 0
+        if support is not None and not np.array_equal(valid, support):
+            raise ValueError("inconsistent pyFAI count and normalization support")
+        support = valid
+    if support is None:
+        if require_support:
+            raise ValueError("cannot verify legacy 1D output without pyFAI support")
+        # Old tuple-only engines provide no basis for inferring gaps from intensity.
+        return np.ones(npt, dtype=bool)
+    if not np.any(support):
+        raise ValueError("pyFAI returned no supported 1D bins")
+    return support
+
+
 def _integrate_with_meta(
     ai: Any,
     image: np.ndarray,
@@ -552,6 +592,7 @@ def _integrate_with_meta(
     config: Integrate1DConfig,
     *,
     policy: ComputePolicy | None = None,
+    require_support: bool = False,
 ) -> tuple[np.ndarray, np.ndarray, PyFAIMethodResolution]:
     result, resolved = integrate1d_with_policy(
         ai,
@@ -575,8 +616,12 @@ def _integrate_with_meta(
     intensity = np.asarray(intensity_values, dtype=np.float64)
     if q.shape != (config.npt,) or intensity.shape != (config.npt,):
         raise ValueError("pyFAI returned an unexpected 1D shape")
-    if not np.all(np.isfinite(q)) or not np.all(np.isfinite(intensity)) or np.any(np.diff(q) <= 0):
+    supported = _supported_bins(result, config.npt, require_support=require_support)
+    if (not np.all(np.isfinite(q)) or not np.all(np.isfinite(intensity[supported]))
+            or np.any(np.diff(q) <= 0)):
         raise ValueError("pyFAI returned non-finite or non-monotonic 1D data")
+    if not np.all(supported):
+        intensity = np.where(supported, intensity, np.nan)
     return q, intensity, resolved
 
 
@@ -590,6 +635,23 @@ def _integrate(
 ) -> tuple[np.ndarray, np.ndarray]:
     q, intensity, _ = _integrate_with_meta(ai, image, mask, config, policy=policy)
     return q, intensity
+
+
+def _profile_statistics(stack: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Mean and sample deviation per q, with gaps excluded from the frame count."""
+    counts = np.sum(np.isfinite(stack), axis=0)
+    mean = np.full(stack.shape[1], np.nan)
+    std = np.full_like(mean, np.nan)
+    if np.all(counts == len(stack)):
+        mean = np.mean(stack, axis=0)
+        if len(stack) > 1:
+            std = np.std(stack, axis=0, ddof=1)
+    else:
+        has_data = counts > 0
+        replicated = counts > 1
+        mean[has_data] = np.nanmean(stack[:, has_data], axis=0)
+        std[replicated] = np.nanstd(stack[:, replicated], axis=0, ddof=1)
+    return mean, std, counts
 
 
 def _table_bytes(header: list[str], columns: list[np.ndarray]) -> bytes:
@@ -722,7 +784,6 @@ def _run_bl19b2_integrate1d_locked(config: Integrate1DConfig) -> dict[str, Any]:
         "pyFAI_version": _version("pyFAI"),
         **_fluorescence_config_payload(effective_config),
     }
-    run_signature = _canonical_hash(signature_payload)
     out = config.output_root()
     signature_file = out / "config" / "run_signature.json"
     incomplete = out / ".saxsabs-incomplete"
@@ -750,9 +811,31 @@ def _run_bl19b2_integrate1d_locked(config: Integrate1DConfig) -> dict[str, Any]:
         raise ValueError("existing integration output has no raw manifest snapshot")
     if existing_files and not interrupted_bootstrap and not selection_snapshot.is_file():
         raise ValueError("existing integration output has no canonical selection snapshot")
+    ai = _load_integrator(poni)
+    if _file_sha256(poni) != poni_sha256:
+        raise ValueError(f"PONI changed while loading the integrator: {poni}")
+    # v1 initially stored zero for empty bins. The signed geometry and mask
+    # are shared by every frame, and no per-frame dummy filter is applied.
+    # Check that support once before resuming an old package unchanged.
+    legacy_doc = {"schema": SCHEMA_VERSION, "run_signature": _canonical_hash(signature_payload),
+                  "payload": signature_payload}
+    existing_signature = signature_file.read_bytes() if signature_file.is_file() else None
+    legacy = existing_signature == _json_bytes(legacy_doc)
+    if legacy:
+        _, probe, _ = _integrate_with_meta(
+            ai, np.ones(mask.shape, dtype=np.float32), mask, effective_config,
+            policy=compute_policy, require_support=True,
+        )
+        if np.isnan(probe).any():
+            raise ValueError("legacy 1D output has unsupported bins; integrate in a fresh package")
+    else:
+        signature_payload["empty_bin_policy"] = "nan_from_pyfai_support_v1"
+    run_signature = _canonical_hash(signature_payload)
+    signature_doc = {"schema": SCHEMA_VERSION, "run_signature": run_signature, "payload": signature_payload}
+    if existing_signature is not None and existing_signature != _json_bytes(signature_doc):
+        raise ValueError(f"existing integration artifact differs; refusing overwrite: {signature_file}")
     incomplete.parent.mkdir(parents=True, exist_ok=True)
     incomplete.write_text("1D publication in progress; resume required\n", encoding="utf-8")
-    signature_doc = {"schema": SCHEMA_VERSION, "run_signature": run_signature, "payload": signature_payload}
     _write_new_or_verify(signature_file, _json_bytes(signature_doc))
     _discard_interrupted_write(manifest_snapshot)
     if manifest_snapshot.exists():
@@ -785,9 +868,6 @@ def _run_bl19b2_integrate1d_locked(config: Integrate1DConfig) -> dict[str, Any]:
     ).encode("utf-8")
     _write_new_or_verify(out / "README.md", readme)
 
-    ai = _load_integrator(poni)
-    if _file_sha256(poni) != poni_sha256:
-        raise ValueError(f"PONI changed while loading the integrator: {poni}")
     eff_workers = resolve_workers(
         config.workers,
         n_items=len(items),
@@ -857,7 +937,11 @@ def _run_bl19b2_integrate1d_locked(config: Integrate1DConfig) -> dict[str, Any]:
                 raise ValueError(
                     f"1D resume reintegration contract mismatch for {item.relative_path}"
                 )
-            q, intensity = _read_profile(profile, config.npt)
+            if not legacy and not isinstance(side_doc.get("empty_bins_0based"), list):
+                raise ValueError(f"missing 1D support metadata for {item.relative_path}")
+            q, intensity = _read_profile(
+                profile, config.npt, None if legacy else side_doc["empty_bins_0based"],
+            )
             was_skipped = True
             exec_backend = "skipped"
             exec_gpu_device: str | None = None
@@ -901,6 +985,11 @@ def _run_bl19b2_integrate1d_locked(config: Integrate1DConfig) -> dict[str, Any]:
                 },
                 "fluorescence": fluorescence_diag,
             }
+            empty = np.flatnonzero(np.isnan(intensity)).tolist()
+            if legacy and empty:
+                raise ValueError("cannot add unsupported bins to legacy 1D output")
+            if not legacy:
+                side_doc["empty_bins_0based"] = empty
             _write_new_or_verify(sidecar, _json_bytes(side_doc))
             was_skipped = False
         manifest_row = {
@@ -982,18 +1071,12 @@ def _run_bl19b2_integrate1d_locked(config: Integrate1DConfig) -> dict[str, Any]:
             matrix,
             _table_bytes(["q_A^-1", *column_names], [q_ref, *intensities]),
         )
-        stack = np.vstack(intensities)
-        mean_i = np.mean(stack, axis=0)
-        std_i = (
-            np.std(stack, axis=0, ddof=1)
-            if len(values) > 1
-            else np.full_like(mean_i, np.nan)
-        )
+        mean_i, std_i, counts = _profile_statistics(np.vstack(intensities))
         _write_new_or_verify(
             mean,
             _table_bytes(
                 ["q_A^-1", "I_abs_mean_cm^-1", "I_abs_std_cm^-1", "n_frames"],
-                [q_ref, mean_i, std_i, np.full(config.npt, len(values), dtype=np.float64)],
+                [q_ref, mean_i, std_i, counts],
             ),
         )
 

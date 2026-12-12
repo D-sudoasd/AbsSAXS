@@ -218,7 +218,9 @@ def test_child_failure_produces_failed_evidence_and_nonzero_exit(
     )
 
     assert return_code != 0
-    response = json.loads(capsys.readouterr().out)
+    captured = capsys.readouterr()
+    assert captured.out, captured.err
+    response = json.loads(captured.out)
     report = json.loads(Path(response["report"]).read_text(encoding="utf-8"))
     assert report["status"] == "failed"
     assert report["child_return_code"] != 0
@@ -229,8 +231,9 @@ def test_child_failure_produces_failed_evidence_and_nonzero_exit(
     assert Path(report["stderr_log"]).is_file()
 
 
+@pytest.mark.parametrize("failure", ["gone", "start", "stop"])
 def test_fast_exiting_child_no_such_process_still_waits_and_writes_report(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], failure: str
 ):
     import psutil
 
@@ -248,10 +251,19 @@ def test_fast_exiting_child_no_such_process_still_waits_and_writes_report(
     evidence_dir = tmp_path / "evidence"
     output_root = tmp_path / "new-output"
 
-    def raise_no_such_process(pid: int, interval: float = 0.05):
-        raise psutil.NoSuchProcess(pid)
+    class UnavailableSampler:
+        def __init__(self, pid):
+            if failure == "gone":
+                raise psutil.NoSuchProcess(pid)
 
-    monkeypatch.setattr(benchmark_bl19b2, "_ProcessSampler", raise_no_such_process)
+        def start(self):
+            if failure == "start":
+                raise OSError("process unavailable during startup")
+
+        def stop(self):
+            raise NotImplementedError("resource counter unsupported")
+
+    monkeypatch.setattr(benchmark_bl19b2, "_ProcessSampler", UnavailableSampler)
 
     return_code = benchmark_bl19b2.main(
         [
@@ -269,10 +281,13 @@ def test_fast_exiting_child_no_such_process_still_waits_and_writes_report(
     )
 
     assert return_code == 1
-    response = json.loads(capsys.readouterr().out)
+    captured = capsys.readouterr()
+    assert captured.out, captured.err
+    response = json.loads(captured.out)
     report = json.loads(Path(response["report"]).read_text(encoding="utf-8"))
     assert report["status"] == "failed"
     assert report["resource_usage"] == {}
+    assert report["resource_sampling_error"]
     assert report["child_result"]["error"] == "ModuleNotFoundError: fast child exit"
 
 
@@ -319,3 +334,32 @@ def test_parent_reads_config_json_once_without_toctou_rehash(
     assert return_code == 1
     assert reads == 1
     assert json.loads(capsys.readouterr().out)["status"] == "failed"
+
+
+def test_benchmark_forwards_device_policy_to_integration(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from saxsabs.workflows import bl19b2_abs2d, bl19b2_integrate1d
+
+    (tmp_path / "raw").mkdir()
+    path = tmp_path / "input.json"
+    payload = {"input_root": "raw", "npt": 842, "compute": "cpu", "gpu_device": "0", "workers": 3}
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    monkeypatch.setattr(bl19b2_abs2d, "run_bl19b2_abs2d", lambda cfg: {"status": "complete"})
+    monkeypatch.setattr(benchmark_bl19b2, "_validate_2d_outputs", lambda *args: {})
+
+    def inspect_integration(config):
+        assert (config.compute, config.gpu_device, config.workers) == ("cpu", "0", 3)
+        # The 2D calibration grid must not replace the sample integration grid.
+        assert config.npt == 5500
+        assert not config.resume
+        raise RuntimeError("integration configuration checked")
+
+    monkeypatch.setattr(bl19b2_integrate1d, "run_bl19b2_integrate1d", inspect_integration)
+    with pytest.raises(RuntimeError, match="integration configuration checked"):
+        benchmark_bl19b2._pipeline(
+            source_root=Path(benchmark_bl19b2.__file__).resolve().parents[1],
+            config_path=path,
+            output_root=tmp_path / "out",
+            scenario="fresh",
+            expected_config_sha256=_sha256(path),
+            progress={},
+        )

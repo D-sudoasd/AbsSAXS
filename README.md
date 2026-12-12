@@ -179,6 +179,8 @@ saxsabs calibrate-2d-batch \
 saxsabs hardware --benchmark
 ```
 
+For Porod invariant calculations, the default `auto` policy reduces small or sliced host arrays on the CPU without loading a GPU driver. Full-width batches with a Porod fit covering at least half the grid and 1,048,576 fitted values across curves are eligible for GPU dispatch. Explicit backend, device, policy and cutoff settings take precedence. The result records the backend used and any fallback reason. Device selection never changes the integration window or extrapolation settings.
+
 GPU and multi-core behavior can also be controlled globally via environment variables (`SAXS_COMPUTE_BACKEND=auto|gpu|opencl|cuda|cpu`, `SAXS_GPU_DEVICE=auto|<platform>:<device>|<cuda_idx>|<name_substr>`, `SAXS_WORKERS=auto|<int>`). Discrete NVIDIA GPUs are strictly ranked above integrated graphics (e.g., AMD `gfx1036` / Intel UHD), and unavailable optional GPU backends gracefully fall back to CPU without affecting scientific SHA-256 provenance or resume contracts.
 
 ### 3. Reusable calibration system (Python API)
@@ -300,6 +302,7 @@ This script generates separate synthetic dark, blank, standard, and sample frame
 
 - **Explicit units & monitor conventions:** Scattering vector `q` is canonicalized to Å⁻¹ and calibrated intensity to cm⁻¹. Thickness is specified in cm in the CLI/Python API and in mm in Workbench Tab 1/Tab 2 inputs. Monitor normalization distinguishes `rate` (counts/s × s × T) from `integrated` (counts × T) while detector arrays always hold accumulated counts.
 - **Explicit intensity-state & correction ledger:** Every 1D profile is classified as `raw_counts`, `relative`, `absolute_cm^-1`, or `ambiguous`. Contradictory metadata or missing provenance fail closed before scaling, buffer subtraction, or fluorescence subtraction.
+- The single-profile Porod integral rejects internal missing intensities. Select each continuous measured q interval separately. The returned partial integrals do not cover the unmeasured interval. Finite zero or negative intensities and missing uncertainties keep their original meaning.
 - **Explicit missingness & partial uncertainty:** Combined uncertainties are propagated only from supplied, documented sources; missing terms leave combined uncertainty explicitly `NaN` (and BL19B2 unquantified shared raw-count/dark covariance keeps the budget explicitly `partial`).
 - **Verification boundary:** Automated unit/integration tests and the [manual verification checklist](examples/manual-verification.md) establish reproducible software engineering behavior without proprietary beamline files; users remain responsible for experiment-specific reference standards, geometry, transmission, and thickness accuracy.
 

@@ -150,6 +150,89 @@ def _build_package(
     return package, manifest
 
 
+def test_masked_bins_survive_fluorescence_summary_and_resume(tmp_path, monkeypatch):
+    package, _ = _build_package(tmp_path)
+
+    class Integrator:
+        def integrate1d(self, image, npt, **kwargs):
+            counts = np.ones(npt)
+            counts[:2] = [0, 0.125]
+            data = np.full(npt, 4.0)
+            data[:2] = 0.0
+            return SimpleNamespace(radial=np.linspace(0.001, 1.0, npt), intensity=data,
+                                   count=counts, sum_normalization=counts * 2)
+
+    monkeypatch.setattr(integration, "_load_integrator", lambda _: Integrator())
+    monkeypatch.setattr(integration, "_load_validate_edf", lambda *_: np.ones((2, 2)))
+    config = integration.Integrate1DConfig(
+        package, compute="cpu", fluorescence_method="constant", fluorescence_f0=1.5,
+    )
+    assert integration.run_bl19b2_integrate1d(config)["processed"] == 1
+    out = config.output_root()
+    profile = next((out / "profiles").rglob("*.csv"))
+    table = np.loadtxt(profile, delimiter=",", skiprows=1)
+    assert table.shape == (5500, 2)
+    assert np.isnan(table[0, 1])
+    np.testing.assert_array_equal(table[1:3, 1], [-1.5, 2.5])
+    mean = np.loadtxt(next(out.rglob("mean_profile.csv")), delimiter=",", skiprows=1)
+    assert np.isnan(mean[0, 1]) and np.isnan(mean[:, 2]).all()
+    np.testing.assert_array_equal(mean[:3, 3], [0, 1, 1])
+    sidecar = next((out / "metadata").rglob("*.json"))
+    doc = json.loads(sidecar.read_text(encoding="utf-8"))
+    assert doc["empty_bins_0based"] == [0]
+    assert integration.run_bl19b2_integrate1d(config)["skipped"] == 1
+    doc["empty_bins_0based"] = [1]
+    sidecar.write_text(json.dumps(doc), encoding="utf-8")
+    with pytest.raises(ValueError, match="support mismatch"):
+        integration.run_bl19b2_integrate1d(config)
+
+
+def test_per_bin_sample_deviation_ignores_only_missing_values():
+    data = np.array([[np.nan, 0.0, 4.0], [np.nan, np.nan, 2.0], [np.nan, np.nan, np.nan]])
+    mean, std, counts = integration._profile_statistics(data)
+    np.testing.assert_array_equal(counts, [0, 1, 2])
+    np.testing.assert_array_equal(mean, [np.nan, 0, 3])
+    np.testing.assert_allclose(std, [np.nan, np.nan, np.sqrt(2)])
+
+
+@pytest.mark.parametrize("count", [[0, 0], [1], [-1, 1], [1, np.nan], [1, np.inf]])
+def test_unusable_support_is_rejected(count):
+    with pytest.raises(ValueError, match="pyFAI"):
+        integration._supported_bins(SimpleNamespace(count=count), 2, require_support=True)
+
+
+def test_contradictory_support_and_unproven_legacy_data_are_rejected():
+    with pytest.raises(ValueError, match="inconsistent"):
+        integration._supported_bins(
+            SimpleNamespace(count=[0, 1], sum_normalization=[1, 1]), 2, require_support=True,
+        )
+    with pytest.raises(ValueError, match="legacy"):
+        integration._supported_bins(([1, 2], [0, 1]), 2, require_support=True)
+
+
+def test_old_signature_does_not_authorize_unsupported_zeros(tmp_path, monkeypatch):
+    package, _ = _build_package(tmp_path)
+    counts = np.ones(5500)
+    ai = SimpleNamespace(integrate1d=lambda image, npt, **kwargs: SimpleNamespace(
+        radial=np.linspace(0.001, 1., npt), intensity=np.zeros(npt), count=counts,
+    ))
+    monkeypatch.setattr(integration, "_load_integrator", lambda _: ai)
+    monkeypatch.setattr(integration, "_load_validate_edf", lambda *_: np.ones((2, 2)))
+    config = integration.Integrate1DConfig(package, compute="cpu")
+    integration.run_bl19b2_integrate1d(config)
+    out = config.output_root()
+    sig = out / "config" / "run_signature.json"
+    old = json.loads(sig.read_text(encoding="utf-8"))
+    assert old["payload"].pop("empty_bin_policy") == "nan_from_pyfai_support_v1"
+    old["run_signature"] = integration._canonical_hash(old["payload"])
+    sig.write_bytes(integration._json_bytes(old))
+    before = {p: p.read_bytes() for p in out.rglob("*") if p.is_file()}
+    counts[87] = 0
+    with pytest.raises(ValueError, match="unsupported bins"):
+        integration.run_bl19b2_integrate1d(config)
+    assert before == {p: p.read_bytes() for p in out.rglob("*") if p.is_file()}
+
+
 def test_integration_applies_only_deferred_mask_and_solid_angle_and_resumes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
