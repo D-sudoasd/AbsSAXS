@@ -80,6 +80,42 @@ def test_porod_slice_projection_and_missingness(backend, fit_bounds):
     np.testing.assert_allclose(result_without_errors.q_window_integrals, integral, rtol=1e-12)
 
 
+def test_cuda_upload_keeps_strided_views_and_uncertainties_intact(monkeypatch):
+    policy = porod.resolve_compute_policy("cuda")
+    if policy.array_backend != "cupy":
+        pytest.skip("CuPy backend not available")
+    import cupy as cp
+
+    q = np.linspace(0.02, 0.6, 512)
+    factors = np.linspace(0.78, 1.16, 17)
+    values = factors[:, None] * (0.2 + 0.002 / q**4)
+    curves = np.asfortranarray(values)[::-1]
+    errors = np.ascontiguousarray((values * 0.02)[:, ::-1])[::-1, ::-1]
+    errors[2, 50] = np.nan
+    errors[4, 330] = np.nan
+    curves.flags.writeable = errors.flags.writeable = False
+    prior = (curves.copy(), errors.copy())
+    options = dict(
+        q_window=(q[50], q[210]),
+        porod_q_window=(q[300], q[440]),
+        allow_relative=True,
+        include_porod_tail=True,
+    )
+    reference = porod.compute_porod_invariant_batch(q, curves, errors, compute="cpu", **options)
+    # Use several chunks, including a short final block, on a non-default stream.
+    monkeypatch.setattr(porod, "compute_vram_batch_size", lambda *args, **kwargs: 5)
+    with cp.cuda.Device(int(policy.array_device_index or 0)), cp.cuda.Stream(non_blocking=True):
+        result = porod.compute_porod_invariant_batch(q, curves, errors, policy=policy, **options)
+    assert result.compute_backend == "cupy"
+    np.testing.assert_array_equal(curves, prior[0])
+    np.testing.assert_array_equal(errors, prior[1])
+    np.testing.assert_array_equal(np.isnan(result.q_window_uncertainties), np.arange(17) == 2)
+    for field in ("q_window_integrals", "q_window_uncertainties"):
+        np.testing.assert_allclose(getattr(result, field), getattr(reference, field), rtol=1e-12)
+    for field in ("porod_constants", "porod_backgrounds", "total_integrals"):
+        np.testing.assert_allclose(getattr(result, field), getattr(reference, field), rtol=1e-11)
+
+
 def test_auto_dispatch_uses_fit_size_and_window_layout(monkeypatch):
     monkeypatch.delenv("SAXS_GPU_DEVICE", raising=False)
     monkeypatch.setattr(porod, "_AUTO_GPU_FIT_ELEMENTS", 128)

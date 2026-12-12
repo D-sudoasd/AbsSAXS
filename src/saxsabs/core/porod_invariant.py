@@ -382,11 +382,11 @@ def _eval_batch_gpu_cupy(
         lo, hi = win_slice.start, win_slice.stop
         if porod_slice is not None and porod_slice.start <= hi and lo <= porod_slice.stop:
             lo, hi = min(lo, porod_slice.start), max(hi, porod_slice.stop)
-        values = cp.asarray(np.ascontiguousarray(i_chunk[:, lo:hi]))
+        values = cp.asarray(i_chunk[:, lo:hi], order="C")
         i_g = values[:, win_slice.start - lo : win_slice.stop - lo]
         results = [i_g @ wq2_g]
         if e_chunk is not None:
-            e_g = cp.asarray(np.ascontiguousarray(e_chunk[:, win_slice]))
+            e_g = cp.asarray(e_chunk[:, win_slice], order="C")
             missing = cp.any(cp.isnan(e_g), axis=1)
             cp.square(e_g, out=e_g)
             stds_g = cp.sqrt(e_g @ (wq2_g * wq2_g))
@@ -396,7 +396,7 @@ def _eval_batch_gpu_cupy(
             if lo <= porod_slice.start and porod_slice.stop <= hi:
                 ip_g = values[:, porod_slice.start - lo : porod_slice.stop - lo]
             else:
-                ip_g = cp.asarray(np.ascontiguousarray(i_chunk[:, porod_slice]))
+                ip_g = cp.asarray(i_chunk[:, porod_slice], order="C")
             x_mean, dx, denom = _porod_abscissa(q4_porod)
             y_g = ip_g * cp.asarray(q4_porod)
             y_mean = cp.mean(y_g, axis=1)
